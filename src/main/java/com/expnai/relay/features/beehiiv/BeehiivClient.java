@@ -5,6 +5,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,6 +38,9 @@ public class BeehiivClient {
 			.build();
 
 	public record Publication(String id, String name) {
+	}
+
+	public record PostResult(String id, String status) {
 	}
 
 	public void probeApiKey(String apiKey) {
@@ -75,22 +79,81 @@ public class BeehiivClient {
 		return summary;
 	}
 
-	private JsonNode get(String apiKey, String path) {
+	/**
+	 * Creates a post (email) via beehiiv Send/Create Post API (Pro+).
+	 * Prefer {@code confirmed} + {@code scheduledAt} for send; falls back to {@code draft} on plan limits.
+	 */
+	public PostResult createPost(
+			String apiKey,
+			String publicationId,
+			String title,
+			String subtitle,
+			String bodyHtml,
+			String status,
+			Instant scheduledAt) {
+		Map<String, Object> body = new LinkedHashMap<>();
+		body.put("title", title);
+		if (subtitle != null && !subtitle.isBlank()) {
+			body.put("subtitle", subtitle);
+		}
+		body.put("body_content", bodyHtml != null ? bodyHtml : "<p></p>");
+		body.put("status", status != null && !status.isBlank() ? status : "draft");
+		if (scheduledAt != null && "confirmed".equalsIgnoreCase(String.valueOf(body.get("status")))) {
+			body.put("scheduled_at", scheduledAt.toString());
+		}
 		try {
-			HttpRequest req = HttpRequest.newBuilder()
+			JsonNode root = post(apiKey, "/publications/" + publicationId + "/posts", body);
+			JsonNode data = root.has("data") ? root.get("data") : root;
+			String id = text(data, "id");
+			String st = text(data, "status");
+			if (id == null) {
+				throw new BusinessRuleException("beehiiv did not return a post id.");
+			}
+			return new PostResult(id, st != null ? st : String.valueOf(body.get("status")));
+		}
+		catch (BusinessRuleException ex) {
+			// Pro plan / send API unavailable — create draft without schedule if confirmed failed.
+			if ("confirmed".equalsIgnoreCase(status)) {
+				log.warn("beehiiv confirmed post failed, retrying as draft: {}", ex.getMessage());
+				return createPost(apiKey, publicationId, title, subtitle, bodyHtml, "draft", null);
+			}
+			throw ex;
+		}
+	}
+
+	private JsonNode get(String apiKey, String path) {
+		return exchange(apiKey, "GET", path, null);
+	}
+
+	private JsonNode post(String apiKey, String path, Object body) {
+		return exchange(apiKey, "POST", path, body);
+	}
+
+	private JsonNode exchange(String apiKey, String method, String path, Object body) {
+		try {
+			HttpRequest.Builder builder = HttpRequest.newBuilder()
 					.uri(URI.create(API_BASE + path))
-					.timeout(Duration.ofSeconds(20))
+					.timeout(Duration.ofSeconds(30))
 					.header("Authorization", "Bearer " + apiKey.trim())
-					.header("Accept", "application/json")
-					.GET()
-					.build();
-			HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+					.header("Accept", "application/json");
+			if ("POST".equals(method)) {
+				String json = objectMapper.writeValueAsString(body != null ? body : Map.of());
+				builder.header("Content-Type", "application/json");
+				builder.POST(HttpRequest.BodyPublishers.ofString(json));
+			}
+			else {
+				builder.GET();
+			}
+			HttpResponse<String> resp = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
 			if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-				log.warn("beehiiv GET {} HTTP {}", path, resp.statusCode());
+				log.warn("beehiiv {} {} HTTP {}", method, path, resp.statusCode());
 				throw new BusinessRuleException(
 						resp.statusCode() == 401 || resp.statusCode() == 403
 								? "This key is not valid"
 								: "beehiiv API error (HTTP " + resp.statusCode() + ").");
+			}
+			if (resp.body() == null || resp.body().isBlank()) {
+				return objectMapper.createObjectNode();
 			}
 			return objectMapper.readTree(resp.body());
 		}
