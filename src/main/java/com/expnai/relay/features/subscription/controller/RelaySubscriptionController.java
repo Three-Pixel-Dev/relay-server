@@ -16,6 +16,7 @@ import com.expnai.relay.features.subscription.dto.request.RelayConfirmCheckoutRe
 import com.expnai.relay.features.subscription.dto.request.RelaySubscribeRequest;
 import com.expnai.relay.features.subscription.dto.response.RelayBillingMessageResponse;
 import com.expnai.relay.features.subscription.dto.response.RelayCheckoutSessionResponse;
+import com.expnai.relay.features.subscription.dto.response.RelayPaymentProvidersResponse;
 import com.expnai.relay.features.subscription.dto.response.RelayPlanResponse;
 import com.expnai.relay.features.subscription.dto.response.RelaySubscriptionResponse;
 import com.expnai.relay.features.subscription.service.RelaySubscriptionService;
@@ -39,6 +40,12 @@ public class RelaySubscriptionController {
 		return subscriptionService.listPlans();
 	}
 
+	@GetMapping("/providers")
+	@Operation(summary = "List enabled payment providers (stripe / paddle) and the default")
+	public ApiResponse<RelayPaymentProvidersResponse> listProviders() {
+		return subscriptionService.listPaymentProviders();
+	}
+
 	@GetMapping("/me")
 	@Operation(summary = "Current subscription")
 	public ApiResponse<RelaySubscriptionResponse> current() {
@@ -46,19 +53,19 @@ public class RelaySubscriptionController {
 	}
 
 	@PostMapping("/subscribe")
-	@Operation(summary = "Dev-only free activate when Stripe is not configured")
+	@Operation(summary = "Dev-only free activate when no payment provider is configured")
 	public ApiResponse<RelaySubscriptionResponse> subscribe(@Valid @RequestBody RelaySubscribeRequest request) {
 		return subscriptionService.subscribe(request);
 	}
 
 	@PostMapping("/checkout")
-	@Operation(summary = "Create Stripe Embedded Checkout session (card only)")
+	@Operation(summary = "Create checkout session (Stripe Embedded or Paddle). Optional body.provider override.")
 	public ApiResponse<RelayCheckoutSessionResponse> checkout(@Valid @RequestBody RelaySubscribeRequest request) {
 		return subscriptionService.createCheckout(request);
 	}
 
 	@PostMapping("/checkout/confirm")
-	@Operation(summary = "Confirm paid Stripe Checkout session and activate plan")
+	@Operation(summary = "Confirm paid checkout (Stripe session id or Paddle txn_ id) and activate plan")
 	public ApiResponse<RelaySubscriptionResponse> confirmCheckout(
 			@Valid @RequestBody RelayConfirmCheckoutRequest request) {
 		return subscriptionService.confirmCheckout(request);
@@ -70,6 +77,14 @@ public class RelaySubscriptionController {
 			@RequestBody String rawBody,
 			@RequestHeader(value = "Stripe-Signature", required = false) String signature) {
 		return subscriptionService.handleStripeWebhook(rawBody, signature);
+	}
+
+	@PostMapping(value = "/webhooks/paddle", consumes = MediaType.APPLICATION_JSON_VALUE)
+	@Operation(summary = "Paddle webhook (transaction.completed / subscription.activated)")
+	public ApiResponse<Map<String, Object>> paddleWebhook(
+			@RequestBody String rawBody,
+			@RequestHeader(value = "Paddle-Signature", required = false) String signature) {
+		return subscriptionService.handlePaddleWebhook(rawBody, signature);
 	}
 
 	@PostMapping("/cancel")
