@@ -128,7 +128,8 @@ public class PinterestApiClient {
 		campaign.put("ad_account_id", adAccountId);
 		campaign.put("name", truncate(name, 120));
 		campaign.put("objective_type", "CONSIDERATION");
-		campaign.put("status", "PAUSED"); // never spend until operator enables; Relay enforces caps
+		// Created PAUSED; first weekly approve activates via enableCampaign (hard-stop still enforced).
+		campaign.put("status", "PAUSED");
 		campaign.put("daily_spend_cap", dailyBudgetMicros);
 		campaign.put("lifetime_spend_cap", lifetimeBudgetMicros);
 		campaign.put("is_flexible_daily_budgets", false);
@@ -154,16 +155,30 @@ public class PinterestApiClient {
 	}
 
 	public void pauseCampaign(String accessToken, String adAccountId, String campaignId) {
+		setCampaignStatus(accessToken, adAccountId, campaignId, "PAUSED");
+	}
+
+	/** Activates a previously created campaign so spend can start under the configured caps. */
+	public void enableCampaign(String accessToken, String adAccountId, String campaignId) {
+		setCampaignStatus(accessToken, adAccountId, campaignId, "ACTIVE");
+	}
+
+	public void setCampaignStatus(
+			String accessToken,
+			String adAccountId,
+			String campaignId,
+			String status) {
 		Map<String, Object> patch = new LinkedHashMap<>();
 		patch.put("id", campaignId);
 		patch.put("ad_account_id", adAccountId);
-		patch.put("status", "PAUSED");
+		patch.put("status", status);
 		Map<String, Object> body = Map.of("campaigns", List.of(patch));
 		try {
 			post(accessToken, "/ad_accounts/" + adAccountId + "/campaigns", body);
 		}
 		catch (BusinessRuleException ex) {
-			log.warn("Could not pause Pinterest campaign {}: {}", campaignId, ex.getMessage());
+			log.warn("Could not set Pinterest campaign {} to {}: {}", campaignId, status, ex.getMessage());
+			throw ex;
 		}
 	}
 
