@@ -143,12 +143,25 @@ Each entity has a matching empty `*Repository` interface under `domain.repositor
 | PUT | `/api/auth/profile` | JWT | Update name |
 | GET/POST/DELETE | `/api/auth/sessions`, `/logout`, `/logout-all` | JWT | Session management |
 | GET | `/api/subscription/plans` | public | 6-month and yearly plans |
+| GET | `/api/subscription/providers` | public | Enabled payment providers + default (`stripe` / `paddle`) |
 | GET | `/api/subscription/me` | JWT | Current subscription |
-| POST | `/api/subscription/subscribe` | JWT | Start/replace plan |
+| POST | `/api/subscription/checkout` | JWT | Create Stripe Embedded or Paddle checkout (`provider` optional override) |
+| POST | `/api/subscription/checkout/confirm` | JWT | Confirm paid Stripe session or Paddle `txn_` and activate |
+| POST | `/api/subscription/webhooks/stripe` | public | Stripe webhook |
+| POST | `/api/subscription/webhooks/paddle` | public | Paddle webhook |
+| POST | `/api/subscription/subscribe` | JWT | Dev-only activate when no provider credentials are set |
 | POST | `/api/subscription/cancel` | JWT | Cancel at period end |
 | POST | `/api/subscription/resume` | JWT | Undo cancel |
 | GET | `/api/subscription/history` | JWT | Billing history |
-| GET | `/api/subscription/billing-portal` | JWT | Placeholder until payment provider is set |
+| GET | `/api/subscription/billing-portal` | JWT | Billing notes |
+
+### Payment strategy (Stripe + Paddle)
+
+- Factory: `RELAY_PAYMENT_PROVIDER` (default) + optional `RELAY_PAYMENT_PROVIDERS` allow-list.
+- Providers with credentials are enabled automatically when the allow-list is empty.
+- Checkout body may include `"provider":"stripe"|"paddle"` so the Connections modal can choose.
+- Stripe path (Embedded Checkout) is unchanged. Paddle creates a Billing transaction for the plan price IDs and activates on webhook / confirm.
+- Production domains: success/cancel → `https://www.relayguy.com/connections?...`; webhook → `https://portal.relayguy.com/api/subscription/webhooks/paddle`.
 
 Swagger UI: `/swagger-ui.html`
 
