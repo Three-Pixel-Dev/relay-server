@@ -2,6 +2,7 @@ package com.expnai.relay.features.distribute.worker;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,6 +33,7 @@ import com.expnai.relay.domain.repository.RelayMetricRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.beehiiv.BeehiivClient;
+import com.expnai.relay.features.distribute.discovery.RelayDiscoveryService;
 import com.expnai.relay.features.pinterest.PinterestApiClient;
 import com.expnai.relay.features.pinterest.PinterestTokenService;
 import com.expnai.relay.features.pinterest.config.PinterestProperties;
@@ -41,14 +43,41 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 
 /**
- * After week approve: create Pinterest pins when a public image URL is available;
- * enforce paid $50 hard stop by pausing the campaign.
+ * After week approve: run channel outbound work (pins, beehiiv sequence, discovery blast,
+ * affiliate readiness, paid activate + $50 hard stop).
  */
 @Service
 @RequiredArgsConstructor
 public class DistributeOutboundWorker {
 
 	private static final Logger log = LoggerFactory.getLogger(DistributeOutboundWorker.class);
+
+	private static final List<String[]> LEAD_EMAILS = List.of(
+			new String[] {
+					"Your free sample is ready",
+					"welcome",
+					"Here's the one-page sample we promised. Open it, try the first step, and reply if you want the full product."
+			},
+			new String[] {
+					"The quiet problem most people skip",
+					"problem",
+					"Most people stay stuck because the next step is fuzzy. Today: name the one outcome you want this month."
+			},
+			new String[] {
+					"How this product clears the fog",
+					"solution",
+					"Inside the full product: a clear path, worksheets, and the exact sequence we used with early readers."
+			},
+			new String[] {
+					"A tip you can use today",
+					"value",
+					"Tip: pick a 20-minute block today and finish only the first exercise. Momentum beats motivation."
+			},
+			new String[] {
+					"Ready when you are",
+					"cta",
+					"If the sample helped, the full product is waiting. Grab it with the link below — affiliates and updates included."
+			});
 
 	private final RelayBatchRepository batchRepository;
 	private final RelayChannelRepository channelRepository;
@@ -60,6 +89,7 @@ public class DistributeOutboundWorker {
 	private final PinterestApiClient pinterestApiClient;
 	private final PinterestProperties pinterestProperties;
 	private final BeehiivClient beehiivClient;
+	private final RelayDiscoveryService discoveryService;
 	private final ObjectMapper objectMapper;
 	private final TransactionTemplate transactionTemplate;
 	private final CredentialEncryptionService credentialEncryptionService;
@@ -131,20 +161,35 @@ public class DistributeOutboundWorker {
 
 	@SuppressWarnings("unchecked")
 	private void runRelayDiscoveryWeek(RelayChannel channel, RelayBatch batch, Map<String, Object> payload) {
+		RelayProduct product = channel.getProduct();
+		Map<String, Object> featured = product != null
+				? discoveryService.featureForWeek(product)
+				: Map.of();
+		Map<String, Object> settings = readMap(channel.getSettingsJson());
+		settings.putAll(featured);
+		settings.put("discovery", true);
+		channel.setSettingsJson(writeJson(settings));
+		channelRepository.save(channel);
+
 		List<Map<String, Object>> actions = (List<Map<String, Object>>) payload.getOrDefault("actions", List.of());
 		List<Map<String, Object>> updated = new ArrayList<>();
 		for (Map<String, Object> action : actions) {
 			Map<String, Object> next = new LinkedHashMap<>(action);
 			if ("discovery_feature".equals(String.valueOf(action.get("type")))) {
-				next.put("status", "queued");
-				next.put("queuedAt", Instant.now().toString());
-				next.put("note", "Queued for Relay discovery digest.");
+				next.put("status", "posted");
+				next.put("postedAt", Instant.now().toString());
+				next.put("position", featured.get("position"));
+				next.put("weekKey", featured.get("weekKey"));
+				next.put("note", "Featured in discovery digest at position "
+						+ featured.getOrDefault("position", "?")
+						+ "; blast status=" + featured.getOrDefault("digestStatus", "sent"));
 			}
 			updated.add(next);
 		}
 		payload.put("actions", updated);
 		payload.put("posted", true);
-		payload.put("note", "Relay discovery batch queued.");
+		payload.put("discovery", featured);
+		payload.put("note", "Relay discovery featured + weekly digest composed/sent.");
 		batch.setPostedAt(Instant.now());
 		batch.setItemsJson(writeJson(payload));
 		batchRepository.save(batch);
@@ -204,35 +249,94 @@ public class DistributeOutboundWorker {
 			return;
 		}
 
+		String apiKey = credentialEncryptionService.decrypt(conn.getEncryptedCredential());
+		String publicationId = conn.getExternalAccountId();
+		if (publicationId == null || publicationId.isBlank()) {
+			payload.put("note", "beehiiv publication missing; reconnect beehiiv.");
+			batch.setItemsJson(writeJson(payload));
+			batchRepository.save(batch);
+			return;
+		}
+
+		String productName = productLabel(product);
+		String checkout = whopProductRepository.findByProductId(product.getId())
+				.map(RelayWhopProduct::getCheckoutUrl)
+				.filter(u -> u != null && !u.isBlank())
+				.orElse(null);
+		String utm = String.valueOf(payload.getOrDefault(
+				"utm", "utm_source=relay&utm_medium=leads&utm_campaign=lead-magnet"));
+		String ctaUrl = checkout != null
+				? checkout + (checkout.contains("?") ? "&" : "?") + utm
+				: null;
+
+		List<Map<String, Object>> createdPosts = new ArrayList<>();
+		int created = 0;
+		for (int i = 0; i < LEAD_EMAILS.size(); i++) {
+			String[] email = LEAD_EMAILS.get(i);
+			Instant scheduledAt = Instant.now().plus(i + 1L, ChronoUnit.DAYS);
+			String body = "<p>" + email[2] + "</p>"
+					+ (ctaUrl != null
+							? "<p><a href=\"" + ctaUrl + "\">Get " + productName + "</a></p>"
+							: "<p>Publish to Whop to attach your live checkout link.</p>");
+			try {
+				var post = beehiivClient.createPost(
+						apiKey,
+						publicationId,
+						email[0] + " — " + productName,
+						email[1],
+						body,
+						"confirmed",
+						scheduledAt);
+				Map<String, Object> row = new LinkedHashMap<>();
+				row.put("index", i + 1);
+				row.put("subject", email[0]);
+				row.put("postId", post.id());
+				row.put("status", post.status());
+				row.put("scheduledAt", scheduledAt.toString());
+				createdPosts.add(row);
+				created++;
+			}
+			catch (Exception ex) {
+				Map<String, Object> row = new LinkedHashMap<>();
+				row.put("index", i + 1);
+				row.put("subject", email[0]);
+				row.put("status", "failed");
+				row.put("note", ex.getMessage());
+				createdPosts.add(row);
+				log.warn("beehiiv lead email {} failed: {}", i + 1, ex.getMessage());
+			}
+		}
+
+		Map<String, Object> settings = readMap(channel.getSettingsJson());
+		settings.put("sequencePosts", createdPosts);
+		settings.put("sequenceCreatedAt", Instant.now().toString());
+		settings.put("note", created > 0
+				? "Created " + created + "/5 beehiiv posts for the lead sequence."
+				: "Could not create beehiiv posts (Pro Send API / key permissions may be required).");
+		channel.setSettingsJson(writeJson(settings));
+		channelRepository.save(channel);
+
 		List<Map<String, Object>> actions = (List<Map<String, Object>>) payload.getOrDefault("actions", List.of());
 		List<Map<String, Object>> updated = new ArrayList<>();
 		for (Map<String, Object> action : actions) {
 			Map<String, Object> next = new LinkedHashMap<>(action);
 			if ("lead_sequence".equals(String.valueOf(action.get("type")))) {
-				next.put("status", "queued");
-				next.put("queuedAt", Instant.now().toString());
-				next.put("note", "Lead sequence queued in beehiiv-connected mode.");
+				next.put("status", created > 0 ? "posted" : "failed");
+				next.put("postedAt", Instant.now().toString());
+				next.put("posts", createdPosts);
+				next.put("note", created > 0
+						? "Created/scheduled " + created + " beehiiv emails (open rates come from beehiiv)."
+						: "beehiiv post create failed; check Pro plan / API access.");
 			}
 			updated.add(next);
 		}
 
-		try {
-			String publicationId = conn.getExternalAccountId();
-			// A read call confirms the key/publication still work.
-			if (publicationId != null && !publicationId.isBlank()) {
-				beehiivClient.publicationSummary(
-						credentialEncryptionService.decrypt(conn.getEncryptedCredential()),
-						publicationId);
-			}
-		}
-		catch (Exception ex) {
-			log.warn("beehiiv summary probe failed: {}", ex.getMessage());
-		}
-
 		payload.put("actions", updated);
-		payload.put("posted", true);
-		payload.put("note", "Lead magnet batch queued.");
-		batch.setPostedAt(Instant.now());
+		payload.put("posted", created > 0);
+		payload.put("note", settings.get("note"));
+		if (created > 0) {
+			batch.setPostedAt(Instant.now());
+		}
 		batch.setItemsJson(writeJson(payload));
 		batchRepository.save(batch);
 
@@ -368,12 +472,72 @@ public class DistributeOutboundWorker {
 		payload.put("spentMicros", settings.get("spentMicros"));
 	}
 
+	@SuppressWarnings("unchecked")
 	private void runPaidWeek(RelayChannel channel, RelayBatch batch, Map<String, Object> payload) {
+		activatePaidCampaign(channel, payload);
 		enforcePaidHardStop(channel, payload);
+
+		List<Map<String, Object>> actions = (List<Map<String, Object>>) payload.getOrDefault("actions", List.of());
+		List<Map<String, Object>> updated = new ArrayList<>();
+		for (Map<String, Object> action : actions) {
+			Map<String, Object> next = new LinkedHashMap<>(action);
+			if ("paid_budget_check".equals(String.valueOf(action.get("type")))) {
+				next.put("status", "posted");
+				next.put("postedAt", Instant.now().toString());
+				next.put("campaignStatus", payload.get("campaignStatus"));
+				next.put("hardStopped", payload.get("hardStopped"));
+				next.put("note", payload.getOrDefault("note", "Paid campaign activate + hard-stop check done."));
+			}
+			updated.add(next);
+		}
+		payload.put("actions", updated);
 		payload.put("posted", true);
 		batch.setPostedAt(Instant.now());
 		batch.setItemsJson(writeJson(payload));
 		batchRepository.save(batch);
+	}
+
+	private void activatePaidCampaign(RelayChannel channel, Map<String, Object> payload) {
+		Map<String, Object> settings = readMap(channel.getSettingsJson());
+		if (Boolean.TRUE.equals(settings.get("hardStopped"))) {
+			payload.put("campaignStatus", "PAUSED");
+			payload.put("note", "Campaign already hard-stopped; not re-activated.");
+			return;
+		}
+		String campaignId = stringVal(settings.get("campaignId"));
+		String adAccountId = stringVal(settings.get("adAccountId"));
+		RelayProduct product = channel.getProduct();
+		Long userId = product != null && product.getUser() != null ? product.getUser().getId() : null;
+		if (userId == null || campaignId == null || adAccountId == null) {
+			payload.put("campaignStatus", settings.getOrDefault("campaignStatus", "LOCAL_ONLY"));
+			payload.put("note", "No remote campaign to activate; caps still tracked locally.");
+			return;
+		}
+		connectionRepository
+				.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+						userId, "pinterest", RelayServiceStatus.CONNECTED)
+				.ifPresentOrElse(conn -> {
+					try {
+						String access = pinterestTokenService.requireAccessToken(conn);
+						pinterestApiClient.enableCampaign(access, adAccountId, campaignId);
+						settings.put("campaignStatus", "ACTIVE");
+						settings.put("activatedAt", Instant.now().toString());
+						settings.put("note", "Campaign activated on weekly approve ($5/day, $50 hard stop).");
+						payload.put("campaignStatus", "ACTIVE");
+						payload.put("note", settings.get("note"));
+					}
+					catch (Exception ex) {
+						log.warn("Paid campaign activate failed: {}", ex.getMessage());
+						settings.put("note", "Could not activate campaign: " + ex.getMessage());
+						payload.put("campaignStatus", settings.getOrDefault("campaignStatus", "PAUSED"));
+						payload.put("note", settings.get("note"));
+					}
+					channel.setSettingsJson(writeJson(settings));
+					channelRepository.save(channel);
+				}, () -> {
+					payload.put("note", "Pinterest disconnected; campaign left paused.");
+					payload.put("campaignStatus", "PAUSED");
+				});
 	}
 
 	/**
