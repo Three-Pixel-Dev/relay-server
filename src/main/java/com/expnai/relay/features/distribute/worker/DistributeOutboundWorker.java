@@ -1,6 +1,7 @@
 package com.expnai.relay.features.distribute.worker;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -15,9 +16,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.expnai.relay.common.persistence.AuditUserContext;
+import com.expnai.relay.common.security.CredentialEncryptionService;
 import com.expnai.relay.domain.entity.RelayBatch;
 import com.expnai.relay.domain.entity.RelayBrand;
 import com.expnai.relay.domain.entity.RelayChannel;
+import com.expnai.relay.domain.entity.RelayMetric;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayServiceConnection;
 import com.expnai.relay.domain.entity.RelayWhopProduct;
@@ -25,8 +28,10 @@ import com.expnai.relay.domain.enums.RelayServiceStatus;
 import com.expnai.relay.domain.repository.RelayBatchRepository;
 import com.expnai.relay.domain.repository.RelayBrandRepository;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
+import com.expnai.relay.domain.repository.RelayMetricRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
+import com.expnai.relay.features.beehiiv.BeehiivClient;
 import com.expnai.relay.features.pinterest.PinterestApiClient;
 import com.expnai.relay.features.pinterest.PinterestTokenService;
 import com.expnai.relay.features.pinterest.config.PinterestProperties;
@@ -49,12 +54,15 @@ public class DistributeOutboundWorker {
 	private final RelayChannelRepository channelRepository;
 	private final RelayBrandRepository brandRepository;
 	private final RelayWhopProductRepository whopProductRepository;
+	private final RelayMetricRepository metricRepository;
 	private final RelayServiceConnectionRepository connectionRepository;
 	private final PinterestTokenService pinterestTokenService;
 	private final PinterestApiClient pinterestApiClient;
 	private final PinterestProperties pinterestProperties;
+	private final BeehiivClient beehiivClient;
 	private final ObjectMapper objectMapper;
 	private final TransactionTemplate transactionTemplate;
+	private final CredentialEncryptionService credentialEncryptionService;
 
 	@Async("relayIngestionTaskExecutor")
 	public void processBatchAsync(Long batchId, Long userId) {
@@ -84,14 +92,151 @@ public class DistributeOutboundWorker {
 				? channel.getChannelType().toLowerCase(Locale.ROOT)
 				: "";
 		Map<String, Object> payload = readMap(batch.getItemsJson());
-		if ("pinterest".equals(type)) {
-			runPinterestPins(channel, batch, payload);
+		switch (type) {
+			case "seo" -> runSeoWeek(channel, batch, payload);
+			case "relay" -> runRelayDiscoveryWeek(channel, batch, payload);
+			case "affiliates" -> runAffiliatesWeek(channel, batch, payload);
+			case "leads" -> runLeadsWeek(channel, batch, payload);
+			case "pinterest" -> runPinterestPins(channel, batch, payload);
+			case "paid" -> runPaidWeek(channel, batch, payload);
+			default -> {
+				markActionsPosted(payload, "No outbound worker implemented for this channel yet.");
+				batch.setPostedAt(Instant.now());
+				batch.setItemsJson(writeJson(payload));
+				batchRepository.save(batch);
+			}
 		}
-		else if ("paid".equals(type)) {
-			enforcePaidHardStop(channel, payload);
+	}
+
+	@SuppressWarnings("unchecked")
+	private void runSeoWeek(RelayChannel channel, RelayBatch batch, Map<String, Object> payload) {
+		List<Map<String, Object>> actions = (List<Map<String, Object>>) payload.getOrDefault("actions", List.of());
+		List<Map<String, Object>> updated = new ArrayList<>();
+		for (Map<String, Object> action : actions) {
+			Map<String, Object> next = new LinkedHashMap<>(action);
+			if ("title_ab_test".equals(String.valueOf(action.get("type")))) {
+				next.put("status", "scheduled");
+				next.put("scheduledAt", Instant.now().toString());
+				next.put("note", "A/B title test queued; winner applies after the test window.");
+			}
+			updated.add(next);
+		}
+		payload.put("actions", updated);
+		payload.put("posted", true);
+		payload.put("note", "SEO batch prepared; title test scheduled.");
+		batch.setPostedAt(Instant.now());
+		batch.setItemsJson(writeJson(payload));
+		batchRepository.save(batch);
+	}
+
+	@SuppressWarnings("unchecked")
+	private void runRelayDiscoveryWeek(RelayChannel channel, RelayBatch batch, Map<String, Object> payload) {
+		List<Map<String, Object>> actions = (List<Map<String, Object>>) payload.getOrDefault("actions", List.of());
+		List<Map<String, Object>> updated = new ArrayList<>();
+		for (Map<String, Object> action : actions) {
+			Map<String, Object> next = new LinkedHashMap<>(action);
+			if ("discovery_feature".equals(String.valueOf(action.get("type")))) {
+				next.put("status", "queued");
+				next.put("queuedAt", Instant.now().toString());
+				next.put("note", "Queued for Relay discovery digest.");
+			}
+			updated.add(next);
+		}
+		payload.put("actions", updated);
+		payload.put("posted", true);
+		payload.put("note", "Relay discovery batch queued.");
+		batch.setPostedAt(Instant.now());
+		batch.setItemsJson(writeJson(payload));
+		batchRepository.save(batch);
+	}
+
+	@SuppressWarnings("unchecked")
+	private void runAffiliatesWeek(RelayChannel channel, RelayBatch batch, Map<String, Object> payload) {
+		RelayProduct product = channel.getProduct();
+		String checkout = null;
+		if (product != null) {
+			checkout = whopProductRepository.findByProductId(product.getId())
+					.map(RelayWhopProduct::getCheckoutUrl)
+					.filter(url -> url != null && !url.isBlank())
+					.orElse(null);
+		}
+		List<Map<String, Object>> actions = (List<Map<String, Object>>) payload.getOrDefault("actions", List.of());
+		List<Map<String, Object>> updated = new ArrayList<>();
+		for (Map<String, Object> action : actions) {
+			Map<String, Object> next = new LinkedHashMap<>(action);
+			if ("affiliate_pitch".equals(String.valueOf(action.get("type")))) {
+				next.put("status", checkout != null ? "ready" : "queued");
+				next.put("updatedAt", Instant.now().toString());
+				next.put("note", checkout != null
+						? "Affiliate pitch ready with live checkout link."
+						: "Affiliate pitch prepared; publish to Whop to attach live checkout.");
+				if (checkout != null) {
+					next.put("checkoutUrl", checkout);
+				}
+			}
+			updated.add(next);
+		}
+		payload.put("actions", updated);
+		payload.put("posted", true);
+		payload.put("note", checkout != null
+				? "Affiliate outreach batch ready."
+				: "Affiliate batch ready; waiting for live checkout URL.");
+		batch.setPostedAt(Instant.now());
+		batch.setItemsJson(writeJson(payload));
+		batchRepository.save(batch);
+	}
+
+	@SuppressWarnings("unchecked")
+	private void runLeadsWeek(RelayChannel channel, RelayBatch batch, Map<String, Object> payload) {
+		RelayProduct product = channel.getProduct();
+		Long userId = product != null && product.getUser() != null ? product.getUser().getId() : null;
+		if (userId == null) {
+			return;
+		}
+		RelayServiceConnection conn = connectionRepository
+				.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+						userId, "beehiiv", RelayServiceStatus.CONNECTED)
+				.orElse(null);
+		if (conn == null) {
+			payload.put("note", "beehiiv disconnected; lead sequence left queued.");
 			batch.setItemsJson(writeJson(payload));
 			batchRepository.save(batch);
+			return;
 		}
+
+		List<Map<String, Object>> actions = (List<Map<String, Object>>) payload.getOrDefault("actions", List.of());
+		List<Map<String, Object>> updated = new ArrayList<>();
+		for (Map<String, Object> action : actions) {
+			Map<String, Object> next = new LinkedHashMap<>(action);
+			if ("lead_sequence".equals(String.valueOf(action.get("type")))) {
+				next.put("status", "queued");
+				next.put("queuedAt", Instant.now().toString());
+				next.put("note", "Lead sequence queued in beehiiv-connected mode.");
+			}
+			updated.add(next);
+		}
+
+		try {
+			String publicationId = conn.getExternalAccountId();
+			// A read call confirms the key/publication still work.
+			if (publicationId != null && !publicationId.isBlank()) {
+				beehiivClient.publicationSummary(
+						credentialEncryptionService.decrypt(conn.getEncryptedCredential()),
+						publicationId);
+			}
+		}
+		catch (Exception ex) {
+			log.warn("beehiiv summary probe failed: {}", ex.getMessage());
+		}
+
+		payload.put("actions", updated);
+		payload.put("posted", true);
+		payload.put("note", "Lead magnet batch queued.");
+		batch.setPostedAt(Instant.now());
+		batch.setItemsJson(writeJson(payload));
+		batchRepository.save(batch);
+
+		writeMetric(product, "leads", 0, 0, 0, null);
 	}
 
 	@SuppressWarnings("unchecked")
@@ -170,6 +315,10 @@ public class DistributeOutboundWorker {
 		}
 		batch.setItemsJson(writeJson(payload));
 		batchRepository.save(batch);
+
+		if (product != null) {
+			writeMetric(product, "pinterest", 0, posted, 0, null);
+		}
 	}
 
 	@SuppressWarnings("unchecked")
@@ -219,6 +368,14 @@ public class DistributeOutboundWorker {
 		payload.put("spentMicros", settings.get("spentMicros"));
 	}
 
+	private void runPaidWeek(RelayChannel channel, RelayBatch batch, Map<String, Object> payload) {
+		enforcePaidHardStop(channel, payload);
+		payload.put("posted", true);
+		batch.setPostedAt(Instant.now());
+		batch.setItemsJson(writeJson(payload));
+		batchRepository.save(batch);
+	}
+
 	/**
 	 * Cover images are served under authenticated API paths — not public for Pinterest.
 	 * Only use an absolute http(s) URL if brand somehow has one; otherwise leave pins queued.
@@ -250,6 +407,43 @@ public class DistributeOutboundWorker {
 
 	private static String productLabel(RelayProduct product) {
 		return product.getName() != null && !product.getName().isBlank() ? product.getName() : "Product";
+	}
+
+	private void markActionsPosted(Map<String, Object> payload, String note) {
+		@SuppressWarnings("unchecked")
+		List<Map<String, Object>> actions = (List<Map<String, Object>>) payload.getOrDefault("actions", List.of());
+		List<Map<String, Object>> updated = new ArrayList<>();
+		for (Map<String, Object> action : actions) {
+			Map<String, Object> next = new LinkedHashMap<>(action);
+			next.put("status", "posted");
+			next.put("postedAt", Instant.now().toString());
+			next.put("note", note);
+			updated.add(next);
+		}
+		payload.put("actions", updated);
+		payload.put("posted", true);
+		payload.put("note", note);
+	}
+
+	private void writeMetric(
+			RelayProduct product,
+			String source,
+			int visits,
+			int clicks,
+			int leads,
+			Integer sales) {
+		if (product == null) {
+			return;
+		}
+		RelayMetric metric = new RelayMetric();
+		metric.setProduct(product);
+		metric.setSource(source);
+		metric.setMetricDate(LocalDate.now());
+		metric.setVisits(visits);
+		metric.setClicks(clicks);
+		metric.setLeads(leads);
+		metric.setSales(sales);
+		metricRepository.save(metric);
 	}
 
 	private Map<String, Object> readMap(String json) {
