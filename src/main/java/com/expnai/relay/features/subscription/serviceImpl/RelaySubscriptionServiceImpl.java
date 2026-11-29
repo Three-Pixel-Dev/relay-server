@@ -120,11 +120,14 @@ public class RelaySubscriptionServiceImpl
 	@Override
 	@Transactional(readOnly = true)
 	public ApiResponse<RelayPaymentProvidersResponse> listPaymentProviders() {
+		boolean paddleOn = paymentProviderFactory.isEnabled(RelayPaymentProvider.PADDLE);
+		String paddleToken = paddleOn ? paddleCheckoutService.clientTokenOrEmpty() : "";
 		return ApiResponse.ok(
 				"OK",
 				new RelayPaymentProvidersResponse(
 						paymentProviderFactory.defaultProvider().wireName(),
-						paymentProviderFactory.enabledProviderNames()));
+						paymentProviderFactory.enabledProviderNames(),
+						paddleOn && StringUtils.hasText(paddleToken) ? paddleToken : null));
 	}
 
 	@Override
