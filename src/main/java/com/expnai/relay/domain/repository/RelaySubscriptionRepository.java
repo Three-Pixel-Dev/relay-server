@@ -3,6 +3,8 @@ package com.expnai.relay.domain.repository;
 import java.util.List;
 import java.util.Optional;
 
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import com.expnai.relay.common.persistence.BaseRepository;
@@ -19,4 +21,10 @@ public interface RelaySubscriptionRepository extends BaseRepository<RelaySubscri
 	List<RelaySubscription> findByUserIdOrderByCreatedAtDesc(Long userId);
 
 	Optional<RelaySubscription> findFirstByStripeSubscriptionId(String stripeSubscriptionId);
+
+	@Query("""
+			select count(distinct s.user.id) from RelaySubscription s
+			where s.status in :statuses
+			""")
+	long countDistinctActiveSubscribers(@Param("statuses") List<RelaySubscriptionStatus> statuses);
 }
