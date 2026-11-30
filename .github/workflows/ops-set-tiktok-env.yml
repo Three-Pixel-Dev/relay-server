@@ -99,17 +99,28 @@ jobs:
           chmod +x run-jar.sh stop-jar.sh 2>/dev/null || true
           ./stop-jar.sh || true
           ./run-jar.sh
-          sleep 8
 
           health_url="http://127.0.0.1:8080/actuator/health"
-          if curl -fsS "$health_url"; then
-            echo
-            echo "HEALTH_OK via $health_url"
-          elif curl -fsS "http://127.0.0.1:8080/api/catalog" >/dev/null; then
-            echo "HEALTH_OK via /api/catalog (actuator missing)"
-          else
-            echo "HEALTH_FAIL"
-            tail -n 40 logs/application.log 2>/dev/null || true
+          catalog_url="http://127.0.0.1:8080/api/catalog"
+          ok=0
+          for i in $(seq 1 36); do
+            if curl -fsS "$health_url" >/dev/null 2>&1; then
+              echo "HEALTH_OK via $health_url (attempt $i)"
+              curl -fsS "$health_url" || true
+              echo
+              ok=1
+              break
+            fi
+            if curl -fsS "$catalog_url" >/dev/null 2>&1; then
+              echo "HEALTH_OK via /api/catalog (attempt $i)"
+              ok=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$ok" != "1" ]; then
+            echo "HEALTH_FAIL after waiting for boot"
+            tail -n 80 logs/application.log 2>/dev/null || true
             exit 1
           fi
           REMOTE
