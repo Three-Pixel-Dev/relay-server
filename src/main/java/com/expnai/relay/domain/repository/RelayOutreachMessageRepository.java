@@ -78,4 +78,19 @@ public interface RelayOutreachMessageRepository extends BaseRepository<RelayOutr
 			  and m.sentAt >= :start
 			""")
 	long countSentSince(@Param("userId") Long userId, @Param("start") Instant start);
+
+	@Query("""
+			select count(m) from RelayOutreachMessage m
+			where m.sentAt is not null
+			  and m.sentAt >= :start
+			  and (m.sendStatus is null or upper(m.sendStatus) = 'SENT')
+			""")
+	long countSentSinceGlobal(@Param("start") Instant start);
+
+	@Query("""
+			select count(distinct m.prospect.id) from RelayOutreachMessage m
+			where m.sentAt is not null
+			  and (m.sendStatus is null or upper(m.sendStatus) = 'SENT')
+			""")
+	long countDistinctProspectsContacted();
 }

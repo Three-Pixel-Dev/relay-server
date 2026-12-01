@@ -1,0 +1,126 @@
+# One-shot / ops: upsert TikTok sandbox OAuth env on the GCP VM and restart the JAR.
+name: Ops set TikTok env
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ops-tiktok-env
+  cancel-in-progress: false
+
+jobs:
+  set-tiktok-env:
+    name: Backup .env, set TikTok vars, restart, health
+    runs-on: ubuntu-latest
+    steps:
+      - name: SSH update /opt/relay/.env
+        env:
+          GCP_VM_HOST: ${{ secrets.GCP_VM_HOST }}
+          GCP_VM_USER: ${{ secrets.GCP_VM_USER }}
+          GCP_VM_PORT: ${{ secrets.GCP_VM_PORT }}
+          GCP_VM_SSH_KEY: ${{ secrets.GCP_VM_SSH_KEY }}
+          GCP_VM_DEPLOY_DIR: ${{ secrets.GCP_VM_DEPLOY_DIR }}
+          TIKTOK_CLIENT_KEY: ${{ secrets.TIKTOK_CLIENT_KEY }}
+          TIKTOK_CLIENT_SECRET: ${{ secrets.TIKTOK_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${GCP_VM_HOST:-}" ] || [ -z "${GCP_VM_SSH_KEY:-}" ]; then
+            echo "Missing GCP_VM_HOST or GCP_VM_SSH_KEY"
+            exit 1
+          fi
+          if [ -z "${TIKTOK_CLIENT_KEY:-}" ] || [ -z "${TIKTOK_CLIENT_SECRET:-}" ]; then
+            echo "Missing TIKTOK_CLIENT_KEY or TIKTOK_CLIENT_SECRET secrets"
+            exit 1
+          fi
+
+          USER="${GCP_VM_USER:-ubuntu}"
+          PORT="${GCP_VM_PORT:-22}"
+          DEPLOY_DIR="${GCP_VM_DEPLOY_DIR:-/opt/relay}"
+          REDIRECT_URI="https://portal.relayguy.com/api/tiktok/oauth/callback"
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$GCP_VM_SSH_KEY" | tr -d '\r' | sed 's/\\n/\n/g' > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          if ssh-keygen -y -f ~/.ssh/id_ed25519 >/dev/null 2>&1; then
+            KEY_FILE=~/.ssh/id_ed25519
+          else
+            mv ~/.ssh/id_ed25519 ~/.ssh/id_rsa
+            chmod 600 ~/.ssh/id_rsa
+            KEY_FILE=~/.ssh/id_rsa
+          fi
+          ssh-keyscan -p "$PORT" -H "$GCP_VM_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+
+          SSH_OPTS=(-i "$KEY_FILE" -p "$PORT" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes)
+          SSH_TARGET="${USER}@${GCP_VM_HOST}"
+
+          # Pass values via env on remote (no printing secrets).
+          ssh "${SSH_OPTS[@]}" "$SSH_TARGET" \
+            env DEPLOY_DIR="$DEPLOY_DIR" \
+                TIKTOK_CLIENT_KEY="$TIKTOK_CLIENT_KEY" \
+                TIKTOK_CLIENT_SECRET="$TIKTOK_CLIENT_SECRET" \
+                TIKTOK_OAUTH_REDIRECT_URI="$REDIRECT_URI" \
+            bash -s <<'REMOTE'
+          set -euo pipefail
+          cd "$DEPLOY_DIR"
+          test -f .env || { echo "ERROR: $DEPLOY_DIR/.env missing"; exit 1; }
+
+          ts="$(date +%Y%m%d%H%M%S)"
+          cp -a .env ".env.bak.tiktok.${ts}"
+          echo "Backup: .env.bak.tiktok.${ts}"
+
+          upsert() {
+            local key="$1" val="$2"
+            if grep -qE "^${key}=" .env; then
+              # Replace existing line (escape | in value for sed — values are alnum)
+              sed -i "s|^${key}=.*|${key}=${val}|" .env
+            else
+              printf '%s=%s\n' "$key" "$val" >> .env
+            fi
+          }
+
+          upsert TIKTOK_CLIENT_KEY "$TIKTOK_CLIENT_KEY"
+          upsert TIKTOK_CLIENT_SECRET "$TIKTOK_CLIENT_SECRET"
+          upsert TIKTOK_OAUTH_REDIRECT_URI "$TIKTOK_OAUTH_REDIRECT_URI"
+
+          # Report last4 only
+          key_last4="${TIKTOK_CLIENT_KEY: -4}"
+          secret_last4="${TIKTOK_CLIENT_SECRET: -4}"
+          echo "Set TIKTOK_CLIENT_KEY=****${key_last4}"
+          echo "Set TIKTOK_CLIENT_SECRET=****${secret_last4}"
+          echo "Set TIKTOK_OAUTH_REDIRECT_URI=${TIKTOK_OAUTH_REDIRECT_URI}"
+
+          # Confirm lines exist without dumping secrets
+          for k in TIKTOK_CLIENT_KEY TIKTOK_CLIENT_SECRET TIKTOK_OAUTH_REDIRECT_URI; do
+            grep -qE "^${k}=" .env || { echo "ERROR: missing $k after upsert"; exit 1; }
+          done
+
+          chmod +x run-jar.sh stop-jar.sh 2>/dev/null || true
+          ./stop-jar.sh || true
+          ./run-jar.sh
+
+          health_url="http://127.0.0.1:8080/actuator/health"
+          catalog_url="http://127.0.0.1:8080/api/catalog"
+          ok=0
+          for i in $(seq 1 36); do
+            if curl -fsS "$health_url" >/dev/null 2>&1; then
+              echo "HEALTH_OK via $health_url (attempt $i)"
+              curl -fsS "$health_url" || true
+              echo
+              ok=1
+              break
+            fi
+            if curl -fsS "$catalog_url" >/dev/null 2>&1; then
+              echo "HEALTH_OK via /api/catalog (attempt $i)"
+              ok=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$ok" != "1" ]; then
+            echo "HEALTH_FAIL after waiting for boot"
+            tail -n 80 logs/application.log 2>/dev/null || true
+            exit 1
+          fi
+          REMOTE

@@ -101,23 +101,23 @@ public class DistributeChannelSetupStub {
 			case "relay" -> List.of(Map.of(
 					"type", "discovery_feature",
 					"status", "queued",
-					"note", "Include in weekly discovery issue (stub)"));
+					"note", "Assign storefront feature position and compose weekly discovery blast"));
 			case "affiliates" -> List.of(Map.of(
 					"type", "affiliate_pitch",
 					"status", "queued",
-					"note", "Keep affiliate programme live; pitch copy ready (stub)"));
+					"note", "Keep affiliate programme live; pitch copy ready"));
 			case "pinterest" -> buildPinterestWeekActions(channel, weekNumber, utm);
 			case "leads" -> List.of(Map.of(
 					"type", "lead_sequence",
 					"status", "queued",
 					"utm", utm,
-					"note", "Lead magnet + 5-email sequence tracked in beehiiv; no fake open rates"));
+					"note", "Create/schedule 5-email lead sequence in beehiiv"));
 			case "paid" -> List.of(Map.of(
 					"type", "paid_budget_check",
 					"status", "queued",
 					"dailyUsd", 5,
 					"hardStopUsd", 50,
-					"note", "Enforce $5/day and $50 lifetime hard stop"));
+					"note", "Activate campaign under $5/day and enforce $50 lifetime hard stop"));
 			default -> List.of(Map.of(
 					"type", "noop",
 					"status", "queued",
@@ -165,7 +165,7 @@ public class DistributeChannelSetupStub {
 		settings.put("discovery", true);
 		settings.put("discoveryQueuedAt", Instant.now().toString());
 		settings.put("productId", product.getId());
-		settings.put("note", "Queued for Relay weekly discovery (internal flag; email blast later).");
+		settings.put("note", "Ready for Relay weekly discovery. Approve a week to feature + blast.");
 	}
 
 	private void setupAffiliates(RelayProduct product, Map<String, Object> settings) {
@@ -246,7 +246,7 @@ public class DistributeChannelSetupStub {
 				"cta", checkout != null ? checkout : "product checkout",
 				"utm", "utm_source=relay&utm_medium=leads&utm_campaign=lead-magnet"));
 		settings.put("note",
-				"beehiiv publication linked. Sequence + landing live in beehiiv; Relay does not invent open/click metrics.");
+				"beehiiv publication linked. Approve a week to create/schedule the 5-email sequence via beehiiv posts.");
 	}
 
 	private void setupPaid(RelayProduct product, Map<String, Object> settings) {
@@ -276,7 +276,7 @@ public class DistributeChannelSetupStub {
 		settings.put("spentMicros", 0);
 		settings.put("hardStopped", false);
 		settings.put("note", campaignId != null
-				? "Pinterest campaign created PAUSED with $5/day and $50 lifetime caps. Enable in Ads Manager when ready; Relay pauses at $50."
+				? "Pinterest campaign created PAUSED with $5/day and $50 lifetime caps. First weekly approve activates it; Relay pauses at $50."
 				: "Budget caps recorded ($5/day, $50 hard stop). Connect a Pinterest ad account with billing to create the remote campaign.");
 	}
 
