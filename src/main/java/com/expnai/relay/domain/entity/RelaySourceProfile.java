@@ -49,6 +49,9 @@ public class RelaySourceProfile extends MasterEntity {
 	@Column(name = "docs_count")
 	private Integer docsCount;
 
+	@Column(name = "posts_count")
+	private Integer postsCount;
+
 	@Column(name = "passages_count")
 	private Integer passagesCount;
 

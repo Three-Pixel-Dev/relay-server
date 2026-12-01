@@ -294,13 +294,13 @@ public class MarketResearchService {
 		if ("apify".equals(mode)) {
 			if (!apifyClient.isConfigured()) {
 				if (etsyResults.isEmpty()) {
-					missingProviders.add("Etsy via Apify (APIFY_TOKEN not configured)");
+					missingProviders.add("Etsy marketplace (not configured)");
 				}
 				return;
 			}
 			runApifyQueries(pool, uncachedKeywords, etsyResults);
 			if (etsyResults.isEmpty()) {
-				missingProviders.add("Etsy via Apify (request failed for all keywords)");
+				missingProviders.add("Etsy marketplace (request failed for all keywords)");
 			}
 			return;
 		}
@@ -310,7 +310,7 @@ public class MarketResearchService {
 		boolean apifyReady = apifyClient.isConfigured();
 		if (!etsyReady && !apifyReady) {
 			if (etsyResults.isEmpty()) {
-				missingProviders.add("Etsy Marketplace (neither ETSY_API_KEY nor APIFY_TOKEN configured)");
+				missingProviders.add("Etsy marketplace (not configured)");
 			}
 			return;
 		}
@@ -328,15 +328,7 @@ public class MarketResearchService {
 		}
 
 		if (etsyResults.isEmpty()) {
-			if (etsyReady && apifyReady) {
-				missingProviders.add("Etsy Open API v3 and Etsy via Apify (requests failed for all keywords)");
-			}
-			else if (etsyReady) {
-				missingProviders.add("Etsy Open API v3 (failed) and Apify (APIFY_TOKEN not configured)");
-			}
-			else {
-				missingProviders.add("Etsy Open API v3 (ETSY_API_KEY not configured) and Etsy via Apify (request failed)");
-			}
+			missingProviders.add("Etsy marketplace (request failed for all keywords)");
 		}
 	}
 

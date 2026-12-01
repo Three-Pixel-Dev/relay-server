@@ -29,6 +29,7 @@ import com.expnai.relay.domain.repository.RelaySectionRepository;
 import com.expnai.relay.domain.repository.RelaySourceProfileRepository;
 import com.expnai.relay.domain.repository.RelaySourceRepository;
 import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
+import com.expnai.relay.features.ai.AiProviderException;
 import com.expnai.relay.features.ai.BrandingLlmService;
 import com.expnai.relay.features.ai.BrandingLlmService.GeneratedBrand;
 import com.expnai.relay.features.ai.GeminiImageClient;
@@ -72,7 +73,8 @@ public class BrandingGenerationWorker {
 		}
 		catch (Exception ex) {
 			log.error("Branding generation failed for product {}: {}", productId, ex.getMessage(), ex);
-			failStepGracefully(productId, ex.getMessage() != null
+			String code = ex instanceof AiProviderException aiEx ? aiEx.getErrorCode() : "STEP_ERROR";
+			failStepGracefully(productId, code, ex.getMessage() != null
 					? ex.getMessage()
 					: "Could not generate branding. Please try again.");
 		}
@@ -181,6 +183,11 @@ public class BrandingGenerationWorker {
 			}
 			brandRepository.save(brand);
 
+			if (generated.title() != null && !generated.title().isBlank()) {
+				String bookTitle = generated.title().trim();
+				product.setName(bookTitle.length() > 255 ? bookTitle.substring(0, 255) : bookTitle);
+				product.setAutoNamed(false);
+			}
 			product.setStepProgress(null);
 			product.setStepStatus("review");
 			product.setQualityWarning(finalWarning);
@@ -228,17 +235,31 @@ public class BrandingGenerationWorker {
 		String suggestion = (ctx.product() != null && ctx.product().getStepNote() != null && !ctx.product().getStepNote().isBlank())
 				? "\nUser direction: " + ctx.product().getStepNote().trim()
 				: "";
+		String authorName = (ctx.product() != null && ctx.product().getAuthorName() != null)
+				? ctx.product().getAuthorName().trim()
+				: "";
+		String authorInstruction = !authorName.isEmpty()
+				? "\nAuthor byline to render cleanly on the cover: \"" + authorName + "\" (render this EXACT name; never invent a different person)."
+				: "\nAuthor byline: NONE — do NOT invent or render any author name on the cover.";
 
 		return """
 				Design a polished, publish-ready 3:4 vertical digital %s cover.
-				Exact cover title text to render clearly and legibly on the cover: "%s"
+				Exact cover title text to render clearly and legibly on the cover: "%s"%s
 				Subject / niche: %s
 				Color palette & typography: %s
 				Visual direction: %s%s
 				Rules:
-				- Render ONLY the exact title text cleanly with zero typos, no extra lorem ipsum, no watermarks, no 3D book mockups or hands holding a book (flat full-bleed front cover art only).
+				- Render ONLY the exact title text%s cleanly with zero typos, no extra lorem ipsum, no watermarks, no 3D book mockups or hands holding a book (flat full-bleed front cover art only).
 				- High-contrast, modern, commercially sellable editorial design.
-				""".formatted(typeLabel, generated.title(), niche, paletteDesc, layoutMood, suggestion);
+				""".formatted(
+				typeLabel,
+				generated.title(),
+				authorInstruction,
+				niche,
+				paletteDesc,
+				layoutMood,
+				suggestion,
+				!authorName.isEmpty() ? " and exact author byline" : "");
 	}
 
 	private record BrandingContext(
@@ -282,11 +303,14 @@ public class BrandingGenerationWorker {
 		threadMessageRepository.save(msg);
 	}
 
-	private void failStepGracefully(Long productId, String message) {
+	private void failStepGracefully(Long productId, String errorCode, String message) {
+		String code = (errorCode != null && !errorCode.isBlank()) ? errorCode : "STEP_ERROR";
 		transactionTemplate.executeWithoutResult(status -> {
 			productRepository.findById(productId).ifPresent(product -> {
 				product.setStepProgress(null);
 				product.setStepStatus("todo");
+				product.setLastErrorCode(code);
+				product.setLastErrorMessage(message);
 				productRepository.save(product);
 				saveThreadMessage(product, RelayThreadWho.RELAY, message);
 			});

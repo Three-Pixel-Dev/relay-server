@@ -1,6 +1,7 @@
 package com.expnai.relay.features.product.ingest;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -25,11 +26,15 @@ import com.expnai.relay.domain.repository.RelaySectionRepository;
 import com.expnai.relay.domain.repository.RelaySourceProfileRepository;
 import com.expnai.relay.domain.repository.RelaySourceRepository;
 import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
+import com.expnai.relay.features.ai.AiProviderException;
 import com.expnai.relay.features.ai.PocketLlmService;
 import com.expnai.relay.features.ai.PocketLlmService.GeneratedPocket;
 import com.expnai.relay.features.market.MarketResearchPack;
 import com.expnai.relay.features.market.MarketResearchService;
+import com.expnai.relay.features.market.PocketEvidenceAssembler;
+import com.expnai.relay.features.market.PocketScoreCalculator;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.PocketScoresDto;
 import com.expnai.relay.features.product.mapper.RelayProductMapper;
 import com.expnai.relay.features.product.sse.ProductSseHub;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -50,6 +55,8 @@ public class PocketGenerationWorker {
 	private final RelayThreadMessageRepository threadMessageRepository;
 	private final MarketResearchService marketResearchService;
 	private final PocketLlmService pocketLlmService;
+	private final PocketEvidenceAssembler pocketEvidenceAssembler;
+	private final PocketScoreCalculator pocketScoreCalculator;
 	private final RelayProductMapper productMapper;
 	private final ProductSseHub productSseHub;
 	private final TransactionTemplate transactionTemplate;
@@ -65,7 +72,8 @@ public class PocketGenerationWorker {
 		}
 		catch (Exception ex) {
 			log.error("Pocket generation failed for product {}: {}", productId, ex.getMessage(), ex);
-			failStepGracefully(productId, ex.getMessage() != null
+			String code = ex instanceof AiProviderException aiEx ? aiEx.getErrorCode() : "STEP_ERROR";
+			failStepGracefully(productId, code, ex.getMessage() != null
 					? ex.getMessage()
 					: "Could not generate profitable pockets. Please try again.");
 		}
@@ -108,6 +116,12 @@ public class PocketGenerationWorker {
 			return;
 		}
 
+		List<PocketScoresDto> computedScores = pocketScoreCalculator.calculateAll(generatedPockets, pack, profile);
+		List<List<String>> assembledEvidence = new ArrayList<>(generatedPockets.size());
+		for (GeneratedPocket gp : generatedPockets) {
+			assembledEvidence.add(pocketEvidenceAssembler.assemble(gp, pack, profile));
+		}
+
 		transactionTemplate.executeWithoutResult(status -> {
 			RelayProduct product = productRepository.findById(productId).orElse(null);
 			if (product == null) {
@@ -117,7 +131,13 @@ public class PocketGenerationWorker {
 			productRepository.saveAndFlush(product);
 			pocketRepository.deleteHardByProductId(productId);
 
-			for (GeneratedPocket gp : generatedPockets) {
+			for (int i = 0; i < generatedPockets.size(); i++) {
+				GeneratedPocket gp = generatedPockets.get(i);
+				PocketScoresDto scores = i < computedScores.size()
+						? computedScores.get(i)
+						: new PocketScoresDto(65, 58, 62, 60);
+				List<String> evidence = i < assembledEvidence.size() ? assembledEvidence.get(i) : List.of();
+
 				RelayPocket entity = new RelayPocket();
 				entity.setProduct(product);
 				entity.setHeadline(gp.h());
@@ -126,13 +146,13 @@ public class PocketGenerationWorker {
 				entity.setKnowledge(gp.know());
 				entity.setProblem(gp.prob());
 				try {
-					entity.setScoresJson(objectMapper.writeValueAsString(gp.scores()));
+					entity.setScoresJson(objectMapper.writeValueAsString(scores));
 				}
 				catch (Exception ex) {
-					entity.setScoresJson("{\"pain\":75,\"worse\":72,\"power\":74,\"speed\":78}");
+					entity.setScoresJson("{\"pain\":65,\"worse\":58,\"power\":62,\"speed\":60}");
 				}
 				try {
-					entity.setEvidenceJson(objectMapper.writeValueAsString(gp.src()));
+					entity.setEvidenceJson(objectMapper.writeValueAsString(evidence));
 				}
 				catch (Exception ex) {
 					entity.setEvidenceJson("[]");
@@ -143,10 +163,13 @@ public class PocketGenerationWorker {
 			}
 
 			try {
-				Map<String, Object> persistedPack = Map.of(
-						"queriedAt", pack.queriedAt(),
-						"keywords", pack.keywords(),
-						"etsyResults", pack.etsyResults());
+				Map<String, Object> persistedPack = new LinkedHashMap<>();
+				persistedPack.put("queriedAt", pack.queriedAt());
+				persistedPack.put("keywords", pack.keywords());
+				persistedPack.put("etsyResults", pack.etsyResults());
+				persistedPack.put("googleResults", pack.googleResults());
+				persistedPack.put("trendsResults", pack.trendsResults());
+				persistedPack.put("missingProviders", pack.missingProviders());
 				product.setMarketResearchJson(objectMapper.writeValueAsString(persistedPack));
 			}
 			catch (Exception ignored) {
@@ -156,12 +179,43 @@ public class PocketGenerationWorker {
 			product.setStepStatus("review");
 			productRepository.save(product);
 
-			String msg = "Found " + generatedPockets.size()
-					+ " profitable pockets backed by live market data. Pick the one you want to build, or suggest a change to regenerate.";
+			String msg = buildCoverageThreadMessage(generatedPockets.size(), pack);
 			saveThreadMessage(product, RelayThreadWho.RELAY, msg);
 		});
 
 		publishTerminalProduct(productId);
+	}
+
+	static String buildCoverageThreadMessage(int pocketCount, MarketResearchPack pack) {
+		List<String> active = new ArrayList<>();
+		List<String> missing = new ArrayList<>();
+		if (pack != null && pack.hasEtsy()) {
+			active.add("Etsy");
+		}
+		else {
+			missing.add("Etsy");
+		}
+		if (pack != null && pack.hasGoogle()) {
+			active.add("Google Search");
+		}
+		else {
+			missing.add("Google Search");
+		}
+		if (pack != null && pack.hasTrends()) {
+			active.add("Google Trends");
+		}
+		else {
+			missing.add("Google Trends");
+		}
+
+		String backedBy = active.isEmpty()
+				? "your sources"
+				: String.join(", ", active) + " data and your sources";
+		String missingNote = missing.isEmpty()
+				? ""
+				: " (" + String.join(" and ", missing) + " unavailable for this run)";
+		return "Found " + pocketCount + " profitable pockets backed by " + backedBy + missingNote
+				+ ". Pick the one you want to build, or suggest a change to regenerate.";
 	}
 
 	private boolean isProductCancelled(Long productId) {
@@ -197,11 +251,14 @@ public class PocketGenerationWorker {
 		threadMessageRepository.save(msg);
 	}
 
-	private void failStepGracefully(Long productId, String message) {
+	private void failStepGracefully(Long productId, String errorCode, String message) {
+		String code = (errorCode != null && !errorCode.isBlank()) ? errorCode : "STEP_ERROR";
 		transactionTemplate.executeWithoutResult(status -> {
 			productRepository.findById(productId).ifPresent(product -> {
 				product.setStepProgress(null);
 				product.setStepStatus("todo");
+				product.setLastErrorCode(code);
+				product.setLastErrorMessage(message);
 				productRepository.save(product);
 				saveThreadMessage(product, RelayThreadWho.RELAY, message);
 			});

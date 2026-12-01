@@ -19,8 +19,16 @@ import org.springframework.stereotype.Service;
 
 import com.expnai.relay.domain.entity.RelayPocket;
 import com.expnai.relay.domain.entity.RelayProduct;
+import com.expnai.relay.domain.enums.RelayProductType;
+import com.expnai.relay.domain.repository.RelayPassageRepository;
+import com.expnai.relay.domain.repository.RelaySourceRepository;
 import com.expnai.relay.features.market.MarketResearchPack.EtsyKeywordResult;
 import com.expnai.relay.features.market.MarketResearchService;
+import com.expnai.relay.features.product.export.PageEstimator;
+import com.expnai.relay.features.product.ingest.ManuscriptBudgetService;
+import com.expnai.relay.features.product.ingest.ManuscriptBudgetService.ManuscriptBudget;
+import com.expnai.relay.features.product.ingest.SourceQualityService;
+import com.expnai.relay.features.product.ingest.SourceQualityService.SourceMass;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -52,6 +60,9 @@ public class ProductTypePriceSuggestionService {
 			new FormatSpec("minicourse", "Mini-course PDF", 1.75, 7, "pages"));
 
 	private final MarketResearchService marketResearchService;
+	private final RelaySourceRepository sourceRepository;
+	private final RelayPassageRepository passageRepository;
+	private final SourceQualityService sourceQualityService;
 	private final AiUsageMeter aiUsageMeter;
 	private final ObjectMapper objectMapper;
 
@@ -93,6 +104,7 @@ public class ProductTypePriceSuggestionService {
 
 		BigDecimal anchorMedian = computeAggregateMedian(marketRows);
 		String primarySource = marketRows.get(0).sourceLabel();
+		SourceMass productMass = resolveProductMass(product);
 
 		// 3. One LLM call maps shared niche marketplace evidence onto all six product formats
 		if (chatApiKey != null && !chatApiKey.isBlank()) {
@@ -102,7 +114,7 @@ public class ProductTypePriceSuggestionService {
 				String rawJson = chatApiKey.trim().startsWith("sk-")
 						? callOpenAi(chatApiKey.trim(), prompt, productId)
 						: callGemini(chatApiKey.trim(), prompt, productId);
-				Map<String, TypePriceSuggestion> parsed = parseLlmSuggestions(rawJson, anchorMedian, primarySource);
+				Map<String, TypePriceSuggestion> parsed = parseLlmSuggestions(rawJson, anchorMedian, primarySource, productMass);
 				if (!parsed.isEmpty()) {
 					return parsed;
 				}
@@ -113,7 +125,25 @@ public class ProductTypePriceSuggestionService {
 			}
 		}
 
-		return buildDeterministicSuggestions(anchorMedian, primarySource);
+		return buildDeterministicSuggestions(anchorMedian, primarySource, productMass);
+	}
+
+	private SourceMass resolveProductMass(RelayProduct product) {
+		if (product == null || product.getId() == null
+				|| sourceRepository == null || passageRepository == null || sourceQualityService == null) {
+			return null;
+		}
+		try {
+			var sources = sourceRepository.findByProductIdOrderByCreatedAtAsc(product.getId());
+			var passages = passageRepository.findByProductIdOrderByIdAsc(product.getId());
+			if (sources.isEmpty() && passages.isEmpty()) {
+				return null;
+			}
+			return sourceQualityService.measureMass(sources, passages);
+		}
+		catch (Exception ignored) {
+			return null;
+		}
 	}
 
 	private List<EtsyKeywordResult> extractPricedResultsFromPack(String marketResearchJson) {
@@ -195,27 +225,26 @@ public class ProductTypePriceSuggestionService {
 		StringBuilder sb = new StringBuilder();
 		sb.append("""
 				You are a digital product pricing strategist.
-				Given the chosen pocket and REAL live marketplace listing prices for this niche below, suggest a realistic buyer sell price range (whole USD integers min and max) AND an estimated length string (`pages`) for ALL SIX digital product formats:
-				- ebook (eBook / guide, ~11 sections)
-				- workbook (Workbook, ~9 sections)
-				- planner (Planner / tracker, ~8 sections)
-				- checklist (Checklist / cheat sheet, ~4 sections)
-				- templates (Template pack, ~8 sections)
-				- minicourse (Mini-course PDF, ~7 sections)
+				Given the chosen pocket and REAL live marketplace listing prices for this niche below, suggest a realistic buyer sell price range (whole USD integers min and max) for ALL SIX digital product formats:
+				- ebook (eBook / guide)
+				- workbook (Workbook)
+				- planner (Planner / tracker)
+				- checklist (Checklist / cheat sheet)
+				- templates (Template pack)
+				- minicourse (Mini-course PDF)
 
 				RULES:
 				1. Return ONLY valid JSON mapping all six format ids to an object:
 				{
-				  "ebook": { "min": 9, "max": 22, "pages": "Est. 45–95 pages", "rationale": "One short phrase grounded in the observed niche median." },
-				  "workbook": { "min": 12, "max": 25, "pages": "Est. 35–75 pages", "rationale": "..." },
-				  "planner": { "min": 5, "max": 14, "pages": "Est. 30–65 pages", "rationale": "..." },
-				  "checklist": { "min": 3, "max": 9, "pages": "Est. 4–8 pages", "rationale": "..." },
-				  "templates": { "min": 9, "max": 21, "pages": "Est. 10–24 templates", "rationale": "..." },
-				  "minicourse": { "min": 17, "max": 39, "pages": "Est. 28–60 pages", "rationale": "..." }
+				  "ebook": { "min": 9, "max": 22, "rationale": "One short phrase grounded in the observed niche median." },
+				  "workbook": { "min": 12, "max": 25, "rationale": "..." },
+				  "planner": { "min": 5, "max": 14, "rationale": "..." },
+				  "checklist": { "min": 3, "max": 9, "rationale": "..." },
+				  "templates": { "min": 9, "max": 21, "rationale": "..." },
+				  "minicourse": { "min": 17, "max": 39, "rationale": "..." }
 				}
 				2. Anchor every format's [min, max] to the observed niche marketplace prices below (cheaper for checklists/planners, mid-band for guides/workbooks/templates, higher for mini-courses).
 				3. min and max must be positive whole integers with max >= min.
-				4. `pages` must ALWAYS start with "Est. " and reflect the niche + sample listing titles when they mention length, or the format's section count otherwise (use "templates" for templates, "pages" for all other formats).
 				""");
 
 		if (!topic.isBlank()) {
@@ -254,7 +283,8 @@ public class ProductTypePriceSuggestionService {
 	private Map<String, TypePriceSuggestion> parseLlmSuggestions(
 			String rawJson,
 			BigDecimal anchorMedian,
-			String sourceLabel) throws Exception {
+			String sourceLabel,
+			SourceMass productMass) throws Exception {
 		JsonNode root = objectMapper.readTree(rawJson);
 		Map<String, TypePriceSuggestion> out = new LinkedHashMap<>();
 
@@ -276,7 +306,7 @@ public class ProductTypePriceSuggestionService {
 			min = Math.max(1, Math.min(299, min));
 			max = Math.max(min, Math.min(499, max));
 			String formatted = min == max ? ("$" + min) : ("$" + min + "–" + max);
-			String pages = normalizePagesEstimate(node.path("pages").asText(""), fmt);
+			String pages = estimatePagesForProduct(productMass, fmt);
 			String rationale = node.path("rationale").asText("").trim();
 			out.put(fmt.id(), new TypePriceSuggestion(
 					formatted,
@@ -290,7 +320,8 @@ public class ProductTypePriceSuggestionService {
 
 	private Map<String, TypePriceSuggestion> buildDeterministicSuggestions(
 			BigDecimal anchorMedian,
-			String sourceLabel) {
+			String sourceLabel,
+			SourceMass productMass) {
 		Map<String, TypePriceSuggestion> out = new LinkedHashMap<>();
 		double base = Math.max(3.0, anchorMedian.doubleValue());
 		for (FormatSpec fmt : FORMATS) {
@@ -300,7 +331,7 @@ public class ProductTypePriceSuggestionService {
 			out.put(fmt.id(), new TypePriceSuggestion(
 					"$" + min + "–" + max,
 					anchorMedian,
-					estimatePagesFromSections(fmt),
+					estimatePagesForProduct(productMass, fmt),
 					"Anchored to live niche marketplace median ($" + anchorMedian + ")",
 					sourceLabel));
 		}
@@ -308,25 +339,24 @@ public class ProductTypePriceSuggestionService {
 	}
 
 	private String normalizePagesEstimate(String rawPages, FormatSpec fmt) {
-		String trimmed = rawPages == null ? "" : rawPages.replaceAll("\\s+", " ").trim();
-		if (trimmed.isEmpty() || trimmed.length() > 40) {
-			return estimatePagesFromSections(fmt);
-		}
-		if (!trimmed.regionMatches(true, 0, "Est.", 0, 4)) {
-			trimmed = "Est. " + trimmed;
-		}
-		return trimmed;
+		return estimatePagesFromSections(fmt);
 	}
 
 	private String estimatePagesFromSections(FormatSpec fmt) {
-		int sections = Math.max(1, fmt.sections());
-		if ("templates".equals(fmt.id())) {
-			return "Est. " + sections + "–" + (sections * 3) + " " + fmt.unit();
+		return estimatePagesForProduct(null, fmt);
+	}
+
+	private String estimatePagesForProduct(SourceMass mass, FormatSpec fmt) {
+		RelayProductType type;
+		try {
+			type = RelayProductType.fromCode(fmt.id());
 		}
-		if ("checklist".equals(fmt.id())) {
-			return "Est. " + sections + "–" + (sections * 2) + " " + fmt.unit();
+		catch (Exception ex) {
+			type = null;
 		}
-		return "Est. " + (sections * 4) + "–" + (sections * 9) + " " + fmt.unit();
+		SourceMass effectiveMass = mass != null ? mass : new SourceMass(0.0, 8000);
+		ManuscriptBudget budget = ManuscriptBudgetService.computeBudget(effectiveMass, type);
+		return PageEstimator.estimateRangeForBudget(budget, fmt.unit());
 	}
 
 	private String callGemini(String apiKey, String prompt, Long productId) {

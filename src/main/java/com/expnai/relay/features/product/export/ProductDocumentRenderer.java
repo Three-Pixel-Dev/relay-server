@@ -161,6 +161,16 @@ public class ProductDocumentRenderer {
 					cs.addRect(margin, ty - 10f, 72f, 4f);
 					cs.fill();
 
+					String author = safeAuthor(brand);
+					if (!author.isEmpty()) {
+						cs.beginText();
+						cs.setFont(fontRegular, 13f);
+						cs.setNonStrokingColor(muted);
+						cs.newLineAtOffset(margin, ty - 34f);
+						cs.showText(toPdfSafeText("By " + author));
+						cs.endText();
+					}
+
 					cs.beginText();
 					cs.setFont(fontRegular, 11f);
 					cs.setNonStrokingColor(muted);
@@ -190,7 +200,9 @@ public class ProductDocumentRenderer {
 					y -= 24f;
 
 					// Section title
-					String secTitle = section.getTitle() != null ? section.getTitle() : ("Section " + sectionNum);
+					String secTitle = section.getTitle() != null
+							? ManuscriptMarkdown.stripInlineMarkdown(section.getTitle())
+							: ("Section " + sectionNum);
 					for (String line : wrapText(toPdfSafeText(secTitle), fontBold, 20f, contentW)) {
 						cs.beginText();
 						cs.setFont(fontBold, 20f);
@@ -204,7 +216,8 @@ public class ProductDocumentRenderer {
 					// Moment subtitle
 					if (section.getMoment() != null && !section.getMoment().isBlank()) {
 						y -= 2f;
-						for (String line : wrapText(toPdfSafeText(section.getMoment()), fontOblique, 11f, contentW)) {
+						String cleanMoment = ManuscriptMarkdown.stripInlineMarkdown(section.getMoment());
+						for (String line : wrapText(toPdfSafeText(cleanMoment), fontOblique, 11f, contentW)) {
 							cs.beginText();
 							cs.setFont(fontOblique, 11f);
 							cs.setNonStrokingColor(muted);
@@ -704,6 +717,15 @@ public class ProductDocumentRenderer {
 		float x = startX;
 		for (StyledWord word : line) {
 			float w = word.font().getStringWidth(word.text()) / 1000f * word.fontSize();
+			String trimmed = word.text().trim();
+			if (trimmed.matches("_{4,}[.,;:]?")) {
+				// Render fill-in blanks (4+ underscores) as a crisp drawn rule rather than underscore glyphs
+				cursor.cs.setNonStrokingColor(cursor.palette.muted());
+				cursor.cs.addRect(x, cursor.y - 1.5f, Math.max(24f, w), 0.8f);
+				cursor.cs.fill();
+				x += w;
+				continue;
+			}
 			if (word.highlight() && !word.text().isBlank()) {
 				cursor.cs.setNonStrokingColor(cursor.palette.soft());
 				cursor.cs.addRect(x - 1f, cursor.y - 2.5f, w + 2f, word.fontSize() + 3f);
@@ -931,6 +953,16 @@ public class ProductDocumentRenderer {
 				titleRun.setBold(true);
 				titleRun.setFontSize(28);
 				titleRun.setColor(inkHex);
+
+				String author = safeAuthor(brand);
+				if (!author.isEmpty()) {
+					XWPFParagraph coverAuthor = doc.createParagraph();
+					coverAuthor.setSpacingAfter(120);
+					XWPFRun authorRun = coverAuthor.createRun();
+					authorRun.setText("By " + author);
+					authorRun.setFontSize(14);
+					authorRun.setColor(mutedHex);
+				}
 
 				XWPFParagraph coverSub = doc.createParagraph();
 				coverSub.setSpacingAfter(400);
@@ -1241,10 +1273,14 @@ public class ProductDocumentRenderer {
 			}
 
 			// 4. Cover XHTML
+			String author = safeAuthor(brand);
+			String authorCoverLine = !author.isEmpty()
+					? "  <p>By " + escapeXml(author) + "</p>\n"
+					: "";
 			String coverBody = hasCoverImg
 					? "  <img class=\"cover\" src=\"images/cover.png\" alt=\"" + escapeXml(title) + "\"/>\n"
 					: "  <div class=\"eyebrow\">Digital Edition</div>\n  <h1>" + escapeXml(title)
-							+ "</h1>\n  <hr/>\n  <p>" + sections.size() + " sections</p>\n";
+							+ "</h1>\n" + authorCoverLine + "  <hr/>\n  <p>" + sections.size() + " sections</p>\n";
 			writeZipUtf8(zip, "OEBPS/cover.xhtml", """
 					<?xml version="1.0" encoding="UTF-8"?>
 					<!DOCTYPE html>
@@ -1340,20 +1376,23 @@ public class ProductDocumentRenderer {
 					""".formatted(navItems));
 
 			// 7. OEBPS/content.opf
+			String creatorTag = !author.isEmpty()
+					? "    <dc:creator>" + escapeXml(author) + "</dc:creator>\n"
+					: "";
 			writeZipUtf8(zip, "OEBPS/content.opf", """
 					<?xml version="1.0" encoding="UTF-8"?>
 					<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
 					  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
 					    <dc:identifier id="bookid">%s</dc:identifier>
 					    <dc:title>%s</dc:title>
-					    <dc:language>en</dc:language>
+					%s    <dc:language>en</dc:language>
 					  </metadata>
 					  <manifest>
 					%s  </manifest>
 					  <spine>
 					%s  </spine>
 					</package>
-					""".formatted(bookId, escapeXml(title), manifest, spine));
+					""".formatted(bookId, escapeXml(title), creatorTag, manifest, spine));
 
 			zip.finish();
 			return out.toByteArray();
@@ -1591,10 +1630,10 @@ public class ProductDocumentRenderer {
 
 	private String buildInteriorSvg(String[] cols, RelaySection section, int pageNum) {
 		String heading = section != null && section.getTitle() != null
-				? section.getTitle()
+				? ManuscriptMarkdown.stripInlineMarkdown(section.getTitle())
 				: ("Section " + pageNum);
 		String snippet = section != null && section.getText() != null
-				? section.getText().replaceAll("\\s+", " ").trim()
+				? ManuscriptMarkdown.stripInlineMarkdown(section.getText())
 				: "Structured interior page layout ready for export.";
 		if (snippet.length() > 260) {
 			snippet = snippet.substring(0, 260) + "...";
@@ -1640,6 +1679,20 @@ public class ProductDocumentRenderer {
 		zip.putNextEntry(entry);
 		zip.write(bytes);
 		zip.closeEntry();
+	}
+
+	private String safeAuthor(RelayBrand brand) {
+		if (brand == null) {
+			return "";
+		}
+		try {
+			if (brand.getProduct() != null && brand.getProduct().getAuthorName() != null) {
+				return brand.getProduct().getAuthorName().trim();
+			}
+		}
+		catch (Exception ignored) {
+		}
+		return "";
 	}
 
 	private String safeTitle(RelayBrand brand) {

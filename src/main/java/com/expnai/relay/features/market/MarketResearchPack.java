@@ -2,7 +2,9 @@ package com.expnai.relay.features.market;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Aggregated, dated market research evidence collected from Etsy Open API v3,
@@ -28,7 +30,7 @@ public record MarketResearchPack(
 			String source
 	) {
 		public String sourceLabel() {
-			return "apify".equalsIgnoreCase(source) ? "Etsy via Apify" : "Etsy Open API";
+			return "Etsy";
 		}
 	}
 
@@ -52,8 +54,79 @@ public record MarketResearchPack(
 	) {
 	}
 
+	public boolean hasEtsy() {
+		return etsyResults != null && !etsyResults.isEmpty();
+	}
+
+	public boolean hasGoogle() {
+		return googleResults != null && !googleResults.isEmpty();
+	}
+
+	public boolean hasTrends() {
+		return trendsResults != null && !trendsResults.isEmpty();
+	}
+
 	public boolean isEmpty() {
-		return etsyResults.isEmpty() && googleResults.isEmpty() && trendsResults.isEmpty();
+		return !hasEtsy() && !hasGoogle() && !hasTrends();
+	}
+
+	public List<String> userFacingUnavailable() {
+		return userFacingUnavailable(hasEtsy(), hasGoogle(), hasTrends(), missingProviders);
+	}
+
+	public static List<String> userFacingUnavailable(
+			boolean hasEtsy,
+			boolean hasGoogle,
+			boolean hasTrends,
+			List<String> rawMissing) {
+		List<String> lines = new ArrayList<>();
+		if (!hasEtsy) {
+			lines.add(formatProviderUnavailable("Etsy marketplace data", rawMissing, "etsy", "apify"));
+		}
+		if (!hasGoogle) {
+			lines.add(formatProviderUnavailable("Google Search", rawMissing, "google search", "serpapi"));
+		}
+		if (!hasTrends) {
+			lines.add(formatProviderUnavailable("Google Trends", rawMissing, "trends"));
+		}
+		return List.copyOf(lines);
+	}
+
+	private static String formatProviderUnavailable(
+			String label,
+			List<String> rawMissing,
+			String... needles) {
+		if (rawMissing != null) {
+			for (String raw : rawMissing) {
+				if (raw == null || raw.isBlank()) {
+					continue;
+				}
+				String lower = raw.toLowerCase(Locale.ROOT);
+				boolean matched = false;
+				for (String n : needles) {
+					if (lower.contains(n)) {
+						matched = true;
+						break;
+					}
+				}
+				if (!matched) {
+					continue;
+				}
+				if (lower.contains("not configured") || lower.contains("missing")) {
+					return label + " — not configured for this environment.";
+				}
+				if (lower.contains("no timeline") || lower.contains("no data") || lower.contains("empty")) {
+					return label + " — not available for this run (no timeline data returned).";
+				}
+				if (lower.contains("timeout") || lower.contains("blocked") || lower.contains("failed")) {
+					return label + " — temporarily unavailable for this run.";
+				}
+			}
+		}
+		if ("Google Trends".equals(label)) {
+			return "Google Trends — not available for this run (no timeline data returned).";
+		}
+		return label + " — not available for this run.";
 	}
 
 	public String toPromptText() {
@@ -126,7 +199,7 @@ public record MarketResearchPack(
 		return sb.toString().trim();
 	}
 
-	private static String formatPrice(BigDecimal price, String currency) {
+	public static String formatPrice(BigDecimal price, String currency) {
 		String sym = "USD".equalsIgnoreCase(currency) || currency == null || currency.isBlank()
 				? "$"
 				: currency + " ";

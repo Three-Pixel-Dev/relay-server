@@ -55,6 +55,9 @@ public class RelayProduct extends MasterEntity {
 	@Column(name = "client_name", length = 255)
 	private String clientName;
 
+	@Column(name = "author_name", length = 255)
+	private String authorName;
+
 	@Column(name = "product_type", length = 30)
 	private RelayProductType productType;
 
@@ -96,6 +99,15 @@ public class RelayProduct extends MasterEntity {
 	@JdbcTypeCode(SqlTypes.JSON)
 	@Column(name = "market_research_json", columnDefinition = "jsonb")
 	private String marketResearchJson;
+
+	@Column(name = "page_count")
+	private Integer pageCount;
+
+	@Column(name = "last_error_code", length = 64)
+	private String lastErrorCode;
+
+	@Column(name = "last_error_message", columnDefinition = "text")
+	private String lastErrorMessage;
 
 	@Column(name = "cancelled", nullable = false)
 	private boolean cancelled = false;

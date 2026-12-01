@@ -32,7 +32,9 @@ import com.expnai.relay.domain.repository.RelaySourceProfileRepository;
 import com.expnai.relay.domain.repository.RelaySourceRepository;
 import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
 import com.expnai.relay.features.ai.AiPricingService;
+import com.expnai.relay.features.ai.AiProviderException;
 import com.expnai.relay.features.ai.GeminiEmbeddingService;
+import com.expnai.relay.features.ai.SellableGapAdvisor;
 import com.expnai.relay.features.ai.SourceSummaryLlmService;
 import com.expnai.relay.features.ai.SourceSummaryLlmService.GeneratedSourceProfile;
 import com.expnai.relay.features.ai.SourceSummaryLlmService.ThemeItem;
@@ -66,6 +68,7 @@ public class SourceIngestionWorker {
 	private final RelayThreadMessageRepository threadMessageRepository;
 	private final SourceParserService sourceParserService;
 	private final SourceQualityService sourceQualityService;
+	private final SellableGapAdvisor sellableGapAdvisor;
 	private final GeminiEmbeddingService geminiEmbeddingService;
 	private final PassageRetrievalService passageRetrievalService;
 	private final SourceSummaryLlmService sourceSummaryLlmService;
@@ -89,7 +92,11 @@ public class SourceIngestionWorker {
 		}
 		catch (Exception ex) {
 			log.error("Unexpected failure in ingestion pipeline for product {}: {}", productId, ex.getMessage(), ex);
-			failStepGracefully(productId, "Source reading encountered an unexpected error: " + ex.getMessage());
+			String code = ex instanceof AiProviderException aiEx ? aiEx.getErrorCode() : "STEP_ERROR";
+			String msg = ex instanceof AiProviderException
+					? ex.getMessage()
+					: "Source reading encountered an unexpected error. Press Retry.";
+			failStepGracefully(productId, code, msg);
 		}
 		finally {
 			AuditUserContext.clear();
@@ -116,15 +123,18 @@ public class SourceIngestionWorker {
 					.count();
 			int docsRead = (int) sources.stream()
 					.filter(s -> s.getStatus() == RelaySourceStatus.READY
-							&& (s.getKind() == RelaySourceKind.FILE || s.getKind() == RelaySourceKind.WEB
-									|| s.getKind() == RelaySourceKind.INSTAGRAM))
+							&& (s.getKind() == RelaySourceKind.FILE || s.getKind() == RelaySourceKind.WEB))
 					.count();
+			int postsRead = sourceProfileRepository.findByProductId(productId)
+					.map(RelaySourceProfile::getPostsCount)
+					.orElse(0);
 			List<String> progressLines = new ArrayList<>();
 			summarizeAndSaveProfile(
 					productId,
 					sources,
 					videosRead,
 					docsRead,
+					postsRead,
 					(int) totalPassages,
 					embedApiKey,
 					chatApiKey,
@@ -133,7 +143,11 @@ public class SourceIngestionWorker {
 		catch (Exception ex) {
 			log.error("Unexpected failure summarizing existing passages for product {}: {}",
 					productId, ex.getMessage(), ex);
-			failStepGracefully(productId, "Source summary encountered an unexpected error: " + ex.getMessage());
+			String code = ex instanceof AiProviderException aiEx ? aiEx.getErrorCode() : "STEP_ERROR";
+			String msg = ex instanceof AiProviderException
+					? ex.getMessage()
+					: "Source summary encountered an unexpected error. Press Retry.";
+			failStepGracefully(productId, code, msg);
 		}
 		finally {
 			AuditUserContext.clear();
@@ -190,6 +204,7 @@ public class SourceIngestionWorker {
 
 		int totalVideosRead = 0;
 		int totalDocsRead = 0;
+		int totalPostsRead = 0;
 		boolean addedIndexingProgress = false;
 
 		for (RelaySource source : sources) {
@@ -240,9 +255,17 @@ public class SourceIngestionWorker {
 
 				totalVideosRead += parsed.videosRead();
 				totalDocsRead += parsed.docsRead();
-				markSourceReady(source.getId());
+				totalPostsRead += parsed.postsRead();
+				if (parsed.durationSeconds() != null && parsed.durationSeconds() > 0) {
+					source.setDurationSeconds(parsed.durationSeconds());
+				}
+				markSourceReady(source.getId(), parsed.durationSeconds());
 			}
 			catch (Exception sourceEx) {
+				if (sourceEx instanceof AiProviderException aiEx) {
+					resetSourcePending(source.getId());
+					throw aiEx;
+				}
 				log.warn("Source {} ({}) failed during ingestion: {}",
 						source.getId(), source.getName(), sourceEx.getMessage());
 				String friendlyErr = (source.getKind() == RelaySourceKind.WEB
@@ -280,9 +303,34 @@ public class SourceIngestionWorker {
 		List<RelayPassage> indexedPassages = passageRepository.findByProductIdOrderByIdAsc(productId);
 		QualityCheckResult quality = sourceQualityService.evaluate(chatApiKey, snapshot, sources, indexedPassages);
 		if (quality.failsGate() && !snapshot.isQualityOverride()) {
-			String threadText = quality.nonTeachable()
-					? "Sources are not suitable for a paid digital product."
-					: "Sources look thin.";
+			String warningText = quality.warningMessage();
+			String threadText;
+			if (quality.nonTeachable()) {
+				threadText = "Sources are not suitable for a paid digital product.";
+			}
+			else {
+				threadText = quality.instagramOnly()
+						? "Instagram alone is not enough to write the product yet."
+						: "Sources look thin.";
+				if (sellableGapAdvisor != null) {
+					SellableGapAdvisor.GapAdvice advice = sellableGapAdvisor.advise(
+							chatApiKey,
+							snapshot,
+							sources,
+							indexedPassages,
+							sourceQualityService.measureMass(sources, indexedPassages),
+							quality.thin(),
+							quality.instagramOnly(),
+							totalVideosRead,
+							totalDocsRead,
+							totalPostsRead,
+							quality.warningMessage());
+					if (advice != null && advice.advisory() != null && !advice.advisory().isBlank()) {
+						warningText = advice.advisory();
+					}
+				}
+			}
+			final String finalWarningText = warningText;
 			transactionTemplate.executeWithoutResult(status -> {
 				RelayProduct product = productRepository.findById(productId).orElse(null);
 				if (product == null) {
@@ -291,7 +339,7 @@ public class SourceIngestionWorker {
 				sourceProfileRepository.deleteHardByProductId(productId);
 				product.setStepProgress(null);
 				product.setStepStatus("quality_gate");
-				product.setQualityWarning(quality.warningMessage());
+				product.setQualityWarning(finalWarningText);
 				productRepository.save(product);
 				saveThreadMessage(product, RelayThreadWho.RELAY, threadText);
 			});
@@ -304,6 +352,7 @@ public class SourceIngestionWorker {
 				sources,
 				totalVideosRead,
 				totalDocsRead,
+				totalPostsRead,
 				(int) totalPassages,
 				embedApiKey,
 				chatApiKey,
@@ -315,6 +364,7 @@ public class SourceIngestionWorker {
 			List<RelaySource> sources,
 			int totalVideosRead,
 			int totalDocsRead,
+			int totalPostsRead,
 			int totalPassages,
 			String embedApiKey,
 			String chatApiKey,
@@ -344,17 +394,21 @@ public class SourceIngestionWorker {
 				topPassages,
 				totalPassages);
 
-		List<ThemeItem> scoredThemes = scoreThemesFromRetrieval(
-				productId,
-				generated.themes(),
-				totalPassages,
-				embedApiKey);
+		List<ThemeItem> scoredThemes = generated.viable()
+				? scoreThemesFromRetrieval(
+						productId,
+						generated.themes(),
+						totalPassages,
+						snapshot.isQualityOverride(),
+						embedApiKey)
+				: List.of();
 
 		final int finalVideos = totalVideosRead;
 		final int finalDocs = totalDocsRead;
+		final int finalPosts = totalPostsRead;
 		final int finalPassages = totalPassages;
 		final String sanitizedNiche = sanitizeNiche(generated.niche(), sources);
-		final boolean isViable = generated.viable() && !sanitizedNiche.isBlank();
+		final boolean isViable = generated.viable();
 
 		transactionTemplate.executeWithoutResult(status -> {
 			RelayProduct product = productRepository.findById(productId).orElse(null);
@@ -377,6 +431,7 @@ public class SourceIngestionWorker {
 			profile.setVoice(generated.voice());
 			profile.setVideosCount(finalVideos);
 			profile.setDocsCount(finalDocs);
+			profile.setPostsCount(finalPosts);
 			profile.setPassagesCount(finalPassages);
 			profile.setViable(isViable);
 			sourceProfileRepository.save(profile);
@@ -390,17 +445,27 @@ public class SourceIngestionWorker {
 			}
 
 			product.setStepProgress(null);
-			if (!product.isQualityOverride()) {
+			boolean igOnly = SourceQualityService.instagramOnly(sources);
+			if (!product.isQualityOverride() && !igOnly) {
 				product.setQualityWarning(null);
 			}
 			else if (product.getQualityWarning() == null || product.getQualityWarning().isBlank()) {
-				product.setQualityWarning("Built from thin sources (" + finalPassages
-						+ " passage" + (finalPassages == 1 ? "" : "s") + ")");
+				if (generated.advisory() != null && !generated.advisory().isBlank()) {
+					product.setQualityWarning(generated.advisory().trim());
+				}
+				else if (igOnly) {
+					product.setQualityWarning(SourceQualityService.INSTAGRAM_ONLY_FALLBACK);
+				}
+				else {
+					product.setQualityWarning(sourceQualityService.formatThinChip(
+							sources,
+							passageRepository.findByProductIdOrderByIdAsc(productId)));
+				}
 			}
 			product.setStepStatus("review");
 			productRepository.save(product);
 
-			String summaryMsg = buildSummaryReadyMessage(finalVideos, finalDocs, finalPassages);
+			String summaryMsg = buildSummaryReadyMessage(finalVideos, finalDocs, finalPosts, finalPassages, isViable);
 			saveThreadMessage(product, RelayThreadWho.RELAY, summaryMsg);
 		});
 
@@ -411,12 +476,13 @@ public class SourceIngestionWorker {
 			Long productId,
 			List<ThemeItem> rawThemes,
 			int totalPassages,
+			boolean thin,
 			String embedApiKey) {
 		if (rawThemes == null || rawThemes.isEmpty()) {
 			return List.of();
 		}
 		int topK = Math.min(THEME_RETRIEVAL_TOP_K, Math.max(3, totalPassages));
-		double minScore = totalPassages < 20 ? 0.45 : THEME_HIT_MIN_SCORE;
+		double minScore = thin ? 0.45 : THEME_HIT_MIN_SCORE;
 
 		List<ThemeItem> scored = new ArrayList<>(rawThemes.size());
 		for (ThemeItem theme : rawThemes) {
@@ -438,7 +504,7 @@ public class SourceIngestionWorker {
 						productId, theme.t(), ex.getMessage());
 			}
 			String hitLevel = SourceSummaryLlmService.levelFromHits(hits);
-			String clampedLevel = SourceSummaryLlmService.clampLevel(hitLevel, totalPassages);
+			String clampedLevel = SourceSummaryLlmService.clampLevel(hitLevel, thin);
 			scored.add(new ThemeItem(theme.t(), theme.d(), clampedLevel, hits));
 		}
 		return scored;
@@ -471,7 +537,7 @@ public class SourceIngestionWorker {
 		return sb.toString().trim();
 	}
 
-	private String sanitizeNiche(String rawNiche, List<RelaySource> sources) {
+	String sanitizeNiche(String rawNiche, List<RelaySource> sources) {
 		if (rawNiche == null || rawNiche.isBlank()) {
 			return "";
 		}
@@ -483,6 +549,10 @@ public class SourceIngestionWorker {
 				|| normalized.equals("billing statement")
 				|| normalized.equals("bank statement")
 				|| normalized.equals("purchase order")
+				|| normalized.equals("cv")
+				|| normalized.equals("resume")
+				|| normalized.equals("curriculum vitae")
+				|| normalized.equals("tax form")
 				|| normalized.equals("document")
 				|| normalized.equals("untitled")
 				|| normalized.equals("untitled product")) {
@@ -507,21 +577,36 @@ public class SourceIngestionWorker {
 		return (dot > 0) ? name.substring(0, dot).trim() : name;
 	}
 
-	private String buildSummaryReadyMessage(int videos, int docs, int passages) {
-		StringBuilder readPart = new StringBuilder();
+	private String buildSummaryReadyMessage(int videos, int docs, int posts, int passages, boolean viable) {
+		List<String> parts = new ArrayList<>();
 		if (videos > 0) {
-			readPart.append(videos).append(" video").append(videos > 1 ? "s" : "");
-		}
-		if (videos > 0 && docs > 0) {
-			readPart.append(" and ");
+			parts.add(videos + " video" + (videos > 1 ? "s" : ""));
 		}
 		if (docs > 0) {
-			readPart.append(docs).append(" document").append(docs > 1 ? "s" : "");
+			parts.add(docs + " document" + (docs > 1 ? "s" : ""));
 		}
-		if (readPart.length() == 0) {
-			readPart.append("sources");
+		if (posts > 0) {
+			parts.add(posts + " post" + (posts > 1 ? "s" : ""));
+		}
+		String readPart;
+		if (parts.isEmpty()) {
+			readPart = "sources";
+		}
+		else if (parts.size() == 1) {
+			readPart = parts.get(0);
+		}
+		else if (parts.size() == 2) {
+			readPart = parts.get(0) + " and " + parts.get(1);
+		}
+		else {
+			readPart = parts.get(0) + ", " + parts.get(1) + ", and " + parts.get(2);
 		}
 		String formattedPassages = NumberFormat.getIntegerInstance(Locale.US).format(passages);
+		if (!viable) {
+			return "Read " + readPart + "; " + formattedPassages
+					+ (passages == 1 ? " passage" : " passages")
+					+ " indexed. These sources don't contain enough real teaching content for a paid product. Add a course, transcript, or document and I'll re-check.";
+		}
 		return "Read " + readPart + "; " + formattedPassages
 				+ (passages == 1 ? " passage" : " passages")
 				+ " indexed. Here is what the sources say. If it matches, I use it to find the pockets and to write in this voice. Uploaded documents take priority over what I infer.";
@@ -580,11 +665,14 @@ public class SourceIngestionWorker {
 		});
 	}
 
-	private void markSourceReady(Long sourceId) {
+	private void markSourceReady(Long sourceId, Double durationSeconds) {
 		transactionTemplate.executeWithoutResult(status -> {
 			sourceRepository.findById(sourceId).ifPresent(source -> {
 				source.setStatus(RelaySourceStatus.READY);
 				source.setErrorMessage(null);
+				if (durationSeconds != null && durationSeconds > 0) {
+					source.setDurationSeconds(durationSeconds);
+				}
 				sourceRepository.save(source);
 			});
 		});
@@ -618,11 +706,28 @@ public class SourceIngestionWorker {
 		threadMessageRepository.save(msg);
 	}
 
+	private void resetSourcePending(Long sourceId) {
+		transactionTemplate.executeWithoutResult(status -> {
+			sourceRepository.findById(sourceId).ifPresent(source -> {
+				source.setStatus(RelaySourceStatus.PENDING);
+				source.setErrorMessage(null);
+				sourceRepository.save(source);
+			});
+		});
+	}
+
 	private void failStepGracefully(Long productId, String message) {
+		failStepGracefully(productId, "STEP_ERROR", message);
+	}
+
+	private void failStepGracefully(Long productId, String errorCode, String message) {
+		String code = (errorCode != null && !errorCode.isBlank()) ? errorCode : "STEP_ERROR";
 		transactionTemplate.executeWithoutResult(status -> {
 			productRepository.findById(productId).ifPresent(product -> {
 				product.setStepProgress(null);
 				product.setStepStatus("todo");
+				product.setLastErrorCode(code);
+				product.setLastErrorMessage(message);
 				productRepository.save(product);
 				saveThreadMessage(product, RelayThreadWho.RELAY, message);
 			});

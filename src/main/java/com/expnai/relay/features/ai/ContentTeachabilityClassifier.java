@@ -84,13 +84,14 @@ public class ContentTeachabilityClassifier {
 			List<RelayPassage> passages) {
 		StringBuilder sb = new StringBuilder();
 		sb.append("""
-				You are a source quality classifier for Relay, a platform that turns a creator's teaching material, guides, notes, transcripts, or domain knowledge into a paid digital product (guide, workbook, planner, or checklist).
-				Determine whether the provided source sample contains teachable/instructional/informational domain material that can support a digital product, or if it is non-teachable (e.g., purely transactional records such as invoices, receipts, billing statements, tax forms, raw logs, or boilerplate with no transferable method or advice).
+				You are a source content gate classifier for Relay, a platform that turns a creator's real content (stories, fiction, graded readers, sermons, transcripts, guides, notes, or domain knowledge) into a paid digital product.
+				Set "teachable" to false ONLY for non-content administrative or transactional records: invoices, receipts, CVs/resumes, billing/bank/tax statements, purchase orders, raw logs, or empty boilerplate.
+				Set "teachable" to true and "contentType" to "content" for ALL real prose or creative/teaching material — including stories, fiction, beginner/graded readers, sermons, speeches, transcripts, guides, workbooks, and entertainment with real prose.
 				Return ONLY valid JSON matching this exact schema:
 				{
 				  "teachable": true,
-				  "contentType": "instructional|transactional|mixed|other",
-				  "reason": "One short sentence explaining why the sources are or are not teachable.",
+				  "contentType": "content|administrative|transactional|mixed|other",
+				  "reason": "One short sentence explaining why the sources are real content or non-content administrative records.",
 				  "confidence": 0.9
 				}
 				""");
@@ -183,13 +184,14 @@ public class ContentTeachabilityClassifier {
 		return stripMarkdownFences(content);
 	}
 
-	private ClassificationResult parseResponse(String rawJson) throws Exception {
+	ClassificationResult parseResponse(String rawJson) throws Exception {
 		JsonNode node = objectMapper.readTree(rawJson);
 		boolean teachable = node.path("teachable").asBoolean(true);
 		String contentType = node.path("contentType").asText("other").trim().toLowerCase(Locale.ROOT);
 		String reason = node.path("reason").asText("").trim();
 		double confidence = node.path("confidence").asDouble(0.0);
-		boolean nonTeachable = !teachable && confidence >= MIN_BLOCKING_CONFIDENCE;
+		boolean isAdminRecord = "administrative".equals(contentType) || "transactional".equals(contentType);
+		boolean nonTeachable = !teachable && isAdminRecord && confidence >= MIN_BLOCKING_CONFIDENCE;
 		return new ClassificationResult(teachable, contentType, reason, confidence, nonTeachable);
 	}
 

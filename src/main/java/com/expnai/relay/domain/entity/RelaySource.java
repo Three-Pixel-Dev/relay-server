@@ -35,6 +35,9 @@ public class RelaySource extends MasterEntity {
 	@Column(name = "file_size")
 	private Long fileSize;
 
+	@Column(name = "duration_seconds")
+	private Double durationSeconds;
+
 	@Column(name = "status", nullable = false, length = 20)
 	private RelaySourceStatus status = RelaySourceStatus.PENDING;
 

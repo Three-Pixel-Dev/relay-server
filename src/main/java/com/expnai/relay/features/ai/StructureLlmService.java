@@ -21,6 +21,7 @@ import com.expnai.relay.domain.entity.RelayPocket;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelaySourceProfile;
 import com.expnai.relay.domain.enums.RelayProductType;
+import com.expnai.relay.features.product.ingest.ManuscriptBudgetService.ManuscriptBudget;
 import com.expnai.relay.features.retrieval.RetrievedPassage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -56,12 +57,24 @@ public class StructureLlmService {
 			RelayPocket pocket,
 			RelaySourceProfile profile,
 			List<RetrievedPassage> passages) {
+		return generateStructure(apiKey, product, pocket, profile, passages, null);
+	}
+
+	public List<GeneratedSection> generateStructure(
+			String apiKey,
+			RelayProduct product,
+			RelayPocket pocket,
+			RelaySourceProfile profile,
+			List<RetrievedPassage> passages,
+			ManuscriptBudget budget) {
 		if (apiKey == null || apiKey.isBlank()) {
 			throw new BusinessRuleException("Missing Text model API key for structure generation.");
 		}
 		Long productId = product != null ? product.getId() : null;
-		int target = targetSectionCount(product != null ? product.getProductType() : null);
-		String prompt = buildPrompt(product, pocket, profile, passages, target);
+		int target = budget != null
+				? budget.targetSections()
+				: targetSectionCount(product != null ? product.getProductType() : null);
+		String prompt = buildPrompt(product, pocket, profile, passages, target, budget);
 		String rawJson = callLlmJson(apiKey.trim(), prompt, productId);
 		return parseResponse(rawJson, target);
 	}
@@ -71,7 +84,8 @@ public class StructureLlmService {
 			RelayPocket pocket,
 			RelaySourceProfile profile,
 			List<RetrievedPassage> passages,
-			int targetCount) {
+			int targetCount,
+			ManuscriptBudget budget) {
 		String typeLabel = product != null && product.getProductType() != null
 				? product.getProductType().getCode().toLowerCase()
 				: "workbook";
@@ -100,6 +114,15 @@ public class StructureLlmService {
 				Math.max(MIN_SECTIONS, targetCount - 1),
 				Math.min(MAX_SECTIONS, targetCount + 1),
 				typeLabel));
+		if (budget != null && budget.scaledDown()) {
+			sb.append("5. SOURCE DEPTH CAP: Do NOT invent extra chapters to pad a full ")
+					.append(typeLabel)
+					.append("; the indexed sources (")
+					.append(budget.shortSourceLabel())
+					.append(") only support ")
+					.append(targetCount)
+					.append(" tight, focused sections.\n");
+		}
 
 		if (product != null) {
 			if (product.getName() != null && !product.getName().isBlank()) {
@@ -166,7 +189,7 @@ public class StructureLlmService {
 		return sb.toString();
 	}
 
-	private List<GeneratedSection> parseResponse(String rawJson, int targetCount) {
+	List<GeneratedSection> parseResponse(String rawJson, int targetCount) {
 		try {
 			JsonNode root = objectMapper.readTree(rawJson);
 			JsonNode arr = root.has("sections") ? root.path("sections") : root;
@@ -231,7 +254,7 @@ public class StructureLlmService {
 		}
 		catch (Exception ex) {
 			log.error("Gemini structure generation failed: {}", ex.getMessage());
-			throw new BusinessRuleException("Gemini structure generation failed: " + ex.getMessage());
+			throw AiErrorClassifier.toException("Gemini", ex);
 		}
 	}
 
@@ -259,7 +282,8 @@ public class StructureLlmService {
 			HttpResponse<String> response = httpClient.send(
 					request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
 			if (response.statusCode() >= 400) {
-				throw new BusinessRuleException("Text model returned HTTP " + response.statusCode());
+				log.error("OpenAI structure generation HTTP {}: {}", response.statusCode(), response.body());
+				throw AiErrorClassifier.toException("OpenAI", response.statusCode(), response.body());
 			}
 			JsonNode root = objectMapper.readTree(response.body());
 			String content = root.path("choices").path(0).path("message").path("content").asText("");
@@ -274,7 +298,7 @@ public class StructureLlmService {
 		}
 		catch (Exception ex) {
 			log.error("OpenAI structure generation failed: {}", ex.getMessage());
-			throw new BusinessRuleException("Text model structure generation failed: " + ex.getMessage());
+			throw AiErrorClassifier.toException("OpenAI", ex);
 		}
 	}
 

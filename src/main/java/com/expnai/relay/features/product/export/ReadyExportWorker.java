@@ -38,6 +38,7 @@ import com.expnai.relay.domain.repository.RelaySourceProfileRepository;
 import com.expnai.relay.domain.repository.RelaySourceRepository;
 import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
 import com.expnai.relay.features.ai.BrandingLlmService;
+import com.expnai.relay.features.ai.AiProviderException;
 import com.expnai.relay.features.ai.GeminiImageClient;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.mapper.RelayProductMapper;
@@ -82,7 +83,8 @@ public class ReadyExportWorker {
 		}
 		catch (Exception ex) {
 			log.error("Ready export failed for product {}: {}", productId, ex.getMessage(), ex);
-			failStepGracefully(productId, ex.getMessage() != null
+			String code = ex instanceof AiProviderException aiEx ? aiEx.getErrorCode() : "STEP_ERROR";
+			failStepGracefully(productId, code, ex.getMessage() != null
 					? ex.getMessage()
 					: "Could not package export files. Please try again.");
 		}
@@ -98,6 +100,9 @@ public class ReadyExportWorker {
 				return null;
 			}
 			RelayBrand brand = brandRepository.findByProductId(productId).orElse(null);
+			if (brand != null) {
+				brand.setProduct(product);
+			}
 			List<RelaySection> sections = sectionRepository.findByProductIdOrderBySortOrderAscIdAsc(productId);
 			List<RelayProductFile> priorFiles = productFileRepository.findByProductIdOrderByIdAsc(productId);
 			int nextVersion = priorFiles.stream().mapToInt(RelayProductFile::getVersion).max().orElse(0) + 1;
@@ -195,21 +200,25 @@ public class ReadyExportWorker {
 					? product.getWordCount()
 					: ctx.sections().stream().mapToInt(s -> s.getWords() != null ? s.getWords() : 0).sum();
 			int sectionCount = ctx.sections().size();
-			int estPages = Math.max(8, Math.round(totalWords / 250f) + sectionCount + 2);
+			int actualPages = PageEstimator.countPdfPages(pdfLetter);
+			int displayPages = actualPages > 0 ? actualPages : PageEstimator.estimate(totalWords, sectionCount);
 			String title = (ctx.brand() != null && ctx.brand().getTitle() != null && !ctx.brand().getTitle().isBlank())
 					? ctx.brand().getTitle().trim()
 					: (product.getName() != null && !product.getName().isBlank() ? product.getName().trim() : "Your product");
 
+			product.setPageCount(displayPages);
 			product.setBuildStep(6);
 			product.setStepStatus("done");
 			product.setStage(RelayProductStage.PUBLISH);
 			product.setStepProgress(null);
+			product.setLastErrorCode(null);
+			product.setLastErrorMessage(null);
 			productRepository.save(product);
 
 			saveThreadMessage(product, RelayThreadWho.RELAY,
 					"**" + title + "** is ready: "
 							+ sectionCount + (sectionCount == 1 ? " section, " : " sections, ")
-							+ totalWords + " words, ~" + estPages + " pages. Files are yours. Next: list it where it sells.");
+							+ totalWords + " words, " + displayPages + " pages. Files are yours. Next: list it where it sells.");
 		});
 
 		publishTerminalProduct(productId);
@@ -429,11 +438,14 @@ public class ReadyExportWorker {
 		threadMessageRepository.save(msg);
 	}
 
-	private void failStepGracefully(Long productId, String message) {
+	private void failStepGracefully(Long productId, String errorCode, String message) {
+		String code = (errorCode != null && !errorCode.isBlank()) ? errorCode : "STEP_ERROR";
 		transactionTemplate.executeWithoutResult(status -> {
 			productRepository.findById(productId).ifPresent(product -> {
 				product.setStepProgress(null);
 				product.setStepStatus("todo");
+				product.setLastErrorCode(code);
+				product.setLastErrorMessage(message);
 				productRepository.save(product);
 				saveThreadMessage(product, RelayThreadWho.RELAY, message);
 			});
@@ -469,6 +481,9 @@ public class ReadyExportWorker {
 					: citationRepository.findBySectionIdInOrderBySectionIdAscIdAsc(
 							sections.stream().map(RelaySection::getId).toList());
 			RelayBrand brand = brandRepository.findByProductId(productId).orElse(null);
+			if (brand != null) {
+				brand.setProduct(product);
+			}
 			List<RelayProductFile> files = productFileRepository.findByProductIdOrderByIdAsc(productId);
 			List<RelayThreadMessage> messages = threadMessageRepository
 					.findByProductIdOrderByCreatedAtAscIdAsc(productId);

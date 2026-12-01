@@ -14,16 +14,19 @@ public record RelayProductResponse(
 		String mode,
 		boolean forElse,
 		String client,
+		String authorName,
 		String partnerId,
 		List<SourceItemDto> sources,
 		SourceProfileDto profile,
 		List<Object> orders,
 		List<PocketDto> pockets,
 		PocketDto pocket,
+		MarketResearchCoverageDto marketCoverage,
 		String type,
 		Map<String, TypePriceSuggestionDto> typePriceSuggestions,
 		List<SectionDto> structure,
 		int words,
+		Integer pageCount,
 		BrandDto brand,
 		List<ProductFileDto> files,
 		String stage,
@@ -39,16 +42,17 @@ public record RelayProductResponse(
 		boolean pricingAvailable,
 		String pricingMessage,
 		String qualityWarning,
+		LastErrorDto lastError,
 		boolean cancelled,
 		String created,
 		String updated
 ) {
 	public RelayProductResponse withCommerce(List<Object> newOrders, PublishStateDto newPublish, MetricsDto newMetrics) {
 		return new RelayProductResponse(
-				id, name, input, mode, forElse, client, partnerId, sources, profile,
-				newOrders, pockets, pocket, type, typePriceSuggestions, structure, words, brand, files, stage, cur, steps, thread,
+				id, name, input, mode, forElse, client, authorName, partnerId, sources, profile,
+				newOrders, pockets, pocket, marketCoverage, type, typePriceSuggestions, structure, words, pageCount, brand, files, stage, cur, steps, thread,
 				newPublish, distribute, promote, newMetrics, spend, remainingEstimate, pricingAvailable,
-				pricingMessage, qualityWarning, cancelled, created, updated);
+				pricingMessage, qualityWarning, lastError, cancelled, created, updated);
 	}
 
 	public RelayProductResponse withDistributePromote(
@@ -59,10 +63,21 @@ public record RelayProductResponse(
 		MetricsDto base = metrics != null ? metrics : new MetricsDto(0, 0.0, 0, 0);
 		MetricsDto merged = new MetricsDto(base.sales(), base.revenue(), leads, visits);
 		return new RelayProductResponse(
-				id, name, input, mode, forElse, client, partnerId, sources, profile,
-				orders, pockets, pocket, type, typePriceSuggestions, structure, words, brand, files, stage, cur, steps, thread,
+				id, name, input, mode, forElse, client, authorName, partnerId, sources, profile,
+				orders, pockets, pocket, marketCoverage, type, typePriceSuggestions, structure, words, pageCount, brand, files, stage, cur, steps, thread,
 				publish, newDistribute, newPromote, merged, spend, remainingEstimate, pricingAvailable,
-				pricingMessage, qualityWarning, cancelled, created, updated);
+				pricingMessage, qualityWarning, lastError, cancelled, created, updated);
+	}
+
+	public record LastErrorDto(String code, String message) {
+	}
+
+	public record MarketResearchCoverageDto(
+			boolean etsy,
+			boolean google,
+			boolean trends,
+			List<String> unavailable
+	) {
 	}
 
 	public record OrderDto(String t, double amt, String via) {
@@ -94,6 +109,7 @@ public record RelayProductResponse(
 	public record ReadCountsDto(
 			int videos,
 			int docs,
+			int posts,
 			int passages
 	) {
 	}
@@ -107,12 +123,20 @@ public record RelayProductResponse(
 	) {
 	}
 
+	@JsonInclude(JsonInclude.Include.NON_NULL)
 	public record PocketScoresDto(
 			int pain,
 			int worse,
 			int power,
-			int speed
+			int speed,
+			String painWhy,
+			String worseWhy,
+			String powerWhy,
+			String speedWhy
 	) {
+		public PocketScoresDto(int pain, int worse, int power, int speed) {
+			this(pain, worse, power, speed, null, null, null, null);
+		}
 	}
 
 	public record PocketDto(

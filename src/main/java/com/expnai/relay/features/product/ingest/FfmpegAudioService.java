@@ -223,7 +223,7 @@ public class FfmpegAudioService {
 		return segments;
 	}
 
-	private double probeDurationSeconds(Path input) {
+	public double probeDurationSeconds(Path input) {
 		try {
 			String out = run(List.of(
 					resolveFfprobePath(),

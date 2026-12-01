@@ -64,6 +64,7 @@ public class SourceParserService {
 	private static final int CHUNK_TARGET_CHARS = 2200; // ~550 tokens
 	private static final int CHUNK_OVERLAP_CHARS = 220;
 	private static final int MAX_YOUTUBE_VIDEOS = 30;
+	private static final int YOUTUBE_CAPTIONS_MIN_WORDS = 500;
 	private static final int PDF_OCR_MIN_CHARS = 40;
 	private static final float PDF_OCR_DPI = 150f;
 	private static final int PDF_OCR_MAX_PAGES = 40;
@@ -76,6 +77,8 @@ public class SourceParserService {
 			"(?:\"externalId\"|\"channelId\"|itemprop=\"channelId\"\\s+content)\\s*[:=]\\s*\"(UC[A-Za-z0-9_-]{20,})\"");
 	private static final Pattern YT_CAPTION_BASE_URL = Pattern.compile(
 			"\"captionTracks\":\\[\\{[^\\]]*?\"baseUrl\":\"([^\"]+)\"");
+	private static final Pattern YT_LENGTH_SECONDS_PATTERN = Pattern.compile(
+			"\"lengthSeconds\"\\s*:\\s*\"(\\d+)\"");
 
 	private final FileStorageService fileStorageService;
 	private final PlaywrightWebFetchService playwrightWebFetchService;
@@ -86,6 +89,7 @@ public class SourceParserService {
 	private final GeminiVideoNotesClient geminiVideoNotesClient;
 	private final FfmpegAudioService ffmpegAudioService;
 	private final VideoSceneSelector videoSceneSelector;
+	private final VideoLinkExtractClient videoLinkExtractClient;
 	private final ObjectMapper objectMapper;
 
 	@Value("${youtube.api.key:}")
@@ -94,7 +98,14 @@ public class SourceParserService {
 	public record PassageChunk(String text, String locator) {
 	}
 
-	public record ParseResult(List<PassageChunk> chunks, int videosRead, int docsRead) {
+	public record ParseResult(List<PassageChunk> chunks, int videosRead, int docsRead, int postsRead, Double durationSeconds) {
+		public ParseResult(List<PassageChunk> chunks, int videosRead, int docsRead) {
+			this(chunks, videosRead, docsRead, 0, null);
+		}
+
+		public ParseResult(List<PassageChunk> chunks, int videosRead, int docsRead, Double durationSeconds) {
+			this(chunks, videosRead, docsRead, 0, durationSeconds);
+		}
 	}
 
 	public ParseResult parseSource(RelaySource source) {
@@ -127,11 +138,12 @@ public class SourceParserService {
 			result = parseWebSource(source, chatApiKey, progressCallback, productId);
 		}
 		else if (kind == RelaySourceKind.YOUTUBE) {
-			result = parseYoutubeSource(source);
+			result = parseYoutubeSource(source, chatApiKey, progressCallback, productId);
 		}
 		else if (kind == RelaySourceKind.INSTAGRAM) {
 			String target = source.getUrl() != null && !source.getUrl().isBlank() ? source.getUrl() : source.getName();
-			result = new ParseResult(instagramSourceReader.read(target, progressCallback), 0, 1);
+			InstagramSourceReader.ReadResult ig = instagramSourceReader.read(target, progressCallback);
+			result = new ParseResult(ig.chunks(), 0, 0, ig.postsRead(), null);
 		}
 		else {
 			result = new ParseResult(List.of(), 0, 0);
@@ -533,7 +545,11 @@ public class SourceParserService {
 		return new ParseResult(chunks, 0, 1);
 	}
 
-	private ParseResult parseYoutubeSource(RelaySource source) {
+	private ParseResult parseYoutubeSource(
+			RelaySource source,
+			String chatApiKey,
+			Consumer<String> progressCallback,
+			Long productId) {
 		String rawUrl = source.getUrl() != null ? source.getUrl().trim() : (source.getName() != null ? source.getName().trim() : "");
 		if (rawUrl.isEmpty()) {
 			throw new IllegalArgumentException("Missing YouTube URL or handle");
@@ -545,16 +561,12 @@ public class SourceParserService {
 				.build();
 
 		String singleVideoId = extractYoutubeVideoId(rawUrl);
-		List<VideoMeta> videos = new ArrayList<>();
-
 		if (singleVideoId != null) {
-			VideoMeta meta = fetchSingleVideoMeta(http, singleVideoId);
-			videos.add(meta);
-		}
-		else {
-			videos.addAll(fetchChannelVideos(http, rawUrl));
+			return parseSingleYoutubeVideo(http, source, sourceLabel, singleVideoId, chatApiKey, progressCallback, productId);
 		}
 
+		// Channel / handle: stay captions-and-descriptions only (never extract+transcribe 30 videos).
+		List<VideoMeta> videos = fetchChannelVideos(http, rawUrl);
 		if (videos.isEmpty()) {
 			throw new IllegalArgumentException(
 					"Could not find public YouTube videos for " + sourceLabel + ". Check the link or YOUTUBE_API_KEY.");
@@ -575,26 +587,102 @@ public class SourceParserService {
 		if (allChunks.isEmpty()) {
 			throw new IllegalArgumentException("No captions or descriptions could be extracted from YouTube source " + sourceLabel);
 		}
-		return new ParseResult(allChunks, Math.max(1, videosRead), 0);
+		return new ParseResult(allChunks, Math.max(1, videosRead), 0, null);
 	}
 
-	private record VideoMeta(String videoId, String title, String description) {
+	private ParseResult parseSingleYoutubeVideo(
+			HttpClient http,
+			RelaySource source,
+			String sourceLabel,
+			String videoId,
+			String chatApiKey,
+			Consumer<String> progressCallback,
+			Long productId) {
+		VideoMeta meta = fetchSingleVideoMeta(http, videoId);
+		Double resolvedDuration = meta.durationSeconds();
+
+		List<PassageChunk> captionChunks = fetchTimedCaptions(http, sourceLabel, meta, 1);
+		int captionWords = countWords(captionChunks);
+
+		List<PassageChunk> finalChunks = captionChunks;
+		boolean captionsSufficient = captionWords >= YOUTUBE_CAPTIONS_MIN_WORDS;
+
+		if (!captionsSufficient
+				&& videoLinkExtractClient != null
+				&& videoLinkExtractClient.isConfigured()
+				&& chatApiKey != null
+				&& !chatApiKey.isBlank()) {
+			String watchUrl = "https://www.youtube.com/watch?v=" + videoId;
+			if (progressCallback != null) {
+				progressCallback.accept("Downloading audio from YouTube and transcribing…");
+			}
+			Path extractedFile = null;
+			try {
+				VideoLinkExtractClient.ExtractedAudio extracted = videoLinkExtractClient.extractAudio(watchUrl);
+				extractedFile = extracted.audioFile();
+				if (extracted.durationSeconds() > 0) {
+					resolvedDuration = extracted.durationSeconds();
+				}
+				String audioName = (extracted.title() != null && !extracted.title().isBlank()
+						? extracted.title()
+						: meta.title()) + ".mp3";
+				ParseResult sttResult = parseMediaSource(
+						extractedFile,
+						audioName,
+						chatApiKey,
+						progressCallback,
+						productId);
+				if (sttResult.chunks() != null && !sttResult.chunks().isEmpty()) {
+					finalChunks = sttResult.chunks();
+				}
+			}
+			catch (Exception ex) {
+				log.warn("YouTube audio extract/STT fallback failed for {}: {}", videoId, ex.getMessage());
+			}
+			finally {
+				if (extractedFile != null) {
+					try {
+						Files.deleteIfExists(extractedFile);
+					}
+					catch (IOException ignored) {
+					}
+				}
+			}
+		}
+
+		if (finalChunks.isEmpty()) {
+			finalChunks = buildTitleDescriptionFallbackChunks(sourceLabel, meta, 1);
+		}
+		if (finalChunks.isEmpty()) {
+			throw new IllegalArgumentException("No captions or descriptions could be extracted from YouTube source " + sourceLabel);
+		}
+
+		if (resolvedDuration != null && resolvedDuration > 0) {
+			source.setDurationSeconds(resolvedDuration);
+		}
+		return new ParseResult(finalChunks, 1, 0, resolvedDuration);
 	}
 
-	private VideoMeta fetchSingleVideoMeta(HttpClient http, String videoId) {
+	record VideoMeta(String videoId, String title, String description, Double durationSeconds) {
+	}
+
+	VideoMeta fetchSingleVideoMeta(HttpClient http, String videoId) {
 		if (youtubeApiKey != null && !youtubeApiKey.isBlank()) {
 			try {
-				String apiUrl = "https://www.googleapis.com/youtube/v3/videos?part=snippet&id="
+				String apiUrl = "https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&id="
 						+ URLEncoder.encode(videoId, StandardCharsets.UTF_8)
 						+ "&key=" + URLEncoder.encode(youtubeApiKey.trim(), StandardCharsets.UTF_8);
 				JsonNode root = getJson(http, apiUrl);
 				JsonNode items = root.path("items");
 				if (items.isArray() && !items.isEmpty()) {
-					JsonNode snippet = items.get(0).path("snippet");
+					JsonNode item = items.get(0);
+					JsonNode snippet = item.path("snippet");
+					String isoDuration = item.path("contentDetails").path("duration").asText("");
 					return new VideoMeta(
 							videoId,
 							snippet.path("title").asText("Video"),
-							snippet.path("description").asText(""));
+							snippet.path("description").asText(""),
+							parseIso8601DurationSeconds(isoDuration));
 				}
 			}
 			catch (Exception ex) {
@@ -607,14 +695,62 @@ public class SourceParserService {
 			String title = doc.title().replace(" - YouTube", "").trim();
 			Element descMeta = doc.selectFirst("meta[name=description]");
 			String desc = descMeta != null ? descMeta.attr("content") : "";
-			return new VideoMeta(videoId, title.isEmpty() ? "Video " + videoId : title, desc);
+			Double duration = null;
+			Element durMeta = doc.selectFirst("meta[itemprop=duration]");
+			if (durMeta != null) {
+				duration = parseIso8601DurationSeconds(durMeta.attr("content"));
+			}
+			if (duration == null) {
+				Matcher m = YT_LENGTH_SECONDS_PATTERN.matcher(doc.html());
+				if (m.find()) {
+					try {
+						double secs = Double.parseDouble(m.group(1));
+						if (secs > 0) {
+							duration = secs;
+						}
+					}
+					catch (NumberFormatException ignored) {
+					}
+				}
+			}
+			return new VideoMeta(videoId, title.isEmpty() ? "Video " + videoId : title, desc, duration);
 		}
 		catch (Exception ex) {
-			return new VideoMeta(videoId, "Video " + videoId, "");
+			return new VideoMeta(videoId, "Video " + videoId, "", null);
 		}
 	}
 
-	private List<VideoMeta> fetchChannelVideos(HttpClient http, String rawUrl) {
+	static Double parseIso8601DurationSeconds(String iso) {
+		if (iso == null || iso.isBlank()) {
+			return null;
+		}
+		try {
+			long secs = Duration.parse(iso.trim()).toSeconds();
+			return secs > 0 ? (double) secs : null;
+		}
+		catch (Exception ex) {
+			return null;
+		}
+	}
+
+	private static int countWords(List<PassageChunk> chunks) {
+		if (chunks == null || chunks.isEmpty()) {
+			return 0;
+		}
+		int total = 0;
+		for (PassageChunk chunk : chunks) {
+			if (chunk == null || chunk.text() == null) {
+				continue;
+			}
+			String trimmed = chunk.text().trim();
+			if (!trimmed.isEmpty()) {
+				total += trimmed.split("\\s+").length;
+			}
+		}
+		return total;
+	}
+
+	List<VideoMeta> fetchChannelVideos(HttpClient http, String rawUrl) {
 		List<VideoMeta> result = new ArrayList<>();
 		String handleOrName = extractHandleOrChannelToken(rawUrl);
 
@@ -664,7 +800,7 @@ public class SourceParserService {
 						String title = snippet.path("title").asText("");
 						String desc = snippet.path("description").asText("");
 						if (!vid.isBlank()) {
-							result.add(new VideoMeta(vid, title, desc));
+							result.add(new VideoMeta(vid, title, desc, null));
 						}
 					}
 				}
@@ -706,7 +842,7 @@ public class SourceParserService {
 								? entry.selectFirst("media\\:description, description").text()
 								: "";
 						if (!vid.isBlank()) {
-							result.add(new VideoMeta(vid, title, desc));
+							result.add(new VideoMeta(vid, title, desc, null));
 						}
 					}
 				}
@@ -744,6 +880,18 @@ public class SourceParserService {
 	}
 
 	private List<PassageChunk> extractVideoChunks(
+			HttpClient http,
+			String sourceLabel,
+			VideoMeta video,
+			int videoIdx) {
+		List<PassageChunk> chunks = fetchTimedCaptions(http, sourceLabel, video, videoIdx);
+		if (chunks.isEmpty()) {
+			chunks = buildTitleDescriptionFallbackChunks(sourceLabel, video, videoIdx);
+		}
+		return chunks;
+	}
+
+	List<PassageChunk> fetchTimedCaptions(
 			HttpClient http,
 			String sourceLabel,
 			VideoMeta video,
@@ -803,17 +951,22 @@ public class SourceParserService {
 			log.debug("Could not fetch timed captions for video {}: {}", video.videoId(), ex.getMessage());
 		}
 
-		// Fallback to title + description if captions were unavailable
-		if (chunks.isEmpty()) {
-			String combined = normalizeWhitespace(
-					(video.title() != null ? video.title() : "")
-							+ "\n\n"
-							+ (video.description() != null ? video.description() : ""));
-			if (!combined.isBlank()) {
-				String locator = sourceLabel + ", video " + videoIdx + " at 0:00";
-				for (String part : splitTextIntoWindows(combined)) {
-					chunks.add(new PassageChunk(part, locator));
-				}
+		return chunks;
+	}
+
+	private List<PassageChunk> buildTitleDescriptionFallbackChunks(
+			String sourceLabel,
+			VideoMeta video,
+			int videoIdx) {
+		List<PassageChunk> chunks = new ArrayList<>();
+		String combined = normalizeWhitespace(
+				(video.title() != null ? video.title() : "")
+						+ "\n\n"
+						+ (video.description() != null ? video.description() : ""));
+		if (!combined.isBlank()) {
+			String locator = sourceLabel + ", video " + videoIdx + " at 0:00";
+			for (String part : splitTextIntoWindows(combined)) {
+				chunks.add(new PassageChunk(part, locator));
 			}
 		}
 		return chunks;

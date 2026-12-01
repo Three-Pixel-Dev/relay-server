@@ -351,7 +351,7 @@ public class BrandingLlmService {
 		}
 		catch (Exception ex) {
 			log.error("Gemini branding generation failed: {}", ex.getMessage());
-			throw new BusinessRuleException("Gemini branding generation failed: " + ex.getMessage());
+			throw AiErrorClassifier.toException("Gemini", ex);
 		}
 	}
 
@@ -379,7 +379,8 @@ public class BrandingLlmService {
 			HttpResponse<String> response = httpClient.send(
 					request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
 			if (response.statusCode() >= 400) {
-				throw new BusinessRuleException("Text model returned HTTP " + response.statusCode());
+				log.error("OpenAI branding generation HTTP {}: {}", response.statusCode(), response.body());
+				throw AiErrorClassifier.toException("OpenAI", response.statusCode(), response.body());
 			}
 			JsonNode root = objectMapper.readTree(response.body());
 			String content = root.path("choices").path(0).path("message").path("content").asText("");
@@ -394,7 +395,7 @@ public class BrandingLlmService {
 		}
 		catch (Exception ex) {
 			log.error("OpenAI branding generation failed: {}", ex.getMessage());
-			throw new BusinessRuleException("Text model branding generation failed: " + ex.getMessage());
+			throw AiErrorClassifier.toException("OpenAI", ex);
 		}
 	}
 
