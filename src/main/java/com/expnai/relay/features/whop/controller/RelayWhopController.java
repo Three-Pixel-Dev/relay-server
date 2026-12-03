@@ -49,7 +49,7 @@ public class RelayWhopController {
 	@PostMapping("/products/{productId}/publish")
 	@Operation(
 			summary = "Publish a finished product to the user's Whop account",
-			description = "Returns an already-live product. New publishing and incomplete retries are blocked until Whop-hosted file delivery is verified.")
+			description = "Uploads cover/sample gallery media, creates or updates the Whop product and one-time plan, wires authenticated file delivery, and returns the product with its checkout link.")
 	public ApiResponse<RelayProductResponse> publish(
 			@PathVariable Long productId,
 			@RequestBody @Valid RelayWhopPublishRequest request) {
