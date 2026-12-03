@@ -372,6 +372,36 @@ class RelayWhopServiceImplTest {
 	}
 
 	@Test
+	void publishUploadsTemplateCoverFromPreviewWhenNoGeneratedCoverExists() {
+		when(brands.findByProductId(5L)).thenReturn(Optional.empty());
+		when(client.createProduct(eq("whop-key-123"), any(WhopProductRequest.class)))
+				.thenReturn(new WhopApiClient.WhopProduct("prod_1", "wifi", Boolean.TRUE));
+		when(client.createPlan(eq("whop-key-123"), eq("prod_1"), anyString(), any(), eq("USD")))
+				.thenReturn(new WhopApiClient.WhopPlan("plan_1", "https://whop.com/checkout/plan_1"));
+		byte[] png = new byte[] { (byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0 };
+
+		RelayWhopPublishRequest req = request("29");
+		req.setTemplateCoverPng(java.util.Base64.getEncoder().encodeToString(png));
+		service.publish(5L, req);
+
+		verify(client).uploadImage(eq("whop-key-123"), eq("cover.png"), eq("image/png"), eq(png));
+		ArgumentCaptor<WhopProductRequest> cap = ArgumentCaptor.forClass(WhopProductRequest.class);
+		verify(client).createProduct(eq("whop-key-123"), cap.capture());
+		assertEquals("file_cover_1", cap.getValue().galleryImages().get(0).id());
+	}
+
+	@Test
+	void publishRejectsTemplateCoverThatIsNotPng() {
+		when(brands.findByProductId(5L)).thenReturn(Optional.empty());
+		RelayWhopPublishRequest req = request("29");
+		req.setTemplateCoverPng(java.util.Base64.getEncoder().encodeToString("not an image".getBytes()));
+
+		BusinessRuleException ex = assertThrows(BusinessRuleException.class, () -> service.publish(5L, req));
+		assertTrue(ex.getMessage().contains("PNG"));
+		verify(client, never()).createProduct(anyString(), any(WhopProductRequest.class));
+	}
+
+	@Test
 	void publishRejectsOverlappingRequestWhenAtomicDbLockNotAcquired() {
 		RelayWhopProduct locked = new RelayWhopProduct();
 		locked.setId(42L);

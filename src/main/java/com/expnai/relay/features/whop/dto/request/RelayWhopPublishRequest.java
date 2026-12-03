@@ -39,4 +39,9 @@ public class RelayWhopPublishRequest {
 	@DecimalMax(value = "100", message = "Affiliate percentage must be between 0 and 100")
 	@Schema(description = "Percent of each sale paid to Whop affiliates. Defaults to 0 (affiliates explicitly disabled).")
 	private BigDecimal affiliatePercent;
+
+	@Size(max = 8_000_000)
+	@Schema(description = "Base64 PNG of the template cover shown in the listing preview. "
+			+ "Used only when the product has no generated cover image.")
+	private String templateCoverPng;
 }

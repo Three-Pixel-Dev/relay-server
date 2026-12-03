@@ -480,10 +480,15 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 						: DEFAULT_AFFILIATE_PERCENT);
 
 		String coverStorageKey = resolveSelectedCoverKey(brand);
+		byte[] templateCoverBytes = null;
 		if (coverStorageKey == null || !isStoredFileReadable(coverStorageKey)) {
-			throw new BusinessRuleException(
-					"A readable cover image is required before publishing to Whop. "
-							+ "Generate or select a cover in Build -> Brand first so the Whop listing matches your preview.");
+			coverStorageKey = null;
+			templateCoverBytes = decodeTemplateCoverPng(request.getTemplateCoverPng());
+			if (templateCoverBytes == null) {
+				throw new BusinessRuleException(
+						"A cover image is required before publishing to Whop. "
+								+ "Pick a cover in Build -> Brand so the Whop listing matches your preview.");
+			}
 		}
 
 		Instant now = Instant.now();
@@ -541,6 +546,7 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 				currency,
 				affiliate,
 				coverStorageKey,
+				templateCoverBytes,
 				sample);
 	}
 
@@ -551,6 +557,9 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 			String mime = detectImageMimeType(plan.coverStorageKey(), coverBytes);
 			String ext = "image/jpeg".equals(mime) ? ".jpg" : ("image/webp".equals(mime) ? ".webp" : ".png");
 			uploaded.add(whopApiClient.uploadImage(plan.apiKey(), "cover" + ext, mime, coverBytes));
+		}
+		else if (plan.templateCoverBytes() != null && plan.templateCoverBytes().length > 0) {
+			uploaded.add(whopApiClient.uploadImage(plan.apiKey(), "cover.png", "image/png", plan.templateCoverBytes()));
 		}
 		if (plan.samplePreview() != null && plan.samplePreview().hasContent()) {
 			byte[] samplePng = WhopListingContentBuilder.renderSamplePagePng(plan.title(), plan.samplePreview());
@@ -821,6 +830,36 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 		}
 	}
 
+	private static final int MAX_TEMPLATE_COVER_BYTES = 5 * 1024 * 1024;
+
+	/** Decodes the client-rendered template cover; returns null when absent, throws when invalid. */
+	private static byte[] decodeTemplateCoverPng(String base64) {
+		if (base64 == null || base64.isBlank()) {
+			return null;
+		}
+		String payload = base64.trim();
+		int comma = payload.indexOf(',');
+		if (payload.startsWith("data:") && comma > 0) {
+			payload = payload.substring(comma + 1);
+		}
+		byte[] bytes;
+		try {
+			bytes = java.util.Base64.getDecoder().decode(payload);
+		}
+		catch (IllegalArgumentException ex) {
+			throw new BusinessRuleException("The cover image sent with the publish request is not valid base64.");
+		}
+		boolean isPng = bytes.length > 8
+				&& (bytes[0] & 0xFF) == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G';
+		if (!isPng) {
+			throw new BusinessRuleException("The cover image sent with the publish request must be a PNG.");
+		}
+		if (bytes.length > MAX_TEMPLATE_COVER_BYTES) {
+			throw new BusinessRuleException("The cover image sent with the publish request is too large.");
+		}
+		return bytes;
+	}
+
 	private static String detectImageMimeType(String filename, byte[] bytes) {
 		if (bytes.length >= 3 && (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xD8 && (bytes[2] & 0xFF) == 0xFF) {
 			return "image/jpeg";
@@ -910,10 +949,11 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 			String currency,
 			BigDecimal affiliatePercent,
 			String coverStorageKey,
+			byte[] templateCoverBytes,
 			SamplePreview samplePreview) {
 
 		static PublishPlan live(Long whopRowId) {
-			return new PublishPlan(true, false, whopRowId, null, null, null, null, null, null, null, null, null, null, null, null);
+			return new PublishPlan(true, false, whopRowId, null, null, null, null, null, null, null, null, null, null, null, null, null);
 		}
 	}
 }
