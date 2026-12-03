@@ -1,7 +1,9 @@
 package com.expnai.relay.features.product.ingest;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.http.HttpClient;
@@ -10,10 +12,16 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,6 +53,7 @@ public class VideoLinkExtractClient {
 			@Value("${relay.video-link.worker-secret:}") String workerSecret,
 			@Value("${relay.video-link.timeout-seconds:600}") long timeoutSeconds) {
 		this(objectMapper, baseUrl, workerSecret, timeoutSeconds, HttpClient.newBuilder()
+				.version(HttpClient.Version.HTTP_1_1)
 				.connectTimeout(Duration.ofSeconds(20))
 				.followRedirects(HttpClient.Redirect.NORMAL)
 				.build());
@@ -68,11 +77,31 @@ public class VideoLinkExtractClient {
 	}
 
 	public ExtractedAudio extractAudio(String url) {
+		return extractAudio(url, null, null);
+	}
+
+	public ExtractedAudio extractAudio(String url, BooleanSupplier cancelledCheck) {
+		return extractAudio(url, null, cancelledCheck);
+	}
+
+	public ExtractedAudio extractAudio(
+			String url,
+			Integer maxDurationSeconds,
+			BooleanSupplier cancelledCheck) {
 		if (!isConfigured()) {
 			throw new IllegalStateException("Video link extract sidecar is not configured.");
 		}
 		if (url == null || url.isBlank()) {
 			throw new IllegalArgumentException("Missing video URL for audio extraction.");
+		}
+		if (maxDurationSeconds != null
+				&& (maxDurationSeconds <= 0 || maxDurationSeconds > FfmpegAudioService.HARD_MAX_DURATION_SECONDS)) {
+			throw new IllegalArgumentException(
+					"Requested video duration limit must be between 1 and "
+							+ FfmpegAudioService.HARD_MAX_DURATION_SECONDS + " seconds.");
+		}
+		if (cancelledCheck != null && cancelledCheck.getAsBoolean()) {
+			throw new IngestionCancelledException();
 		}
 
 		Path tempFile;
@@ -84,8 +113,12 @@ public class VideoLinkExtractClient {
 		}
 
 		boolean keepTempFile = false;
+		CompletableFuture<HttpResponse<InputStream>> responseFuture = null;
 		try {
-			String payload = objectMapper.writeValueAsString(Map.of("url", url.trim()));
+			Map<String, Object> bodyMap = maxDurationSeconds != null
+					? Map.of("url", url.trim(), "max_duration_seconds", maxDurationSeconds)
+					: Map.of("url", url.trim());
+			String payload = objectMapper.writeValueAsString(bodyMap);
 			HttpRequest request = HttpRequest.newBuilder()
 					.uri(URI.create(baseUrl + "/video-link/extract-audio"))
 					.timeout(Duration.ofSeconds(timeoutSeconds))
@@ -95,13 +128,14 @@ public class VideoLinkExtractClient {
 					.build();
 
 			log.info("Video link extract request | url={}", url);
-			HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+			responseFuture = httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
+			HttpResponse<InputStream> response = awaitResponseCancellable(responseFuture, cancelledCheck);
 
 			int status = response.statusCode();
 			try (InputStream body = response.body()) {
 				if (status >= 400) {
 					String errBody = body != null
-							? new String(body.readAllBytes(), StandardCharsets.UTF_8)
+							? readBoundedErrorBodyCancellable(body, cancelledCheck)
 							: "";
 					log.warn("Video link extract error | status={} | body={}", status, errBody);
 					throw new IllegalArgumentException(sanitizeExtractErrorBody(errBody));
@@ -109,7 +143,7 @@ public class VideoLinkExtractClient {
 				if (body == null) {
 					throw new IllegalArgumentException("Video link extract returned an empty response.");
 				}
-				Files.copy(body, tempFile, StandardCopyOption.REPLACE_EXISTING);
+				copyStreamCancellable(body, tempFile, cancelledCheck);
 			}
 
 			long size = Files.size(tempFile);
@@ -123,10 +157,19 @@ public class VideoLinkExtractClient {
 			keepTempFile = true;
 			return new ExtractedAudio(title, durationSeconds, tempFile);
 		}
+		catch (IngestionCancelledException ex) {
+			if (responseFuture != null) {
+				responseFuture.cancel(true);
+			}
+			throw ex;
+		}
 		catch (IllegalArgumentException ex) {
 			throw ex;
 		}
 		catch (InterruptedException ex) {
+			if (responseFuture != null) {
+				responseFuture.cancel(true);
+			}
 			Thread.currentThread().interrupt();
 			throw new IllegalArgumentException("Video audio extraction was interrupted.", ex);
 		}
@@ -142,6 +185,139 @@ public class VideoLinkExtractClient {
 				catch (IOException ignored) {
 				}
 			}
+		}
+	}
+
+	private HttpResponse<InputStream> awaitResponseCancellable(
+			CompletableFuture<HttpResponse<InputStream>> future,
+			BooleanSupplier cancelledCheck) throws InterruptedException, ExecutionException, TimeoutException {
+		long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+		while (true) {
+			if (cancelledCheck != null && cancelledCheck.getAsBoolean()) {
+				future.cancel(true);
+				throw new IngestionCancelledException();
+			}
+			long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+			if (remainingMs <= 0) {
+				future.cancel(true);
+				throw new TimeoutException("Timed out waiting for video link extract sidecar.");
+			}
+			long waitMs = cancelledCheck != null ? Math.min(250L, remainingMs) : remainingMs;
+			try {
+				return future.get(waitMs, TimeUnit.MILLISECONDS);
+			}
+			catch (TimeoutException ex) {
+				if (cancelledCheck == null) {
+					future.cancel(true);
+					throw ex;
+				}
+				// Re-check cancellation and overall deadline on next tick.
+			}
+		}
+	}
+
+	private static final int MAX_ERROR_BODY_BYTES = 64 * 1024;
+
+	private static String readBoundedErrorBodyCancellable(
+			InputStream in,
+			BooleanSupplier cancelledCheck) throws IOException {
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		copyToOutputCancellable(in, out, MAX_ERROR_BODY_BYTES, cancelledCheck);
+		return out.toString(StandardCharsets.UTF_8);
+	}
+
+	private static void copyStreamCancellable(
+			InputStream in,
+			Path targetFile,
+			BooleanSupplier cancelledCheck) throws IOException {
+		try (OutputStream out = Files.newOutputStream(targetFile)) {
+			copyToOutputCancellable(in, out, -1L, cancelledCheck);
+		}
+	}
+
+	private static void copyToOutputCancellable(
+			InputStream in,
+			OutputStream out,
+			long maxBytes,
+			BooleanSupplier cancelledCheck) throws IOException {
+		AtomicBoolean done = new AtomicBoolean(false);
+		AtomicBoolean cancelledByWatcher = new AtomicBoolean(false);
+		Object watcherLock = new Object();
+		Thread copyThread = Thread.currentThread();
+		Thread watcher = null;
+		if (cancelledCheck != null) {
+			watcher = Thread.ofVirtual().start(() -> {
+				while (!done.get()) {
+					if (cancelledCheck.getAsBoolean()) {
+						synchronized (watcherLock) {
+							if (!done.get()) {
+								cancelledByWatcher.set(true);
+								copyThread.interrupt();
+								try {
+									in.close();
+								}
+								catch (IOException ignored) {
+								}
+							}
+						}
+						return;
+					}
+					LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(250L));
+				}
+			});
+		}
+
+		byte[] buffer = new byte[16 * 1024];
+		long written = 0;
+		try {
+			while (true) {
+				if (cancelledByWatcher.get()) {
+					Thread.interrupted();
+					throw new IngestionCancelledException();
+				}
+				int toRead = buffer.length;
+				if (maxBytes >= 0) {
+					long remaining = maxBytes - written;
+					if (remaining <= 0) {
+						break;
+					}
+					toRead = (int) Math.min(toRead, remaining);
+				}
+				int read;
+				try {
+					read = in.read(buffer, 0, toRead);
+				}
+				catch (IOException ex) {
+					if (cancelledByWatcher.get()) {
+						Thread.interrupted();
+						throw new IngestionCancelledException();
+					}
+					throw ex;
+				}
+				if (read == -1) {
+					break;
+				}
+				if (cancelledByWatcher.get()) {
+					Thread.interrupted();
+					throw new IngestionCancelledException();
+				}
+				out.write(buffer, 0, read);
+				written += read;
+			}
+		}
+		finally {
+			synchronized (watcherLock) {
+				done.set(true);
+				if (cancelledByWatcher.get()) {
+					Thread.interrupted();
+				}
+			}
+			if (watcher != null) {
+				LockSupport.unpark(watcher);
+			}
+		}
+		if (cancelledByWatcher.get()) {
+			throw new IngestionCancelledException();
 		}
 	}
 

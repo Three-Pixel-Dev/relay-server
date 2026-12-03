@@ -118,6 +118,12 @@ public class RelayProductController {
 		return productService.removeSource(id, sourceId);
 	}
 
+	@PostMapping("/{id}/sources/reingest")
+	@Operation(summary = "Deliberately re-read and re-index all sources on step 0 (rebuilds legacy YouTube sources with verified captions/transcripts)")
+	public ApiResponse<RelayProductResponse> reingestSources(@PathVariable Long id) {
+		return productService.reingestSources(id);
+	}
+
 	@PostMapping("/{id}/proceed")
 	@Operation(summary = "Proceed on current build step (runs async source ingestion + RAG summary on step 0)")
 	public ApiResponse<RelayProductResponse> proceed(@PathVariable Long id) {

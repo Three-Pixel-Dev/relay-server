@@ -103,21 +103,27 @@ class InstagramSourceReaderTest {
 		ReadResult result = reader(fetcher).read("instagram.com/winklercollarclub", progress::add);
 		List<PassageChunk> chunks = result.chunks();
 
+		assertEquals(2, result.pageCaptionCount());
+		assertEquals(0, result.snippetCount());
+		assertTrue(result.hasProfilePassage());
 		assertEquals(2, result.postsRead());
 		assertEquals(3, chunks.size()); // 1 bio chunk + 2 separate post chunks
+		assertEquals(InstagramSourceReader.ORIGIN_INSTAGRAM_PROFILE, chunks.get(0).contentOrigin());
 		assertEquals("@winklercollarclub on Instagram", chunks.get(0).locator());
 		assertTrue(chunks.get(0).text().contains("Instagram profile @winklercollarclub (Collar Club), 1,815 followers."));
 		assertTrue(chunks.get(0).text().contains("Bio: Play Stay Belong"));
 
+		assertEquals(InstagramSourceReader.ORIGIN_INSTAGRAM_POST_CAPTION, chunks.get(1).contentOrigin());
 		assertEquals("@winklercollarclub, post from June 29, 2026", chunks.get(1).locator());
 		assertTrue(chunks.get(1).text().contains("Full OG caption for A New Chapter Begins"));
 
+		assertEquals(InstagramSourceReader.ORIGIN_INSTAGRAM_POST_CAPTION, chunks.get(2).contentOrigin());
 		assertEquals("@winklercollarclub, post from July 12, 2026", chunks.get(2).locator());
 		assertTrue(chunks.get(2).text().contains("Complete OG summer boarding checklist"));
 		assertNotEquals(chunks.get(1).locator(), chunks.get(2).locator());
 
 		assertTrue(progress.stream().anyMatch(p -> p.contains("reading post 1/2 for @winklercollarclub")));
-		assertTrue(progress.stream().anyMatch(p -> p.contains("read 2 public posts for @winklercollarclub")));
+		assertTrue(progress.stream().anyMatch(p -> p.contains("read 2 post-page captions for @winklercollarclub")));
 	}
 
 	@Test
@@ -178,6 +184,69 @@ class InstagramSourceReaderTest {
 				() -> reader(fetcher).read("@ghost_account", null));
 
 		assertTrue(error.getMessage().contains("temporarily unavailable"));
+	}
+
+	@Test
+	void excludesYahooSnippetFallbackFromPageCaptionCountAndDeduplicatesPosts() {
+		CreatorPageFetcher fetcher = mock(CreatorPageFetcher.class);
+		String snippetOnlyPost = "88 likes, 4 comments - winklercollarclub on July 12, 2026: "
+				+ "\"Yahoo search snippet fallback when post page fails to load.\"";
+		// Include duplicate URL for DaLY2QSCQwK to ensure it is counted at most once
+		String searchHtml = resultsPage(
+				result("https://www.instagram.com/winklercollarclub/", "Collar Club (@winklercollarclub) - Instagram", PROFILE_SNIPPET),
+				result("https://www.instagram.com/p/DaLY2QSCQwK/", "Instagram", POST_SNIPPET),
+				result("https://www.instagram.com/winklercollarclub/p/DaLY2QSCQwK/?hl=en", "Instagram", POST_SNIPPET),
+				result("https://www.instagram.com/p/SnippetOnly1/", "Instagram", snippetOnlyPost));
+
+		String ogPost1 = "<html><head>"
+				+ "<meta property=\"og:description\" content=\"192 likes, 12 comments - winklercollarclub on June 29, 2026: &quot;Full OG caption retrieved from public post page.&quot;\">"
+				+ "</head><body></body></html>";
+
+		when(fetcher.fetch(anyString())).thenAnswer(inv -> {
+			String url = inv.getArgument(0, String.class);
+			if (url.contains("search.yahoo.com")) {
+				return searchHtml;
+			}
+			if (url.contains("/p/DaLY2QSCQwK/")) {
+				return ogPost1;
+			}
+			if (url.contains("/p/SnippetOnly1/")) {
+				throw new IllegalStateException("timeout fetching post page");
+			}
+			return "";
+		});
+
+		ReadResult result = reader(fetcher).read("instagram.com/winklercollarclub", null);
+
+		assertEquals(1, result.pageCaptionCount());
+		assertEquals(1, result.snippetCount());
+		assertEquals(3, result.chunks().size()); // 1 profile + 1 page caption + 1 snippet fallback
+		assertEquals(InstagramSourceReader.ORIGIN_INSTAGRAM_PROFILE, result.chunks().get(0).contentOrigin());
+		assertEquals(InstagramSourceReader.ORIGIN_INSTAGRAM_POST_CAPTION, result.chunks().get(1).contentOrigin());
+		assertEquals(InstagramSourceReader.ORIGIN_INSTAGRAM_SNIPPET, result.chunks().get(2).contentOrigin());
+	}
+
+	@Test
+	void returnsZeroPageCaptionsWhenOnlyProfileAndSnippetsOrLoginWallsExist() {
+		CreatorPageFetcher fetcher = mock(CreatorPageFetcher.class);
+		String searchHtml = resultsPage(
+				result("https://www.instagram.com/winklercollarclub/", "Collar Club (@winklercollarclub) - Instagram", PROFILE_SNIPPET),
+				result("https://www.instagram.com/p/SnippetOnly2/", "Instagram", POST_SNIPPET));
+
+		when(fetcher.fetch(anyString())).thenAnswer(inv -> {
+			String url = inv.getArgument(0, String.class);
+			if (url.contains("search.yahoo.com")) {
+				return searchHtml;
+			}
+			return "<html><head><title>Instagram post</title></head><body>No OG metadata</body></html>";
+		});
+
+		ReadResult result = reader(fetcher).read("instagram.com/winklercollarclub", null);
+
+		assertEquals(0, result.pageCaptionCount());
+		assertEquals(1, result.snippetCount());
+		assertTrue(result.hasProfilePassage());
+		assertEquals(2, result.chunks().size()); // profile + snippet retained, but pageCaptionCount == 0
 	}
 
 	@Test

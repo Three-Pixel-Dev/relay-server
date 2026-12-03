@@ -12,6 +12,7 @@ import com.expnai.relay.domain.entity.RelayPassage;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelaySource;
 import com.expnai.relay.domain.enums.RelaySourceKind;
+import com.expnai.relay.domain.enums.RelaySourceStatus;
 import com.expnai.relay.features.ai.ContentTeachabilityClassifier;
 import com.expnai.relay.features.ai.ContentTeachabilityClassifier.ClassificationResult;
 import com.expnai.relay.features.product.storage.FileStorageService;
@@ -31,7 +32,7 @@ public class SourceQualityService {
 	public static final String NON_TEACHABLE_WARNING_PREFIX =
 			"These sources cannot support a paid digital product.";
 	public static final String INSTAGRAM_ONLY_FALLBACK =
-			"An Instagram profile alone is usually enough for voice and audience. Add a document or a long video so we can write a sellable product.";
+			"Instagram captions can help identify voice and audience, but usually don't provide enough detail to build a product. Add a document, transcript, or long video.";
 
 	private final ContentTeachabilityClassifier contentTeachabilityClassifier;
 	private final FfmpegAudioService ffmpegAudioService;
@@ -55,21 +56,55 @@ public class SourceQualityService {
 		}
 	}
 
+	/**
+	 * Returns true when the successfully indexed source content consists only of Instagram material.
+	 * Failed or pending non-Instagram sources do not cancel the Instagram-only determination
+	 * when at least one source is READY.
+	 */
 	public static boolean instagramOnly(List<RelaySource> sources) {
 		if (sources == null || sources.isEmpty()) {
 			return false;
 		}
-		boolean sawAny = false;
-		for (RelaySource source : sources) {
-			if (source == null) {
-				continue;
-			}
-			sawAny = true;
+		List<RelaySource> readySources = sources.stream()
+				.filter(s -> s != null && s.getStatus() == RelaySourceStatus.READY)
+				.toList();
+		List<RelaySource> effectiveSources = !readySources.isEmpty()
+				? readySources
+				: sources.stream()
+						.filter(s -> s != null && s.getStatus() != RelaySourceStatus.FAILED)
+						.toList();
+		if (effectiveSources.isEmpty()) {
+			return false;
+		}
+		for (RelaySource source : effectiveSources) {
 			if (source.getKind() != RelaySourceKind.INSTAGRAM) {
 				return false;
 			}
 		}
-		return sawAny;
+		return true;
+	}
+
+	/**
+	 * Ensures the deterministic Instagram-only explanation is always present when indexed content
+	 * is Instagram-only; LLM-generated advice may supplement it but never replace it.
+	 * When the warning begins with {@link #NON_TEACHABLE_WARNING_PREFIX}, the prefix is preserved
+	 * at the start so continuation blocking continues to work.
+	 */
+	public static String ensureInstagramOnlyGuidance(String warningText, boolean instagramOnly) {
+		if (!instagramOnly) {
+			return warningText;
+		}
+		if (warningText == null || warningText.isBlank()) {
+			return INSTAGRAM_ONLY_FALLBACK;
+		}
+		String trimmed = warningText.trim();
+		if (trimmed.contains(INSTAGRAM_ONLY_FALLBACK)) {
+			return trimmed;
+		}
+		if (trimmed.startsWith(NON_TEACHABLE_WARNING_PREFIX)) {
+			return trimmed + "\n\n" + INSTAGRAM_ONLY_FALLBACK;
+		}
+		return INSTAGRAM_ONLY_FALLBACK + "\n\n" + trimmed;
 	}
 
 	public static String retainAdvisoryOnContinue(String existingWarning, String thinChip) {

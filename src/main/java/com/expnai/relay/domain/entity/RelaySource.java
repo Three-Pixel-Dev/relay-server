@@ -1,5 +1,8 @@
 package com.expnai.relay.domain.entity;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
 import com.expnai.relay.common.persistence.MasterEntity;
 import com.expnai.relay.domain.enums.RelaySourceKind;
 import com.expnai.relay.domain.enums.RelaySourceStatus;
@@ -46,4 +49,11 @@ public class RelaySource extends MasterEntity {
 
 	@Column(name = "error_message", columnDefinition = "text")
 	private String errorMessage;
+
+	@JdbcTypeCode(SqlTypes.JSON)
+	@Column(name = "youtube_coverage_json", columnDefinition = "jsonb")
+	private String youtubeCoverageJson;
+
+	@Column(name = "instagram_post_captions_count")
+	private Integer instagramPostCaptionsCount;
 }

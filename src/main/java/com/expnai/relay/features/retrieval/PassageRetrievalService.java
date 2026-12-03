@@ -95,15 +95,27 @@ public class PassageRetrievalService {
 			String text,
 			String locator,
 			String vectorLiteral) {
+		insertPassage(productId, sourceId, userId, text, locator, null, vectorLiteral);
+	}
+
+	@Transactional
+	public void insertPassage(
+			Long productId,
+			Long sourceId,
+			Long userId,
+			String text,
+			String locator,
+			String contentOrigin,
+			String vectorLiteral) {
 		Instant now = Instant.now();
 		Timestamp ts = Timestamp.from(now);
 		String sql = """
 				INSERT INTO relay_passage (
-				    product_id, source_id, text, locator, embedding,
+				    product_id, source_id, text, locator, content_origin, embedding,
 				    created_at, updated_at, created_by, updated_by, is_enable
-				) VALUES (?, ?, ?, ?, CAST(? AS vector), ?, ?, ?, ?, true)
+				) VALUES (?, ?, ?, ?, ?, CAST(? AS vector), ?, ?, ?, ?, true)
 				""";
-		jdbcTemplate.update(sql, productId, sourceId, text, locator, vectorLiteral, ts, ts, userId, userId);
+		jdbcTemplate.update(sql, productId, sourceId, text, locator, contentOrigin, vectorLiteral, ts, ts, userId, userId);
 	}
 }
 

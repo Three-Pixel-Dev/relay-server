@@ -352,6 +352,47 @@ public class RelayProductServiceImpl implements RelayProductService {
 
 	@Override
 	@Transactional
+	public ApiResponse<RelayProductResponse> reingestSources(Long productId) {
+		RelayUser user = requireCurrentUser();
+		RelayProduct product = requireOwnedProductForUpdate(productId);
+		if (product.getStage() != RelayProductStage.BUILD || product.getBuildStep() != 0) {
+			throw new BusinessRuleException(
+					"Sources can only be re-read during Step 1 (Sources). Create a new product to rebuild sources for a product that has already moved past Step 1.");
+		}
+		if ("running".equals(product.getStepStatus())) {
+			return ApiResponse.ok("Reading sources", toResponse(product));
+		}
+		List<RelaySource> sources = sourceRepository.findByProductIdOrderByCreatedAtAsc(productId);
+		if (sources.isEmpty()) {
+			throw new BusinessRuleException("Add at least one source before re-reading.");
+		}
+
+		// Validate required AI keys before clearing existing profile or passages.
+		aiCredentialService.requireGeminiEmbeddingKey(user.getId());
+		aiCredentialService.requireChatModelKey(user.getId());
+
+		recordAudit(user, product, "PRODUCT_REINGEST_SOURCES", "User triggered deliberate source re-ingestion");
+		sourceProfileRepository.deleteHardByProductId(productId);
+		for (RelaySource source : sources) {
+			source.setStatus(RelaySourceStatus.PENDING);
+			source.setErrorMessage(null);
+			source.setYoutubeCoverageJson(null);
+			source.setInstagramPostCaptionsCount(null);
+			sourceRepository.save(source);
+		}
+		product.setQualityWarning(null);
+		product.setQualityOverride(false);
+		product.setLastErrorCode(null);
+		product.setLastErrorMessage(null);
+		product.setStepStatus("todo");
+		product.setStepProgress(null);
+		productRepository.saveAndFlush(product);
+
+		return proceed(productId);
+	}
+
+	@Override
+	@Transactional
 	public ApiResponse<RelayProductResponse> proceed(Long productId) {
 		RelayUser user = requireCurrentUser();
 		RelayProduct product = requireOwnedProductForUpdate(productId);

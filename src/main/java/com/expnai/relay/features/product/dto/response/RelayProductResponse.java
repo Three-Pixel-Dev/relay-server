@@ -18,6 +18,7 @@ public record RelayProductResponse(
 		String partnerId,
 		List<SourceItemDto> sources,
 		SourceProfileDto profile,
+		InstagramCoverageDto instagramCoverage,
 		List<Object> orders,
 		List<PocketDto> pockets,
 		PocketDto pocket,
@@ -49,7 +50,7 @@ public record RelayProductResponse(
 ) {
 	public RelayProductResponse withCommerce(List<Object> newOrders, PublishStateDto newPublish, MetricsDto newMetrics) {
 		return new RelayProductResponse(
-				id, name, input, mode, forElse, client, authorName, partnerId, sources, profile,
+				id, name, input, mode, forElse, client, authorName, partnerId, sources, profile, instagramCoverage,
 				newOrders, pockets, pocket, marketCoverage, type, typePriceSuggestions, structure, words, pageCount, brand, files, stage, cur, steps, thread,
 				newPublish, distribute, promote, newMetrics, spend, remainingEstimate, pricingAvailable,
 				pricingMessage, qualityWarning, lastError, cancelled, created, updated);
@@ -63,7 +64,7 @@ public record RelayProductResponse(
 		MetricsDto base = metrics != null ? metrics : new MetricsDto(0, 0.0, 0, 0);
 		MetricsDto merged = new MetricsDto(base.sales(), base.revenue(), leads, visits);
 		return new RelayProductResponse(
-				id, name, input, mode, forElse, client, authorName, partnerId, sources, profile,
+				id, name, input, mode, forElse, client, authorName, partnerId, sources, profile, instagramCoverage,
 				orders, pockets, pocket, marketCoverage, type, typePriceSuggestions, structure, words, pageCount, brand, files, stage, cur, steps, thread,
 				publish, newDistribute, newPromote, merged, spend, remainingEstimate, pricingAvailable,
 				pricingMessage, qualityWarning, lastError, cancelled, created, updated);
@@ -83,6 +84,37 @@ public record RelayProductResponse(
 	public record OrderDto(String t, double amt, String via) {
 	}
 	@JsonInclude(JsonInclude.Include.NON_NULL)
+	public record InstagramCoverageDto(
+			String status,
+			Integer postPageCaptionsRead,
+			Integer knownPostPageCaptionsRead,
+			int readySourcesCount,
+			int knownSourcesCount,
+			boolean multipleSources
+	) {
+	}
+
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	public record YoutubeMissingVideoDto(
+			String videoId,
+			String title,
+			String reason
+	) {
+	}
+
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	public record YoutubeCoverageDto(
+			boolean isChannel,
+			int videosChecked,
+			int videosWithText,
+			int captionedVideos,
+			int transcribedVideos,
+			List<YoutubeMissingVideoDto> missingVideos,
+			List<String> warnings
+	) {
+	}
+
+	@JsonInclude(JsonInclude.Include.NON_NULL)
 	public record SourceItemDto(
 			String id,
 			String kind,
@@ -90,8 +122,19 @@ public record RelayProductResponse(
 			String url,
 			Long size,
 			String status,
-			String error
+			String error,
+			YoutubeCoverageDto youtubeCoverage
 	) {
+		public SourceItemDto(
+				String id,
+				String kind,
+				String name,
+				String url,
+				Long size,
+				String status,
+				String error) {
+			this(id, kind, name, url, size, status, error, null);
+		}
 	}
 
 	public record SourceProfileDto(
@@ -106,12 +149,19 @@ public record RelayProductResponse(
 	) {
 	}
 
+	@JsonInclude(JsonInclude.Include.NON_NULL)
 	public record ReadCountsDto(
 			int videos,
 			int docs,
-			int posts,
-			int passages
+			Integer posts,
+			int passages,
+			Integer videosChecked,
+			Integer videosCaptioned,
+			Integer videosTranscribed
 	) {
+		public ReadCountsDto(int videos, int docs, Integer posts, int passages) {
+			this(videos, docs, posts, passages, null, null, null);
+		}
 	}
 
 	@JsonInclude(JsonInclude.Include.NON_NULL)

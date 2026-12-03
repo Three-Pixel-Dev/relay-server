@@ -33,6 +33,9 @@ public class RelayPassage extends MasterEntity {
 	@Column(name = "locator", length = 500)
 	private String locator;
 
+	@Column(name = "content_origin", length = 32)
+	private String contentOrigin;
+
 	@ColumnTransformer(read = "embedding::text", write = "CAST(? AS vector)")
 	@Column(name = "embedding", columnDefinition = "vector(1536)")
 	private String embedding;

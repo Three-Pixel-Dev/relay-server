@@ -22,11 +22,18 @@ import org.junit.jupiter.api.io.TempDir;
 import com.expnai.relay.domain.entity.RelayPassage;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelaySource;
+import com.expnai.relay.domain.entity.RelaySourceProfile;
 import com.expnai.relay.domain.enums.RelaySourceKind;
+import com.expnai.relay.domain.enums.RelaySourceStatus;
+import com.expnai.relay.features.ai.AiPricingService;
 import com.expnai.relay.features.ai.ContentTeachabilityClassifier;
 import com.expnai.relay.features.ai.ContentTeachabilityClassifier.ClassificationResult;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.InstagramCoverageDto;
 import com.expnai.relay.features.product.ingest.SourceQualityService.QualityCheckResult;
+import com.expnai.relay.features.product.mapper.RelayProductMapper;
 import com.expnai.relay.features.product.storage.FileStorageService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 class SourceQualityAndNicheTest {
 
@@ -167,7 +174,128 @@ class SourceQualityAndNicheTest {
 		assertFalse(result.nonTeachable());
 		assertTrue(result.instagramOnly());
 		assertTrue(result.failsGate());
-		assertTrue(result.warningMessage().contains("Instagram profile alone"));
+		assertTrue(result.warningMessage().contains(SourceQualityService.INSTAGRAM_ONLY_FALLBACK));
+	}
+
+	@Test
+	void failedOrPendingNonInstagramSourceDoesNotCancelInstagramOnlyGate() {
+		RelaySource readyIg = new RelaySource();
+		readyIg.setKind(RelaySourceKind.INSTAGRAM);
+		readyIg.setStatus(RelaySourceStatus.READY);
+
+		RelaySource failedPdf = new RelaySource();
+		failedPdf.setKind(RelaySourceKind.FILE);
+		failedPdf.setStatus(RelaySourceStatus.FAILED);
+
+		RelaySource pendingYt = new RelaySource();
+		pendingYt.setKind(RelaySourceKind.YOUTUBE);
+		pendingYt.setStatus(RelaySourceStatus.PENDING);
+
+		assertTrue(SourceQualityService.instagramOnly(List.of(readyIg, failedPdf, pendingYt)));
+
+		RelaySource readyPdf = new RelaySource();
+		readyPdf.setKind(RelaySourceKind.FILE);
+		readyPdf.setStatus(RelaySourceStatus.READY);
+		assertFalse(SourceQualityService.instagramOnly(List.of(readyIg, readyPdf)));
+	}
+
+	@Test
+	void deterministicInstagramGuidanceCannotBeReplacedByLlmAdvice() {
+		String llmAdvice = "Your posts show strong storytelling, but lack a structured framework.";
+		String combined = SourceQualityService.ensureInstagramOnlyGuidance(llmAdvice, true);
+
+		assertTrue(combined.startsWith(SourceQualityService.INSTAGRAM_ONLY_FALLBACK));
+		assertTrue(combined.contains(llmAdvice));
+		// Calling again does not duplicate the deterministic prefix
+		assertEquals(combined, SourceQualityService.ensureInstagramOnlyGuidance(combined, true));
+		// Non-Instagram warnings are untouched
+		assertEquals(llmAdvice, SourceQualityService.ensureInstagramOnlyGuidance(llmAdvice, false));
+
+		// Non-teachable Instagram-only warning preserves the blocking prefix at the start AND appends IG guidance
+		String nonTeachable = SourceQualityService.NON_TEACHABLE_WARNING_PREFIX + " Invoice detected.";
+		String nonTeachableWithIg = SourceQualityService.ensureInstagramOnlyGuidance(nonTeachable, true);
+		assertTrue(nonTeachableWithIg.startsWith(SourceQualityService.NON_TEACHABLE_WARNING_PREFIX));
+		assertTrue(nonTeachableWithIg.contains(SourceQualityService.INSTAGRAM_ONLY_FALLBACK));
+	}
+
+	@Test
+	void instagramCoverageAggregatorDistinguishesCompleteZeroPartialAndLegacyUnknown() {
+		// 1) Known zero
+		RelaySource zeroIg = new RelaySource();
+		zeroIg.setKind(RelaySourceKind.INSTAGRAM);
+		zeroIg.setStatus(RelaySourceStatus.READY);
+		zeroIg.setInstagramPostCaptionsCount(0);
+		InstagramCoverageDto zeroCov = InstagramCoverageAggregator.aggregate(List.of(zeroIg));
+		assertNotNull(zeroCov);
+		assertEquals("complete", zeroCov.status());
+		assertEquals(0, zeroCov.postPageCaptionsRead());
+		assertFalse(zeroCov.multipleSources());
+
+		// 2) Legacy unknown (null count -> never invented as 0)
+		RelaySource legacyIg = new RelaySource();
+		legacyIg.setKind(RelaySourceKind.INSTAGRAM);
+		legacyIg.setStatus(RelaySourceStatus.READY);
+		legacyIg.setInstagramPostCaptionsCount(null);
+		InstagramCoverageDto legacyCov = InstagramCoverageAggregator.aggregate(List.of(legacyIg));
+		assertNotNull(legacyCov);
+		assertEquals("unknown", legacyCov.status());
+		assertEquals(null, legacyCov.postPageCaptionsRead());
+
+		// 3) Mixed known + legacy unknown -> partial
+		RelaySource knownIg = new RelaySource();
+		knownIg.setKind(RelaySourceKind.INSTAGRAM);
+		knownIg.setStatus(RelaySourceStatus.READY);
+		knownIg.setInstagramPostCaptionsCount(5);
+		InstagramCoverageDto partialCov = InstagramCoverageAggregator.aggregate(List.of(knownIg, legacyIg));
+		assertNotNull(partialCov);
+		assertEquals("partial", partialCov.status());
+		assertEquals(null, partialCov.postPageCaptionsRead());
+		assertEquals(5, partialCov.knownPostPageCaptionsRead());
+		assertEquals(1, partialCov.knownSourcesCount());
+		assertEquals(2, partialCov.readySourcesCount());
+		assertTrue(partialCov.multipleSources());
+
+		// 4) Multiple known READY sources + one FAILED source -> sums READY only
+		RelaySource knownIg2 = new RelaySource();
+		knownIg2.setKind(RelaySourceKind.INSTAGRAM);
+		knownIg2.setStatus(RelaySourceStatus.READY);
+		knownIg2.setInstagramPostCaptionsCount(7);
+		RelaySource failedIg = new RelaySource();
+		failedIg.setKind(RelaySourceKind.INSTAGRAM);
+		failedIg.setStatus(RelaySourceStatus.FAILED);
+		failedIg.setInstagramPostCaptionsCount(null);
+		InstagramCoverageDto multiCov = InstagramCoverageAggregator.aggregate(List.of(knownIg, knownIg2, failedIg));
+		assertNotNull(multiCov);
+		assertEquals("complete", multiCov.status());
+		assertEquals(12, multiCov.postPageCaptionsRead());
+		assertEquals(2, multiCov.readySourcesCount());
+		assertTrue(multiCov.multipleSources());
+
+		// 5) Mapper exposes instagramCoverage at quality gate even when profile is null
+		AiPricingService pricing = mock(AiPricingService.class);
+		when(pricing.isPricingAvailable()).thenReturn(true);
+		when(pricing.estimateRemainingUsd(any(), any(Integer.class), any(Integer.class), any(Integer.class)))
+				.thenReturn(java.util.Optional.empty());
+		RelayProductMapper mapper = new RelayProductMapper(new ObjectMapper(), pricing);
+		RelayProduct product = new RelayProduct();
+		product.setId(99L);
+		product.setStepStatus("quality_gate");
+		RelayProductResponse dto = mapper.toDto(product, List.of(knownIg, knownIg2), null, List.of());
+		assertEquals(null, dto.profile());
+		assertNotNull(dto.instagramCoverage());
+		assertEquals("complete", dto.instagramCoverage().status());
+		assertEquals(12, dto.instagramCoverage().postPageCaptionsRead());
+
+		// 6) Unknown/legacy Instagram coverage keeps profile.read.posts null (never contradicts with 0)
+		RelaySourceProfile legacyProfile = new RelaySourceProfile();
+		legacyProfile.setVideosCount(0);
+		legacyProfile.setDocsCount(0);
+		legacyProfile.setPostsCount(null);
+		legacyProfile.setPassagesCount(6);
+		RelayProductResponse legacyDto = mapper.toDto(product, List.of(legacyIg), legacyProfile, List.of());
+		assertEquals("unknown", legacyDto.instagramCoverage().status());
+		assertEquals(null, legacyDto.instagramCoverage().postPageCaptionsRead());
+		assertEquals(null, legacyDto.profile().read().posts());
 	}
 
 	@Test

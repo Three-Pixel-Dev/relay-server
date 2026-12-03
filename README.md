@@ -66,6 +66,24 @@ Endpoints: `GET /api/gmail/mailboxes`, `GET /api/gmail/mailboxes/{id}`, `POST /a
 
 Details: [docs/token-encryption.md](docs/token-encryption.md) (key generation, backup, rotation) and [docs/gmail-history-sync.md](docs/gmail-history-sync.md).
 
+## YouTube caption & audio ingestion
+
+- Relay only indexes actual YouTube captions or audio transcripts as YouTube source passages. Video titles are kept as citation/label metadata, and descriptions are never indexed as teaching passages.
+- YouTube captions remain eligible regardless of video length. When captions are missing or shorter than 500 words, Relay falls back to `relay-video-link-service` + Gemini audio transcription with source-specific limits (hard max 60 minutes / `3600s`):
+  - **Single YouTube video links:** up to **60 minutes** (`RELAY_YOUTUBE_SINGLE_VIDEO_MAX_DURATION_SECONDS=3600`).
+  - **YouTube channel videos** (up to 30 videos checked): up to **30 minutes per video** (`RELAY_YOUTUBE_CHANNEL_VIDEO_MAX_DURATION_SECONDS=1800`).
+  - **Uploaded audio/video files:** up to **60 minutes** (`RELAY_FFMPEG_MAX_DURATION_SECONDS=3600`).
+- Extracted audio duration is verified via sidecar metadata / FFmpeg probe before transcription (as an enforcement check on the audio actually transcribed). Over-limit or unverifiable-duration videos are skipped without trimming and reported for transcript or trimmed-file upload recovery.
+- **Rollout order:** Update and restart `relay-video-link-service` with `VIDEO_LINK_MAX_DURATION_SECONDS=3600` first, then update and restart `relay-server` (replacing any older explicit `1800`/`2700` overrides with `3600` where 1-hour support is wanted).
+- Coverage is persisted per source (`Videos with text: N / M`, `YouTube captions: C · Audio transcribed: T`) and missing videos are surfaced with file-upload recovery guidance (`.mp3`, `.mp4`, `.srt`, `.txt`).
+- Existing passages created before this change keep `content_origin = NULL` and legacy YouTube sources keep `youtube_coverage_json = NULL` rather than being relabeled; users on Step 1 can deliberately rebuild them via `POST /api/products/{id}/sources/reingest` ("Re-read sources").
+
+## Instagram source coverage
+
+- Instagram sources read public profile bios, public post-page Open Graph captions (which may be partial), and Yahoo search snippet fallbacks. Private accounts cannot be read, and reels are not audio-transcribed.
+- Only usable post-page captions are counted in `instagram_post_captions_count` (`Instagram post-page captions read`); search snippets and profile bio passages are excluded from that count even when indexed.
+- Overall Instagram coverage (`complete`, `partial`, or `unknown` for legacy rows) is returned independently of `RelaySourceProfile` so it renders accurately at the quality gate and after continuing. When indexed content is Instagram-only, Relay always displays deterministic guidance alongside any supplemental LLM advice.
+
 ## Deploy (GCP VM)
 
 See [docs/deploy-gcp.md](docs/deploy-gcp.md) for JAR + GitHub Actions SSH deploy (Tobu-style).  

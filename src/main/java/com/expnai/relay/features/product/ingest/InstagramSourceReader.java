@@ -70,13 +70,37 @@ public class InstagramSourceReader {
 	@Value("${relay.instagram-source.max-posts:20}")
 	private int maxPosts = 20;
 
-	public record ReadResult(List<PassageChunk> chunks, int postsRead) {
+	public static final String ORIGIN_INSTAGRAM_PROFILE = "INSTAGRAM_PROFILE";
+	public static final String ORIGIN_INSTAGRAM_POST_CAPTION = "INSTAGRAM_POST_CAPTION";
+	public static final String ORIGIN_INSTAGRAM_SNIPPET = "INSTAGRAM_SNIPPET";
+
+	public enum PostOrigin {
+		PAGE_CAPTION,
+		SEARCH_SNIPPET
+	}
+
+	public record ReadResult(
+			List<PassageChunk> chunks,
+			int pageCaptionCount,
+			int snippetCount,
+			boolean hasProfilePassage
+	) {
+		public ReadResult(List<PassageChunk> chunks, int pageCaptionCount) {
+			this(chunks, pageCaptionCount, 0, false);
+		}
+
+		public int postsRead() {
+			return pageCaptionCount;
+		}
 	}
 
 	record Target(String handle, String postCode) {
 	}
 
-	record Post(String url, String date, String caption) {
+	record Post(String url, String date, String caption, PostOrigin origin) {
+		Post(String url, String date, String caption) {
+			this(url, date, caption, PostOrigin.SEARCH_SNIPPET);
+		}
 	}
 
 	public ReadResult read(String rawInput, Consumer<String> progress) {
@@ -106,9 +130,13 @@ public class InstagramSourceReader {
 		}
 
 		List<Post> enrichedPosts = fetchPostCaptions(handle, new ArrayList<>(discovered.values()), deadline, progress);
-		if (progress != null && !enrichedPosts.isEmpty()) {
-			progress.accept("Instagram: read " + enrichedPosts.size() + " public post"
-					+ (enrichedPosts.size() == 1 ? "" : "s") + " for @" + handle);
+		int pageCaptionCount = (int) enrichedPosts.stream()
+				.filter(p -> p.origin() == PostOrigin.PAGE_CAPTION)
+				.count();
+		int snippetCount = enrichedPosts.size() - pageCaptionCount;
+		if (progress != null && pageCaptionCount > 0) {
+			progress.accept("Instagram: read " + pageCaptionCount + " post-page caption"
+					+ (pageCaptionCount == 1 ? "" : "s") + " for @" + handle);
 		}
 
 		List<PassageChunk> chunks = toChunks(handle, profile, enrichedPosts);
@@ -116,7 +144,7 @@ public class InstagramSourceReader {
 			throw new IllegalArgumentException("No public captions or bio text found for @" + handle
 					+ ". Upload a transcript or export instead.");
 		}
-		return new ReadResult(chunks, enrichedPosts.size());
+		return new ReadResult(chunks, pageCaptionCount, snippetCount, profile != null);
 	}
 
 	private List<Post> fetchPostCaptions(
@@ -145,7 +173,7 @@ public class InstagramSourceReader {
 			catch (RuntimeException ex) {
 				log.debug("Could not fetch Instagram post {} for @{}: {}", fetchUrl, handle, ex.getMessage());
 				if (candidate.caption() != null && candidate.caption().length() >= MIN_CAPTION_CHARS) {
-					kept.add(candidate);
+					kept.add(new Post(candidate.url(), candidate.date(), candidate.caption(), PostOrigin.SEARCH_SNIPPET));
 				}
 			}
 		}
@@ -194,11 +222,11 @@ public class InstagramSourceReader {
 		}
 
 		if (caption.length() >= MIN_CAPTION_CHARS) {
-			return Optional.of(new Post(candidate.url(), date, caption));
+			return Optional.of(new Post(candidate.url(), date, caption, PostOrigin.PAGE_CAPTION));
 		}
 
 		if (candidate.caption() != null && candidate.caption().length() >= MIN_CAPTION_CHARS) {
-			return Optional.of(candidate);
+			return Optional.of(new Post(candidate.url(), candidate.date(), candidate.caption(), PostOrigin.SEARCH_SNIPPET));
 		}
 		return Optional.empty();
 	}
@@ -442,7 +470,7 @@ public class InstagramSourceReader {
 			if (!profile.bio().isBlank()) {
 				intro.append(" Bio: ").append(profile.bio());
 			}
-			chunks.add(new PassageChunk(intro.toString(), "@" + handle + " on Instagram"));
+			chunks.add(new PassageChunk(intro.toString(), "@" + handle + " on Instagram", ORIGIN_INSTAGRAM_PROFILE));
 		}
 
 		for (Post post : posts) {
@@ -459,7 +487,10 @@ public class InstagramSourceReader {
 				postLocator = "@" + handle + " on Instagram";
 			}
 			String text = (date.isBlank() ? "Post" : "Post from " + date) + ": " + post.caption();
-			chunks.add(new PassageChunk(text, postLocator));
+			String origin = post.origin() == PostOrigin.PAGE_CAPTION
+					? ORIGIN_INSTAGRAM_POST_CAPTION
+					: ORIGIN_INSTAGRAM_SNIPPET;
+			chunks.add(new PassageChunk(text, postLocator, origin));
 		}
 
 		return chunks;

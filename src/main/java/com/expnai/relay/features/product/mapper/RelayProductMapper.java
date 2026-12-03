@@ -33,6 +33,7 @@ import com.expnai.relay.features.product.dto.response.RelayProductResponse.Pocke
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ProductFileDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ProductStepDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ChannelStateDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.InstagramCoverageDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoteStateDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PublishStateDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ReadCountsDto;
@@ -42,6 +43,10 @@ import com.expnai.relay.features.product.dto.response.RelayProductResponse.Sourc
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ThemeDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ThreadMessageDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.TypePriceSuggestionDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.YoutubeCoverageDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.YoutubeMissingVideoDto;
+import com.expnai.relay.features.product.ingest.InstagramCoverageAggregator;
+import com.expnai.relay.features.product.ingest.YoutubeSourceCoverage;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -129,7 +134,8 @@ public class RelayProductMapper {
 				.map(this::toSourceDto)
 				.toList();
 
-		SourceProfileDto profileDto = profile != null ? toProfileDto(profile) : null;
+		InstagramCoverageDto instagramCoverage = InstagramCoverageAggregator.aggregate(sources);
+		SourceProfileDto profileDto = profile != null ? toProfileDto(profile, instagramCoverage) : null;
 
 		List<PocketDto> pocketDtos = (pockets != null ? pockets : List.<RelayPocket>of()).stream()
 				.map(this::toPocketDto)
@@ -225,6 +231,7 @@ public class RelayProductMapper {
 				product.getPartner() != null ? String.valueOf(product.getPartner().getId()) : null,
 				sourceDtos,
 				profileDto,
+				instagramCoverage,
 				List.of(),
 				pocketDtos,
 				chosenPocketDto,
@@ -273,10 +280,37 @@ public class RelayProductMapper {
 				source.getUrl(),
 				source.getFileSize(),
 				status,
-				source.getErrorMessage());
+				source.getErrorMessage(),
+				parseYoutubeCoverageDto(source.getYoutubeCoverageJson()));
 	}
 
-	private SourceProfileDto toProfileDto(RelaySourceProfile profile) {
+	private YoutubeCoverageDto parseYoutubeCoverageDto(String json) {
+		if (json == null || json.isBlank()) {
+			return null;
+		}
+		try {
+			YoutubeSourceCoverage cov = objectMapper.readValue(json, YoutubeSourceCoverage.class);
+			if (cov == null) {
+				return null;
+			}
+			List<YoutubeMissingVideoDto> missing = cov.missingVideos().stream()
+					.map(m -> new YoutubeMissingVideoDto(m.videoId(), m.title(), m.reason()))
+					.toList();
+			return new YoutubeCoverageDto(
+					cov.isChannel(),
+					cov.videosChecked(),
+					cov.videosWithText(),
+					cov.captionedVideos(),
+					cov.transcribedVideos(),
+					missing,
+					cov.warnings());
+		}
+		catch (Exception ignored) {
+			return null;
+		}
+	}
+
+	private SourceProfileDto toProfileDto(RelaySourceProfile profile, InstagramCoverageDto instagramCoverage) {
 		List<ThemeDto> themes = List.of();
 		if (profile.getThemesJson() != null && !profile.getThemesJson().isBlank()) {
 			try {
@@ -287,11 +321,17 @@ public class RelayProductMapper {
 				themes = List.of();
 			}
 		}
+		Integer postsCount = instagramCoverage != null
+				? instagramCoverage.postPageCaptionsRead()
+				: profile.getPostsCount();
 		ReadCountsDto read = new ReadCountsDto(
 				profile.getVideosCount() != null ? profile.getVideosCount() : 0,
 				profile.getDocsCount() != null ? profile.getDocsCount() : 0,
-				profile.getPostsCount() != null ? profile.getPostsCount() : 0,
-				profile.getPassagesCount() != null ? profile.getPassagesCount() : 0);
+				postsCount,
+				profile.getPassagesCount() != null ? profile.getPassagesCount() : 0,
+				profile.getVideosCheckedCount(),
+				profile.getVideosCaptionedCount(),
+				profile.getVideosTranscribedCount());
 
 		return new SourceProfileDto(
 				read,

@@ -46,6 +46,15 @@ public class RelaySourceProfile extends MasterEntity {
 	@Column(name = "videos_count")
 	private Integer videosCount;
 
+	@Column(name = "videos_checked_count")
+	private Integer videosCheckedCount;
+
+	@Column(name = "videos_captioned_count")
+	private Integer videosCaptionedCount;
+
+	@Column(name = "videos_transcribed_count")
+	private Integer videosTranscribedCount;
+
 	@Column(name = "docs_count")
 	private Integer docsCount;
 
