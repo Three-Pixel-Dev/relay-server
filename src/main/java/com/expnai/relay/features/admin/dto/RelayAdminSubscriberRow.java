@@ -1,19 +1,19 @@
 package com.expnai.relay.features.admin.dto;
 
 /**
- * One subscription row for the admin subscribers list.
+ * One unique subscriber (user) with their latest subscription snapshot.
  */
 public record RelayAdminSubscriberRow(
-		long subscriptionId,
 		long userId,
 		String name,
 		String email,
+		boolean googleLinked,
+		String joinedAt,
+		int subscriptionCount,
+		Long latestSubscriptionId,
 		String plan,
 		String status,
 		boolean cancelAtPeriodEnd,
-		String currentPeriodStart,
 		String currentPeriodEnd,
-		String canceledAt,
-		String createdAt,
-		boolean googleLinked) {
+		String canceledAt) {
 }
