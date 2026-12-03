@@ -18,6 +18,7 @@ import com.expnai.relay.features.gmail.client.GmailApiClient;
 import com.expnai.relay.features.gmail.client.GmailSendResult;
 import com.expnai.relay.features.gmail.client.GoogleGmailApiClient;
 import com.expnai.relay.features.gmail.followup.GmailFollowUpService;
+import com.expnai.relay.features.partners.mail.OutreachComplianceFooter;
 
 import lombok.RequiredArgsConstructor;
 
@@ -54,13 +55,16 @@ public class GmailSendService {
 
 		try {
 			String access = tokenService.requireAccessToken(mailbox);
+			String from = mailbox.getEmail();
+			String bodyWithUnsub = OutreachComplianceFooter.append(body, from);
 			String raw = GoogleGmailApiClient.buildRfc822(
-					mailbox.getEmail(),
+					from,
 					prospect.getEmail(),
 					subject,
-					body,
+					bodyWithUnsub,
 					null,
-					null);
+					null,
+					OutreachComplianceFooter.listUnsubscribeHeader(from));
 			GmailSendResult sent = gmailApiClient.send(access, raw);
 
 			RelayOutreachMessage message = new RelayOutreachMessage();
@@ -110,13 +114,16 @@ public class GmailSendService {
 		try {
 			String access = tokenService.requireAccessToken(mailbox);
 			RelayProspect prospect = message.getProspect();
+			String from = mailbox.getEmail();
+			String bodyWithUnsub = OutreachComplianceFooter.append(message.getBody(), from);
 			String raw = GoogleGmailApiClient.buildRfc822(
-					mailbox.getEmail(),
+					from,
 					prospect.getEmail(),
 					message.getSubject() != null ? message.getSubject() : "(follow-up)",
-					message.getBody(),
+					bodyWithUnsub,
 					message.getGmailThreadId(),
-					null);
+					null,
+					OutreachComplianceFooter.listUnsubscribeHeader(from));
 			GmailSendResult sent = gmailApiClient.send(access, raw);
 			message.setGmailMessageId(sent.messageId());
 			if (StringUtils.hasText(sent.threadId())) {

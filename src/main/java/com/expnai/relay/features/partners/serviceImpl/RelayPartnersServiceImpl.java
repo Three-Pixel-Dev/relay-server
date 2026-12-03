@@ -11,6 +11,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -81,6 +83,7 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class RelayPartnersServiceImpl implements RelayPartnersService {
 
+	private static final Logger log = LoggerFactory.getLogger(RelayPartnersServiceImpl.class);
 	private static final Pattern EMAIL_PATTERN = Pattern.compile("[^\\s,]+@[^\\s,]+\\.[^\\s,]+");
 
 	private final RelayUserRepository userRepository;
@@ -142,11 +145,21 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 				continue;
 			}
 			RelayProspect prospect = new RelayProspect();
+			String plat = normalizePlatform(creator.getPlat());
+			String url = normalizeHttpUrl(creator.getUrl());
+			if (!StringUtils.hasText(url) && StringUtils.hasText(creator.getHandle())) {
+				url = urlFromHandle(creator.getHandle().trim(), plat);
+			}
+			String name = trimTo(creator.getName(), 255);
+			// If scout only gave us the handle/email local-part as "name", leave blank → "Hi there"
+			if (name != null && isHandleOrEmailLocal(name, creator.getHandle(), email)) {
+				name = null;
+			}
 			prospect.setUser(user);
-			prospect.setName(trimTo(creator.getName(), 255));
+			prospect.setName(name);
 			prospect.setHandle(trimTo(creator.getHandle(), 255));
-			prospect.setPlatform(normalizePlatform(creator.getPlat()));
-			prospect.setUrl(trimTo(creator.getUrl(), 2000));
+			prospect.setPlatform(plat);
+			prospect.setUrl(trimTo(url, 2000));
 			prospect.setFollowers(trimTo(creator.getFollowers(), 50));
 			prospect.setNiche(trimTo(creator.getNiche(), 500));
 			prospect.setListMention(trimTo(creator.getSignal(), null));
@@ -194,16 +207,17 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 				continue;
 			}
 			String link = tokens.stream().filter(this::isSocialLink).findFirst().orElse("");
+			// Never fall back to the email local-part — greetings use "Hi there" when name is unknown
 			String name = tokens.stream()
 					.filter(t -> !t.equalsIgnoreCase(email) && !t.equals(link))
 					.findFirst()
-					.orElse(email.split("@")[0]);
+					.orElse(null);
 
 			RelayProspect prospect = new RelayProspect();
 			prospect.setUser(user);
 			prospect.setName(trimTo(name, 255));
 			prospect.setEmail(email);
-			prospect.setUrl(trimTo(link, 2000));
+			prospect.setUrl(trimTo(normalizeHttpUrl(link), 2000));
 			prospect.setHandle(trimTo(linkName(link), 255));
 			prospect.setPlatform(linkKind(link));
 			prospect.setOrigin(RelayProspectOrigin.OWN);
@@ -295,7 +309,7 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 		int sent = 0;
 		int skippedSuppressed = 0;
 		int skippedUndeliverable = 0;
-		String displayName = StringUtils.hasText(user.getName()) ? user.getName() : "You";
+		String displayName = resolveSenderDisplayName(user);
 
 		for (RelayProspect prospect : queued) {
 			if (sent >= remainingCap) {
@@ -417,7 +431,9 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 		int split = partnersMapper.toOutreachResponse(template).split();
 
 		String niche = StringUtils.hasText(prospect.getNiche()) ? prospect.getNiche().trim() : "";
-		String client = StringUtils.hasText(prospect.getName()) ? prospect.getName().trim() : "Creator";
+		String client = StringUtils.hasText(prospect.getName())
+				? prospect.getName().trim()
+				: (StringUtils.hasText(prospect.getHandle()) ? prospect.getHandle().trim() : "Creator");
 		String productName = StringUtils.hasText(niche) ? niche : (client + "'s product");
 		RelayBuildMode mode = parseMode(request != null ? request.getMode() : null);
 
@@ -444,6 +460,14 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 			source.setUrl(link);
 			source.setStatus(RelaySourceStatus.PENDING);
 			sources.add(sourceRepository.save(source));
+		}
+		else {
+			log.warn(
+					"Build for partner {} created a product with no source (url={}, handle={}, platform={})",
+					prospect.getId(),
+					prospect.getUrl(),
+					prospect.getHandle(),
+					prospect.getPlatform());
 		}
 
 		RelayPartnership partnership = partnershipRepository.findByProspectId(prospect.getId()).orElseGet(() -> {
@@ -641,20 +665,81 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 
 	private String resolveCreatorUrl(RelayProspect prospect) {
 		if (StringUtils.hasText(prospect.getUrl())) {
-			return prospect.getUrl().trim();
+			return normalizeHttpUrl(prospect.getUrl().trim());
 		}
 		if (!StringUtils.hasText(prospect.getHandle())) {
 			return "";
 		}
-		String handle = prospect.getHandle().trim();
-		String plat = prospect.getPlatform() != null ? prospect.getPlatform().toLowerCase(Locale.ROOT) : "";
-		if ("youtube".equals(plat)) {
-			return "youtube.com/" + (handle.startsWith("@") ? handle : "@" + handle);
+		return urlFromHandle(
+				prospect.getHandle().trim(),
+				prospect.getPlatform() != null ? prospect.getPlatform().toLowerCase(Locale.ROOT) : "");
+	}
+
+	private String urlFromHandle(String handle, String platform) {
+		if (!StringUtils.hasText(handle)) {
+			return "";
+		}
+		String plat = platform != null ? platform.toLowerCase(Locale.ROOT) : "";
+		String bare = handle.replace("@", "").trim();
+		if (bare.isEmpty()) {
+			return "";
 		}
 		if ("instagram".equals(plat)) {
-			return "instagram.com/" + handle.replace("@", "");
+			return normalizeHttpUrl("instagram.com/" + bare);
 		}
-		return "";
+		if ("youtube".equals(plat)) {
+			return normalizeHttpUrl("youtube.com/@" + bare);
+		}
+		// Unknown platform: @-style handles are usually YouTube
+		if (handle.trim().startsWith("@")) {
+			return normalizeHttpUrl("youtube.com/@" + bare);
+		}
+		return normalizeHttpUrl("instagram.com/" + bare);
+	}
+
+	private static String normalizeHttpUrl(String raw) {
+		if (!StringUtils.hasText(raw)) {
+			return "";
+		}
+		String trimmed = raw.trim();
+		if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+			return trimmed;
+		}
+		return "https://" + trimmed.replaceFirst("^/+", "");
+	}
+
+	private static String resolveSenderDisplayName(RelayUser user) {
+		if (user == null) {
+			return "You";
+		}
+		if (StringUtils.hasText(user.getName())) {
+			return user.getName().trim();
+		}
+		if (StringUtils.hasText(user.getEmail())) {
+			String email = user.getEmail().trim();
+			int at = email.indexOf('@');
+			if (at > 0) {
+				return email.substring(0, at);
+			}
+		}
+		return "You";
+	}
+
+	private static boolean isHandleOrEmailLocal(String name, String handle, String email) {
+		String n = name.trim();
+		if (handle != null && !handle.isBlank()) {
+			String bare = handle.trim().replaceFirst("^@", "");
+			if (n.equalsIgnoreCase(bare) || n.equalsIgnoreCase("@" + bare)) {
+				return true;
+			}
+		}
+		if (email != null && email.contains("@")) {
+			String local = email.substring(0, email.indexOf('@'));
+			if (n.equalsIgnoreCase(local)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private RelaySourceKind resolveSourceKind(String platform, String url) {

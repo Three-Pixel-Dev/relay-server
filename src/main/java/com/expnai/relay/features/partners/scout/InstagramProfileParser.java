@@ -81,12 +81,15 @@ public class InstagramProfileParser {
 			Matcher matcher = NAME_BEFORE_HANDLE.matcher(source.trim());
 			if (matcher.find()) {
 				String name = NAME_PREFIX.matcher(matcher.group(1)).replaceFirst("").trim();
-				if (!name.isBlank()) {
+				if (!name.isBlank()
+						&& !name.equalsIgnoreCase(handle)
+						&& !name.equalsIgnoreCase("@" + handle)) {
 					return name;
 				}
 			}
 		}
-		return handle;
+		// Unknown real name — leave blank so outreach greets with "Hi there"
+		return "";
 	}
 
 	/** "276K", "1.2m" and "2,019" are kept short and lowercase, as the Partners list shows them. */

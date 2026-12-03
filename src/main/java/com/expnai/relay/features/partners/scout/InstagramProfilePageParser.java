@@ -98,12 +98,13 @@ public class InstagramProfilePageParser {
 			Matcher matcher = NAME_BEFORE_HANDLE.matcher(title.trim());
 			if (matcher.find()) {
 				String name = matcher.group(1).trim();
-				if (!name.isBlank() && !name.equalsIgnoreCase(handle)) {
+				if (!name.isBlank() && !name.equalsIgnoreCase(handle) && !name.equalsIgnoreCase("@" + handle)) {
 					return name;
 				}
 			}
 		}
-		return handle;
+		// Unknown real name — leave blank so outreach greets with "Hi there"
+		return "";
 	}
 
 	static boolean looksLikeProfilePage(String html) {
