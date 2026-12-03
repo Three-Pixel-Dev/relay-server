@@ -120,6 +120,18 @@ public class GoogleGmailApiClient implements GmailApiClient {
 
 	public static String buildRfc822(String from, String to, String subject, String body, String threadId, String inReplyTo)
 			throws Exception {
+		return buildRfc822(from, to, subject, body, threadId, inReplyTo, null);
+	}
+
+	public static String buildRfc822(
+			String from,
+			String to,
+			String subject,
+			String body,
+			String threadId,
+			String inReplyTo,
+			String listUnsubscribe)
+			throws Exception {
 		Properties props = new Properties();
 		Session session = Session.getInstance(props);
 		MimeMessage mime = new MimeMessage(session);
@@ -127,6 +139,9 @@ public class GoogleGmailApiClient implements GmailApiClient {
 		mime.setRecipients(jakarta.mail.Message.RecipientType.TO, to);
 		mime.setSubject(subject, StandardCharsets.UTF_8.name());
 		mime.setText(body, StandardCharsets.UTF_8.name());
+		if (listUnsubscribe != null && !listUnsubscribe.isBlank()) {
+			mime.setHeader("List-Unsubscribe", listUnsubscribe);
+		}
 		if (inReplyTo != null && !inReplyTo.isBlank()) {
 			mime.setHeader("In-Reply-To", inReplyTo);
 			mime.setHeader("References", inReplyTo);

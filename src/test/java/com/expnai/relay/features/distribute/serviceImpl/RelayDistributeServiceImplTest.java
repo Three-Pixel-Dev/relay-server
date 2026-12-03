@@ -87,13 +87,15 @@ class RelayDistributeServiceImplTest {
 				mock(PinterestApiClient.class),
 				new PinterestProperties(),
 				mock(BeehiivClient.class),
+				new com.expnai.relay.features.distribute.config.DistributeSeoProperties(),
 				new ObjectMapper());
 		outboundWorker = mock(DistributeOutboundWorker.class);
 		doNothing().when(outboundWorker).processBatchAsync(anyLong(), anyLong());
 		productService = mock(RelayProductService.class);
+		var seoTitleAbTestService = mock(com.expnai.relay.features.distribute.seo.SeoTitleAbTestService.class);
 		service = new RelayDistributeServiceImpl(
 				products, users, channels, batches, connections, whopProducts, audits, setupStub,
-				outboundWorker, productService);
+				seoTitleAbTestService, outboundWorker, productService);
 
 		user = mock(RelayUser.class);
 		when(user.getId()).thenReturn(7L);

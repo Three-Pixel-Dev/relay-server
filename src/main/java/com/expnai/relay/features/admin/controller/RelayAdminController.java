@@ -2,12 +2,17 @@ package com.expnai.relay.features.admin.controller;
 
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.expnai.relay.common.web.ApiResponse;
 import com.expnai.relay.features.admin.dto.RelayAdminMetricsResponse;
+import com.expnai.relay.features.admin.dto.RelayAdminSubscriberDetailResponse;
+import com.expnai.relay.features.admin.dto.RelayAdminSubscribersResponse;
 import com.expnai.relay.features.admin.service.RelayAdminMetricsService;
+import com.expnai.relay.features.admin.service.RelayAdminSubscribersService;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -20,11 +25,33 @@ import lombok.RequiredArgsConstructor;
 public class RelayAdminController {
 
 	private final RelayAdminMetricsService adminMetricsService;
+	private final RelayAdminSubscribersService adminSubscribersService;
 
 	@GetMapping("/metrics")
 	@PreAuthorize("hasRole('ADMIN')")
 	@Operation(summary = "Platform admin KPIs (PRD §12)")
 	public ApiResponse<RelayAdminMetricsResponse> metrics() {
 		return ApiResponse.ok("Admin metrics", adminMetricsService.load());
+	}
+
+	@GetMapping("/subscribers")
+	@PreAuthorize("hasRole('ADMIN')")
+	@Operation(summary = "Unique subscriber users with latest subscription")
+	public ApiResponse<RelayAdminSubscribersResponse> subscribers(
+			@RequestParam(required = false) String q,
+			@RequestParam(required = false) String status,
+			@RequestParam(required = false) String plan,
+			@RequestParam(defaultValue = "0") int page,
+			@RequestParam(defaultValue = "25") int size) {
+		return ApiResponse.ok(
+				"Subscribers",
+				adminSubscribersService.list(q, status, plan, page, size));
+	}
+
+	@GetMapping("/subscribers/{userId}")
+	@PreAuthorize("hasRole('ADMIN')")
+	@Operation(summary = "Subscriber user detail and subscription history")
+	public ApiResponse<RelayAdminSubscriberDetailResponse> subscriberDetail(@PathVariable Long userId) {
+		return ApiResponse.ok("Subscriber", adminSubscribersService.detail(userId));
 	}
 }

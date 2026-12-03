@@ -10,7 +10,6 @@ import lombok.Setter;
 @Setter
 public class RelayScoutCreatorRequest {
 
-	@NotBlank
 	@Size(max = 255)
 	private String name;
 

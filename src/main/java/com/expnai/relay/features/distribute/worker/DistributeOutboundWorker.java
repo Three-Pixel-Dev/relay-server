@@ -34,6 +34,7 @@ import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.beehiiv.BeehiivClient;
 import com.expnai.relay.features.distribute.discovery.RelayDiscoveryService;
+import com.expnai.relay.features.distribute.seo.SeoTitleAbTestService;
 import com.expnai.relay.features.pinterest.PinterestApiClient;
 import com.expnai.relay.features.pinterest.PinterestTokenService;
 import com.expnai.relay.features.pinterest.config.PinterestProperties;
@@ -90,6 +91,7 @@ public class DistributeOutboundWorker {
 	private final PinterestProperties pinterestProperties;
 	private final BeehiivClient beehiivClient;
 	private final RelayDiscoveryService discoveryService;
+	private final SeoTitleAbTestService seoTitleAbTestService;
 	private final ObjectMapper objectMapper;
 	private final TransactionTemplate transactionTemplate;
 	private final CredentialEncryptionService credentialEncryptionService;
@@ -140,20 +142,30 @@ public class DistributeOutboundWorker {
 
 	@SuppressWarnings("unchecked")
 	private void runSeoWeek(RelayChannel channel, RelayBatch batch, Map<String, Object> payload) {
+		seoTitleAbTestService.startIfNeeded(channel);
+		Map<String, Object> settings = readMap(channelRepository.findById(channel.getId())
+				.map(RelayChannel::getSettingsJson)
+				.orElse(channel.getSettingsJson()));
+		Object ab = settings.get("abTest");
+		String abNote = settings.get("note") != null
+				? String.valueOf(settings.get("note"))
+				: "Title A/B running.";
+
 		List<Map<String, Object>> actions = (List<Map<String, Object>>) payload.getOrDefault("actions", List.of());
 		List<Map<String, Object>> updated = new ArrayList<>();
 		for (Map<String, Object> action : actions) {
 			Map<String, Object> next = new LinkedHashMap<>(action);
 			if ("title_ab_test".equals(String.valueOf(action.get("type")))) {
-				next.put("status", "scheduled");
+				next.put("status", "running");
 				next.put("scheduledAt", Instant.now().toString());
-				next.put("note", "A/B title test queued; winner applies after the test window.");
+				next.put("abTest", ab);
+				next.put("note", abNote);
 			}
 			updated.add(next);
 		}
 		payload.put("actions", updated);
 		payload.put("posted", true);
-		payload.put("note", "SEO batch prepared; title test scheduled.");
+		payload.put("note", abNote);
 		batch.setPostedAt(Instant.now());
 		batch.setItemsJson(writeJson(payload));
 		batchRepository.save(batch);
