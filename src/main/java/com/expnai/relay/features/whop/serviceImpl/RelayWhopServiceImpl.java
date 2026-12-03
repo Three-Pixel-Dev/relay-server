@@ -418,11 +418,6 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 			throw new BusinessRuleException(
 					"Publishing is not configured on this server yet (public API URL is missing).");
 		}
-		if (!whopBuyerOAuthClient.isConfigured()) {
-			throw new BusinessRuleException(
-					"Whop buyer sign-in (WHOP_OAUTH_CLIENT_ID and callback URL) is not configured on this server yet. "
-							+ "Configure buyer OAuth before publishing so buyers can verify their purchase and download files.");
-		}
 
 		RelayWhopProduct existing = whopProductRepository.findByProductId(productId).orElse(null);
 		if (existing != null && existing.getCheckoutUrl() != null) {

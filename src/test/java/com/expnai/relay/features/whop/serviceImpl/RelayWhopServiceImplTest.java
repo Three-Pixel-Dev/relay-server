@@ -326,12 +326,16 @@ class RelayWhopServiceImplTest {
 	}
 
 	@Test
-	void publishRejectsWhenBuyerOAuthIsNotConfigured() {
+	void publishDoesNotRequireBuyerOAuth() {
 		when(oauthClient.isConfigured()).thenReturn(false);
+		when(client.createProduct(eq("whop-key-123"), any(WhopProductRequest.class)))
+				.thenReturn(new WhopApiClient.WhopProduct("prod_1", "wifi", Boolean.TRUE));
+		when(client.createPlan(eq("whop-key-123"), eq("prod_1"), anyString(), any(), eq("USD")))
+				.thenReturn(new WhopApiClient.WhopPlan("plan_1", "https://whop.com/checkout/plan_1"));
 
-		BusinessRuleException ex = assertThrows(BusinessRuleException.class, () -> service.publish(5L, request("29")));
-		assertTrue(ex.getMessage().contains("WHOP_OAUTH_CLIENT_ID"));
-		verify(client, never()).createProduct(anyString(), any(WhopProductRequest.class));
+		service.publish(5L, request("29"));
+
+		verify(client).createProduct(eq("whop-key-123"), any(WhopProductRequest.class));
 	}
 
 	@Test
