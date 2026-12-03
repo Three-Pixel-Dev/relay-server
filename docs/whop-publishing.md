@@ -1,5 +1,23 @@
 # Whop Publishing & Authenticated Buyer Delivery
 
+## New publishing temporarily unavailable
+
+Relay blocks new Whop publishes and retries of incomplete setups until it can verify a supported
+way to attach paid files to a Whop-hosted, product-gated experience. Whop's generic file upload
+does not establish that buyers can download those files. Drafts can still be saved; no external
+product, plan, or media is created by a blocked publish request.
+
+Already-live products retain their existing Relay-hosted delivery links and buyer OAuth and
+entitlement checks. Their access still depends on the legacy OAuth configuration below. The
+Whop-hosted delivery flow and separate product-page link are not implemented or verified yet.
+
+Whop's legacy [forum post API](https://docs.whop.com/api-reference/legacy/forum-posts/create-forum-post)
+accepts file IDs and supports members-only posts; an experience can also be attached to a
+product. This is a potential alternative, not a confirmed delivery solution: the documentation
+reviewed does not establish that buyers can download private attachments through the Whop
+interface or how attachment access behaves after access is revoked. Do not remove the publishing
+block based on those API calls alone.
+
 ## API Version & Credentials
 
 - **REST API:** Whop API v1 (`WHOP_API_BASE_URL=https://api.whop.com/api/v1`, `WHOP_API_VERSION_DATE=2026-11-20`). For sandbox testing, point `WHOP_API_BASE_URL=https://sandbox-api.whop.com/api/v1` and `WHOP_OAUTH_BASE_URL=https://sandbox-api.whop.com/oauth` with sandbox credentials.
@@ -15,10 +33,10 @@
 - Opening or revisiting the Publish page loads the persisted pre-publish draft (`GET /api/whop/products/{id}/draft`) and **never** triggers an AI request automatically.
 - Clicking **Suggest copy with AI** explicitly calls `POST /api/products/{id}/listing-draft`. If the user has saved or unsaved edits, Relay presents the suggestion for deliberate confirmation rather than overwriting user edits.
 - Pre-publish edits persist via `PUT /api/whop/products/{id}/draft`. Post-publish editing is intentionally not enabled once a product is live.
-- On publish, Relay requires Whop buyer OAuth (`WHOP_OAUTH_CLIENT_ID` + callback URI) to be configured before creating any Whop listing so buyers are never sent to a `503` delivery page.
-- On publish, Relay verifies that the selected cover image is readable (never silently dropping a missing cover), uploads the cover and a bounded partial sample-page PNG via Whop's Files API (`POST /files` → presigned `PUT` → readiness poll) into `gallery_images`, and validates that `description` plus `"What's inside:"` sections fit within Whop's 1,500-character limit without silent truncation.
-- Affiliate commission defaults to **0%** and explicitly sends `global_affiliate_status: "disabled"` and `member_affiliate_status: "disabled"`. Positive rates (1–100) enable `global_affiliate_status: "enabled"` with `global_affiliate_percentage` while keeping `member_affiliate_status: "disabled"`. Relay marks the affiliate setting as confirmed only when Whop's API response echoes matching status/rate.
-- Retrying after an incomplete external setup (e.g., Whop product created, plan creation failed or crashed before local save) holds a per-product publish lock against overlapping requests, updates the existing `external_product_id`, and checks `GET /plans?product_id=...` to adopt an existing matching one-time plan instead of creating duplicates. Connecting a different Whop account blocks publishing for an already-started product until an explicit account migration decision is made.
+- Buyer OAuth remains required for existing Relay-hosted delivery links, but it does not enable new publishing.
+- Draft validation checks that `description` plus `"What's inside:"` sections fit within Whop's 1,500-character limit without silent truncation. The previous publishing path required a readable cover and uploaded the cover and a bounded sample into `gallery_images`; that path is currently blocked.
+- Affiliate commission defaults to **0%**. The previous publishing path explicitly disabled global and member affiliates for zero and enabled global affiliates for positive rates. Relay marks a stored affiliate setting as confirmed only when Whop's API response echoed matching status/rate.
+- Retrying an incomplete external setup is also blocked. The existing retry and locking logic requires further work before new publishing can be safely enabled. Connecting a different Whop account does not transfer an existing product.
 - Already-live Whop listings are not retroactively modified by Relay (no post-publish editing). Any legacy live listing with outdated copy, media, or affiliate settings must be updated directly in Whop or via a separately authorized rollout.
 
 ## Buyer Delivery Migration & Existing-Buyer Recovery
@@ -38,7 +56,10 @@
 - Partner revenue-share payouts remain deferred; Relay does not claim creators are paid a partner share.
 - Separately confirm authorization before deleting any existing checkout (e.g., the \$17 Pivot Protocol checkout) or modifying the `relay914` account.
 
-## Client Demonstration Checklist (Later Authorized E2E Run)
+## Legacy Delivery Demonstration Checklist (Later Authorized E2E Run)
+
+New publishing is currently blocked, so the publish and purchase steps below cannot be run for
+new products until native delivery is implemented and separately authorized for testing.
 
 1. **Pre-flight:** Verify `RELAY_PUBLIC_API_URL`, `WHOP_OAUTH_CLIENT_ID`, `WHOP_OAUTH_CLIENT_SECRET`, and the registered Whop OAuth callback URI are configured on the target environment (sandbox or authorized production).
 2. **Publish flow:** Open a finished product's Publish page → confirm **zero** AI requests fire on load → edit title/headline/description/price, confirm affiliate defaults to `0%`, click **Save draft**, reload the page, and confirm edits persist.

@@ -26,6 +26,7 @@ public record RelayWhopDraftResponse(
 		String whopDescriptionPreview,
 		int whopDescriptionLimit,
 		int whopDescriptionMaxIntroLength,
-		boolean buyerOAuthConfigured
+		boolean buyerOAuthConfigured,
+		String nativeDeliveryBlockedReason
 ) {
 }

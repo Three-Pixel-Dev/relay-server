@@ -35,7 +35,6 @@ import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.expnai.relay.common.exception.BusinessRuleException;
-import com.expnai.relay.common.exception.ResourceConflictException;
 import com.expnai.relay.common.security.CredentialEncryptionService;
 import com.expnai.relay.domain.entity.RelayBrand;
 import com.expnai.relay.domain.entity.RelayListing;
@@ -225,6 +224,7 @@ class RelayWhopServiceImplTest {
 		assertTrue(draft.sampleExcerpt().length() < 600);
 		assertTrue(draft.whopDescriptionPreview().contains("What's inside:"));
 		assertTrue(draft.whopDescriptionPreview().length() <= 1500);
+		assertEquals("/api/products/5/brand/covers/0", draft.coverImageUrl());
 	}
 
 	@Test
@@ -254,48 +254,34 @@ class RelayWhopServiceImplTest {
 	}
 
 	@Test
-	void publishDefaultsAffiliateToZeroUploadsSampleAndSendsSectionsInDescription() {
-		when(client.createProduct(eq("whop-key-123"), any(WhopProductRequest.class)))
-				.thenReturn(new WhopApiClient.WhopProduct("prod_1", "wifi", Boolean.TRUE));
-		when(client.createPlan(eq("whop-key-123"), eq("prod_1"), anyString(), any(), eq("USD")))
-				.thenReturn(new WhopApiClient.WhopPlan("plan_1", "https://whop.com/checkout/plan_1"));
+	void publishBlocksBeforeCreatingResourcesWhenNativeDeliveryIsUnverified() {
+		when(oauthClient.isConfigured()).thenReturn(false);
 
-		RelayWhopPublishRequest req = request("29");
-		req.setDescription("Fix your home Wi-Fi in one afternoon.");
-		service.publish(5L, req);
+		BusinessRuleException ex = assertThrows(BusinessRuleException.class, () -> service.publish(5L, request("29")));
 
-		ArgumentCaptor<WhopProductRequest> cap = ArgumentCaptor.forClass(WhopProductRequest.class);
-		verify(client).createProduct(eq("whop-key-123"), cap.capture());
-		WhopProductRequest sent = cap.getValue();
-		assertEquals(0, BigDecimal.ZERO.compareTo(sent.affiliatePercent()));
-		assertTrue(sent.description().contains("Fix your home Wi-Fi in one afternoon."));
-		assertTrue(sent.description().contains("1. Router placement"));
-		assertTrue(sent.description().length() <= 1500);
-		assertEquals(2, sent.galleryImages().size());
-		assertEquals("file_cover_1", sent.galleryImages().get(0).id());
-		assertEquals("file_sample_1", sent.galleryImages().get(1).id());
-		assertTrue(sent.redirectPurchaseUrl().startsWith("https://api.example.com/api/public/deliveries/"));
+		assertTrue(ex.getMessage().contains("Whop-hosted file delivery"));
+		assertEquals(ex.getMessage(), service.getDraft(5L).getData().nativeDeliveryBlockedReason());
+		verify(client, never()).uploadImage(anyString(), anyString(), anyString(), any());
+		verify(client, never()).createProduct(anyString(), any(WhopProductRequest.class));
+		verify(client, never()).createPlan(anyString(), anyString(), anyString(), any(), anyString());
+		verify(whopProducts, never()).saveAndFlush(any());
 	}
 
 	@Test
-	void retryAfterIncompleteSetupUpdatesExistingProductWithoutCreatingDuplicate() {
+	void retryOfIncompleteSetupIsBlockedWithoutChangingExternalResources() {
 		RelayWhopProduct partial = new RelayWhopProduct();
 		partial.setProduct(product);
 		partial.setExternalProductId("prod_existing");
 		partial.setExternalCompanyId("biz_1");
 		partial.setDeliveryToken("tok_existing");
-		currentRow = partial;
 		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(partial));
-		when(client.updateProduct(eq("whop-key-123"), eq("prod_existing"), any(WhopProductRequest.class)))
-				.thenReturn(new WhopApiClient.WhopProduct("prod_existing", "wifi", Boolean.TRUE));
-		when(client.createPlan(eq("whop-key-123"), eq("prod_existing"), anyString(), any(), eq("USD")))
-				.thenReturn(new WhopApiClient.WhopPlan("plan_retry", "https://whop.com/checkout/plan_retry"));
 
-		service.publish(5L, request("29"));
+		BusinessRuleException ex = assertThrows(BusinessRuleException.class, () -> service.publish(5L, request("29")));
 
+		assertTrue(ex.getMessage().contains("Whop-hosted file delivery"));
 		verify(client, never()).createProduct(anyString(), any(WhopProductRequest.class));
-		verify(client).updateProduct(eq("whop-key-123"), eq("prod_existing"), any(WhopProductRequest.class));
-		verify(client).createPlan(eq("whop-key-123"), eq("prod_existing"), anyString(), eq(new BigDecimal("29.00")), eq("USD"));
+		verify(client, never()).updateProduct(anyString(), anyString(), any(WhopProductRequest.class));
+		verify(client, never()).createPlan(anyString(), anyString(), anyString(), any(), anyString());
 	}
 
 	@Test
@@ -317,21 +303,13 @@ class RelayWhopServiceImplTest {
 		live.setExternalCompanyId("biz_1");
 		live.setCheckoutUrl("https://whop.com/checkout/plan_1");
 		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(live));
+		when(oauthClient.isConfigured()).thenReturn(false);
 
 		service.publish(5L, request("29"));
 
 		verify(client, never()).createProduct(anyString(), any(WhopProductRequest.class));
 		verify(client, never()).createPlan(anyString(), anyString(), anyString(), any(), anyString());
 		verify(productService).getProduct(5L);
-	}
-
-	@Test
-	void publishRejectsWhenBuyerOAuthIsNotConfigured() {
-		when(oauthClient.isConfigured()).thenReturn(false);
-
-		BusinessRuleException ex = assertThrows(BusinessRuleException.class, () -> service.publish(5L, request("29")));
-		assertTrue(ex.getMessage().contains("WHOP_OAUTH_CLIENT_ID"));
-		verify(client, never()).createProduct(anyString(), any(WhopProductRequest.class));
 	}
 
 	@Test
@@ -367,62 +345,4 @@ class RelayWhopServiceImplTest {
 		verify(client, never()).createProduct(anyString(), any(WhopProductRequest.class));
 	}
 
-	@Test
-	void publishRejectsOverlappingRequestWhenAtomicDbLockNotAcquired() {
-		RelayWhopProduct locked = new RelayWhopProduct();
-		locked.setId(42L);
-		locked.setProduct(product);
-		locked.setExternalCompanyId("biz_1");
-		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(locked));
-		when(whopProducts.acquirePublishLock(eq(42L), any(), any())).thenReturn(0);
-
-		assertThrows(ResourceConflictException.class, () -> service.publish(5L, request("29")));
-		verify(client, never()).createProduct(anyString(), any(WhopProductRequest.class));
-	}
-
-	@Test
-	void retryAdoptsExistingProductByRedirectUrlAfterCrashBeforeExternalIdSave() {
-		RelayWhopProduct crashed = new RelayWhopProduct();
-		crashed.setId(55L);
-		crashed.setProduct(product);
-		crashed.setExternalCompanyId("biz_1");
-		crashed.setDeliveryToken("tok_crashed");
-		currentRow = crashed;
-		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(crashed));
-		when(whopProducts.acquirePublishLock(eq(55L), any(), any())).thenReturn(1);
-		when(client.findExistingProductByRedirectUrl(
-				"whop-key-123", "https://api.example.com/api/public/deliveries/tok_crashed"))
-				.thenReturn(Optional.of(new WhopApiClient.WhopProduct("prod_recovered", "wifi", null)));
-		when(client.updateProduct(eq("whop-key-123"), eq("prod_recovered"), any(WhopProductRequest.class)))
-				.thenReturn(new WhopApiClient.WhopProduct("prod_recovered", "wifi", Boolean.TRUE));
-		when(client.createPlan(eq("whop-key-123"), eq("prod_recovered"), anyString(), any(), eq("USD")))
-				.thenReturn(new WhopApiClient.WhopPlan("plan_1", "https://whop.com/checkout/plan_1"));
-
-		service.publish(5L, request("29"));
-
-		verify(client, never()).createProduct(anyString(), any(WhopProductRequest.class));
-		verify(client).updateProduct(eq("whop-key-123"), eq("prod_recovered"), any(WhopProductRequest.class));
-		assertEquals("prod_recovered", currentRow.getExternalProductId());
-	}
-
-	@Test
-	void retryAdoptsExistingMatchingPlanInsteadOfCreatingDuplicate() {
-		RelayWhopProduct partial = new RelayWhopProduct();
-		partial.setProduct(product);
-		partial.setExternalProductId("prod_existing");
-		partial.setExternalCompanyId("biz_1");
-		partial.setDeliveryToken("tok_existing");
-		currentRow = partial;
-		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(partial));
-		when(client.updateProduct(eq("whop-key-123"), eq("prod_existing"), any(WhopProductRequest.class)))
-				.thenReturn(new WhopApiClient.WhopProduct("prod_existing", "wifi", Boolean.TRUE));
-		when(client.findExistingOneTimePlan("whop-key-123", "prod_existing", new BigDecimal("29.00"), "USD"))
-				.thenReturn(Optional.of(new WhopApiClient.WhopPlan("plan_adopted", "https://whop.com/checkout/plan_adopted")));
-
-		service.publish(5L, request("29"));
-
-		verify(client, never()).createPlan(anyString(), anyString(), anyString(), any(), anyString());
-		assertEquals("plan_adopted", currentRow.getExternalPlanId());
-		assertEquals("https://whop.com/checkout/plan_adopted", currentRow.getCheckoutUrl());
-	}
 }

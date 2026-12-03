@@ -90,6 +90,9 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 	private static final BigDecimal DEFAULT_AFFILIATE_PERCENT = BigDecimal.ZERO;
 	private static final BigDecimal MAX_AFFILIATE_PERCENT = BigDecimal.valueOf(100);
 	private static final long PUBLISH_LOCK_LEASE_SECONDS = 120L;
+	private static final String NATIVE_DELIVERY_BLOCKED_REASON =
+			"Publishing is unavailable until Whop-hosted file delivery can be verified. "
+					+ "You can save your draft; already-live products are unaffected.";
 
 	private final ConcurrentHashMap<Long, ReentrantLock> inFlightPublishLocks = new ConcurrentHashMap<>();
 
@@ -397,7 +400,8 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 				whopDescriptionPreview,
 				WhopListingContentBuilder.WHOP_DESCRIPTION_LIMIT,
 				maxIntroLength,
-				whopBuyerOAuthClient.isConfigured());
+				whopBuyerOAuthClient.isConfigured(),
+				NATIVE_DELIVERY_BLOCKED_REASON);
 	}
 
 	private PublishPlan prepare(Long userId, Long productId, RelayWhopPublishRequest request) {
@@ -414,16 +418,6 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 		if (apiKey == null) {
 			throw new BusinessRuleException("Your Whop connection has no API key. Reconnect Whop in Connections.");
 		}
-		if (publicBaseUrl() == null) {
-			throw new BusinessRuleException(
-					"Publishing is not configured on this server yet (public API URL is missing).");
-		}
-		if (!whopBuyerOAuthClient.isConfigured()) {
-			throw new BusinessRuleException(
-					"Whop buyer sign-in (WHOP_OAUTH_CLIENT_ID and callback URL) is not configured on this server yet. "
-							+ "Configure buyer OAuth before publishing so buyers can verify their purchase and download files.");
-		}
-
 		RelayWhopProduct existing = whopProductRepository.findByProductId(productId).orElse(null);
 		if (existing != null && existing.getCheckoutUrl() != null) {
 			// Guard against account switching pretending an already-live product was transferred.
@@ -491,6 +485,8 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 							+ "Generate or select a cover in Build -> Brand first so the Whop listing matches your preview.");
 		}
 
+		requireNativeDeliveryReady();
+
 		Instant now = Instant.now();
 		Instant lockUntil = now.plusSeconds(PUBLISH_LOCK_LEASE_SECONDS);
 		boolean retryingWithoutExternalId = false;
@@ -547,6 +543,10 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 				affiliate,
 				coverStorageKey,
 				sample);
+	}
+
+	private void requireNativeDeliveryReady() {
+		throw new BusinessRuleException(NATIVE_DELIVERY_BLOCKED_REASON);
 	}
 
 	private List<WhopUploadedFile> uploadGalleryMedia(PublishPlan plan) {
@@ -757,11 +757,11 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 			}
 			int idx = brand.getCoverVariant() != null ? brand.getCoverVariant() : 0;
 			if (idx >= 0 && idx < keys.size() && keys.get(idx) != null && !keys.get(idx).isBlank()) {
-				return "/api/products/" + productId + "/covers/" + idx;
+				return "/api/products/" + productId + "/brand/covers/" + idx;
 			}
 			for (int i = 0; i < keys.size(); i++) {
 				if (keys.get(i) != null && !keys.get(i).isBlank()) {
-					return "/api/products/" + productId + "/covers/" + i;
+					return "/api/products/" + productId + "/brand/covers/" + i;
 				}
 			}
 		}
