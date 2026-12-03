@@ -16,4 +16,6 @@ public interface RelayChannelRepository extends BaseRepository<RelayChannel> {
 	Optional<RelayChannel> findByProductIdAndChannelTypeIgnoreCase(Long productId, String channelType);
 
 	List<RelayChannel> findByProductIdAndEnabledTrueOrderByIdAsc(Long productId);
+
+	List<RelayChannel> findByChannelTypeIgnoreCaseAndEnabledTrue(String channelType);
 }

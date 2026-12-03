@@ -25,6 +25,7 @@ import com.expnai.relay.domain.repository.RelayBrandRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.beehiiv.BeehiivClient;
+import com.expnai.relay.features.distribute.config.DistributeSeoProperties;
 import com.expnai.relay.features.pinterest.PinterestApiClient;
 import com.expnai.relay.features.pinterest.PinterestApiClient.AdAccount;
 import com.expnai.relay.features.pinterest.PinterestApiClient.Board;
@@ -57,6 +58,7 @@ public class DistributeChannelSetupStub {
 	private final PinterestApiClient pinterestApiClient;
 	private final PinterestProperties pinterestProperties;
 	private final BeehiivClient beehiivClient;
+	private final DistributeSeoProperties seoProperties;
 	private final ObjectMapper objectMapper;
 
 	public void setup(RelayProduct product, RelayChannel channel) {
@@ -97,7 +99,7 @@ public class DistributeChannelSetupStub {
 			case "seo" -> List.of(Map.of(
 					"type", "title_ab_test",
 					"status", "queued",
-					"note", "Apply listing title variant after 14d window (stub)"));
+					"note", "Start or continue title A/B for the configured test window"));
 			case "relay" -> List.of(Map.of(
 					"type", "discovery_feature",
 					"status", "queued",
@@ -152,12 +154,28 @@ public class DistributeChannelSetupStub {
 		String variantB = baseTitle.length() > 70
 				? baseTitle.substring(0, 70)
 				: baseTitle + " — start here";
+		var window = seoProperties.getTitleTestWindow();
 		settings.put("status", "ready");
 		settings.put("titleVariants", List.of(
 				Map.of("id", "A", "title", baseTitle, "active", true),
 				Map.of("id", "B", "title", variantB, "active", false)));
-		settings.put("windowDays", 14);
-		settings.put("note", "Title A/B stored. Winner applies after the test window (stub).");
+		settings.put("window", window.toString());
+		settings.put("windowDays", Math.max(1, (int) Math.ceil(window.toHours() / 24.0)));
+		settings.put("note", "Title A/B ready. Approve a week (or wait for auto-start) to run the "
+				+ humanWindow(window) + " test.");
+	}
+
+	private static String humanWindow(java.time.Duration window) {
+		if (window.toDays() >= 1 && window.toHours() % 24 == 0) {
+			long days = window.toDays();
+			return days + (days == 1 ? " day" : " days");
+		}
+		if (window.toHours() >= 1 && window.toMinutes() % 60 == 0) {
+			long hours = window.toHours();
+			return hours + (hours == 1 ? " hour" : " hours");
+		}
+		long minutes = Math.max(1, window.toMinutes());
+		return minutes + (minutes == 1 ? " minute" : " minutes");
 	}
 
 	private void setupRelay(RelayProduct product, Map<String, Object> settings) {

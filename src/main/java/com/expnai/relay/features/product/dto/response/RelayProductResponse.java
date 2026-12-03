@@ -281,8 +281,12 @@ public record RelayProductResponse(
 			Boolean on,
 			Boolean setting,
 			Integer week,
-			Integer clicks
+			Integer clicks,
+			String note
 	) {
+		public ChannelStateDto(Boolean on, Boolean setting, Integer week, Integer clicks) {
+			this(on, setting, week, clicks, null);
+		}
 	}
 
 	@JsonInclude(JsonInclude.Include.NON_NULL)
