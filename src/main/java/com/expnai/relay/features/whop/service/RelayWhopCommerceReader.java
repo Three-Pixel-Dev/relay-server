@@ -52,7 +52,11 @@ public class RelayWhopCommerceReader {
 			entry.put("url", whop.getCheckoutUrl());
 			if (listing != null) {
 				entry.put("title", listing.getTitle());
+				entry.put("headline", listing.getHeadline());
+				entry.put("description", listing.getDescription());
 				entry.put("price", listing.getPrice());
+				entry.put("affiliateRate", listing.getAffiliateRate());
+				entry.put("affiliateVerified", listing.getAffiliateVerified());
 				entry.put("status", listing.getStatus() != null
 						? listing.getStatus().getCode().toLowerCase()
 						: RelayListingStatus.LIVE.getCode().toLowerCase());

@@ -127,5 +127,77 @@ class PocketTransparencyTest {
 				.min().orElse(0);
 		assertTrue(maxComp - minComp >= 10.0, "Expected >=10 point composite spread, got " + (maxComp - minComp));
 	}
+
+	@Test
+	void apifyGoogleFailureIsNeverMistakenForEtsyFailureAndLegacySerpApiRecordsStayCompatible() {
+		EtsyKeywordResult etsy = new EtsyKeywordResult(
+				"dog boarding checklist", 1200, new BigDecimal("19.00"), new BigDecimal("9.00"),
+				new BigDecimal("35.00"), "USD", List.of("Dog Boarding Prep"), "2026-12-03", "etsy");
+		MarketResearchPack apifyFailurePack = new MarketResearchPack(
+				"2026-12-03",
+				List.of("dog boarding checklist"),
+				List.of(etsy),
+				List.of(),
+				List.of(),
+				List.of(
+						"Google Search via Apify (Apify account lacks credits (HTTP 402))",
+						"Google Trends via Apify (Apify actor timed out after 120s)"));
+
+		List<String> unavailable = apifyFailurePack.userFacingUnavailable();
+		assertEquals(2, unavailable.size());
+		assertTrue(unavailable.stream().noneMatch(l -> l.startsWith("Etsy")),
+				"Apify Google failures must never be mislabeled as Etsy unavailable: " + unavailable);
+		assertTrue(unavailable.stream().anyMatch(l -> l.startsWith("Google Search") && l.contains("temporarily unavailable")));
+		assertTrue(unavailable.stream().anyMatch(l -> l.startsWith("Google Trends") && l.contains("temporarily unavailable")));
+
+		// Legacy persisted SerpAPI record compatibility
+		MarketResearchPack legacyPack = new MarketResearchPack(
+				"2026-11-29",
+				List.of("dog boarding checklist"),
+				List.of(etsy),
+				List.of(),
+				List.of(),
+				List.of(
+						"Google Search via SerpAPI (SERPAPI_API_KEY not configured)",
+						"Google Trends via SerpAPI (no timeline data)"));
+		List<String> legacyUnavailable = legacyPack.userFacingUnavailable();
+		assertEquals(2, legacyUnavailable.size());
+		assertTrue(legacyUnavailable.stream().anyMatch(l -> l.startsWith("Google Search")));
+		assertTrue(legacyUnavailable.stream().anyMatch(l -> l.startsWith("Google Trends")));
+
+		// Prompt text uses GOOGLE SEARCH / GOOGLE TRENDS instead of SERPAPI
+		String promptText = apifyFailurePack.toPromptText();
+		assertFalse(promptText.toUpperCase().contains("SERPAPI"));
+	}
+
+	@Test
+	void relatedQueriesAloneNeverReportOrganicResultsFound() {
+		MarketResearchPack.GoogleSearchResult relatedOnly = new MarketResearchPack.GoogleSearchResult(
+				"dog boarding checklist", 0L, List.of(), List.of("dog boarding pdf"), "2026-12-03");
+		MarketResearchPack pack = new MarketResearchPack(
+				"2026-12-03",
+				List.of("dog boarding checklist"),
+				List.of(),
+				List.of(relatedOnly),
+				List.of(),
+				List.of());
+
+		GeneratedPocket pocket = new GeneratedPocket(
+				"I help dog owners prep for boarding",
+				"Pet Care",
+				"dog boarding checklist",
+				"Boarding prep",
+				"Owners feel anxious.",
+				new GeneratedPocketScores(80, 80, 80, 80),
+				List.of(),
+				false,
+				true);
+
+		List<String> src = assembler.assemble(pocket, pack, null);
+		assertTrue(src.stream().noneMatch(l -> l.contains("organic results found")),
+				"Should not claim organic results found when topTitles is empty: " + src);
+		assertTrue(src.stream().anyMatch(l -> l.contains("related searches found")));
+		assertFalse(pack.toPromptText().contains("organic results found"));
+	}
 }
 

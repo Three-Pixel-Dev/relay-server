@@ -7,8 +7,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Aggregated, dated market research evidence collected from Etsy Open API v3,
- * SerpAPI Google Search, and SerpAPI Google Trends for Build step 1 (Profitable pockets).
+ * Aggregated, dated market research evidence collected from Etsy marketplace (Etsy Open API v3 / Apify)
+ * and Google Search + Google Trends (via Apify actors) for Build step 1 (Profitable pockets).
  */
 public record MarketResearchPack(
 		String queriedAt,
@@ -81,13 +81,13 @@ public record MarketResearchPack(
 			List<String> rawMissing) {
 		List<String> lines = new ArrayList<>();
 		if (!hasEtsy) {
-			lines.add(formatProviderUnavailable("Etsy marketplace data", rawMissing, "etsy", "apify"));
+			lines.add(formatProviderUnavailable("Etsy marketplace data", rawMissing, null, "etsy"));
 		}
 		if (!hasGoogle) {
-			lines.add(formatProviderUnavailable("Google Search", rawMissing, "google search", "serpapi"));
+			lines.add(formatProviderUnavailable("Google Search", rawMissing, "trends", "google search", "serpapi"));
 		}
 		if (!hasTrends) {
-			lines.add(formatProviderUnavailable("Google Trends", rawMissing, "trends"));
+			lines.add(formatProviderUnavailable("Google Trends", rawMissing, null, "trends"));
 		}
 		return List.copyOf(lines);
 	}
@@ -95,6 +95,7 @@ public record MarketResearchPack(
 	private static String formatProviderUnavailable(
 			String label,
 			List<String> rawMissing,
+			String excludeNeedle,
 			String... needles) {
 		if (rawMissing != null) {
 			for (String raw : rawMissing) {
@@ -102,6 +103,9 @@ public record MarketResearchPack(
 					continue;
 				}
 				String lower = raw.toLowerCase(Locale.ROOT);
+				if (excludeNeedle != null && lower.contains(excludeNeedle)) {
+					continue;
+				}
 				boolean matched = false;
 				for (String n : needles) {
 					if (lower.contains(n)) {
@@ -115,10 +119,14 @@ public record MarketResearchPack(
 				if (lower.contains("not configured") || lower.contains("missing")) {
 					return label + " — not configured for this environment.";
 				}
+				if (lower.contains("billing") || lower.contains("credit") || lower.contains("authentication")
+						|| lower.contains("actor access") || lower.contains("rate limit")) {
+					return label + " — temporarily unavailable for this run.";
+				}
 				if (lower.contains("no timeline") || lower.contains("no data") || lower.contains("empty")) {
 					return label + " — not available for this run (no timeline data returned).";
 				}
-				if (lower.contains("timeout") || lower.contains("blocked") || lower.contains("failed")) {
+				if (lower.contains("timeout") || lower.contains("timed out") || lower.contains("blocked") || lower.contains("failed")) {
 					return label + " — temporarily unavailable for this run.";
 				}
 			}
@@ -156,14 +164,17 @@ public record MarketResearchPack(
 		}
 
 		if (!googleResults.isEmpty()) {
-			sb.append("=== GOOGLE / SERPAPI (Web Demand & Related Queries) ===\n");
+			sb.append("=== GOOGLE SEARCH (Web Demand & Related Queries) ===\n");
 			for (GoogleSearchResult r : googleResults) {
-				sb.append("- Google / SerpAPI (").append(r.queriedAt()).append(") keyword \"").append(r.keyword()).append("\": ");
+				sb.append("- Google Search (").append(r.queriedAt()).append(") keyword \"").append(r.keyword()).append("\": ");
 				if (r.totalResults() > 0) {
 					sb.append("~").append(String.format("%,d", r.totalResults())).append(" results");
 				}
-				else {
+				else if (r.topTitles() != null && !r.topTitles().isEmpty()) {
 					sb.append("organic results found");
+				}
+				else {
+					sb.append("related searches found");
 				}
 				if (!r.relatedQueries().isEmpty()) {
 					sb.append("; related searches: ").append(String.join(", ", r.relatedQueries()));
@@ -177,7 +188,7 @@ public record MarketResearchPack(
 		}
 
 		if (!trendsResults.isEmpty()) {
-			sb.append("=== GOOGLE TRENDS VIA SERPAPI (Relative Search Interest 0-100, NOT monthly search volume) ===\n");
+			sb.append("=== GOOGLE TRENDS (Relative Search Interest 0-100, NOT monthly search volume) ===\n");
 			for (GoogleTrendsResult r : trendsResults) {
 				sb.append("- Google Trends (").append(r.queriedAt())
 						.append(r.dateRange() != null && !r.dateRange().isBlank() ? ", " + r.dateRange() : "")

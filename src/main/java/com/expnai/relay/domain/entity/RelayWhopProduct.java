@@ -1,6 +1,7 @@
 package com.expnai.relay.domain.entity;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 
 import com.expnai.relay.common.persistence.MasterEntity;
 
@@ -35,6 +36,9 @@ public class RelayWhopProduct extends MasterEntity {
 	@Column(name = "affiliate_rate", precision = 5, scale = 2)
 	private BigDecimal affiliateRate;
 
+	@Column(name = "affiliate_verified")
+	private Boolean affiliateVerified;
+
 	@Column(name = "partner_share", precision = 5, scale = 2)
 	private BigDecimal partnerShare;
 
@@ -43,4 +47,10 @@ public class RelayWhopProduct extends MasterEntity {
 
 	@Column(name = "delivery_token", length = 64, unique = true)
 	private String deliveryToken;
+
+	@Column(name = "last_publish_error", columnDefinition = "text")
+	private String lastPublishError;
+
+	@Column(name = "publish_locked_until")
+	private Instant publishLockedUntil;
 }

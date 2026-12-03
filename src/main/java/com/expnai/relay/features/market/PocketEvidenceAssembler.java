@@ -208,8 +208,11 @@ public class PocketEvidenceAssembler {
 		if (r.totalResults() > 0) {
 			sb.append("~").append(String.format(Locale.US, "%,d", r.totalResults())).append(" results");
 		}
-		else {
+		else if (r.topTitles() != null && !r.topTitles().isEmpty()) {
 			sb.append("organic results found");
+		}
+		else {
+			sb.append("related searches found");
 		}
 		if (r.relatedQueries() != null && !r.relatedQueries().isEmpty()) {
 			String topRelated = r.relatedQueries().stream().limit(3).collect(Collectors.joining(", "));

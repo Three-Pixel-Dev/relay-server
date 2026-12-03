@@ -148,7 +148,7 @@ public class PocketLlmService {
 				2. Return EXACTLY 4 distinct pockets covering meaningfully different buyer angles or urgency levels. Set "rec": true on EXACTLY ONE pocket (the strongest overall opportunity) and false on the other three.
 				3. Every "h" MUST follow the "I help X do Y without Z" format.
 				4. Numeric scores (Pain, Worse, Power, Speed) are computed deterministically by the server from the real Market Research Pack — focus on sharp, distinct buyer positioning and problem statements rather than inventing scores.
-				5. ZERO INVENTED NUMBERS: Do NOT fabricate Etsy, Google, SerpAPI, or Google Trends bullets. If a provider is listed under UNAVAILABLE / SKIPPED PROVIDERS, never include a bullet claiming data from it.
+				5. ZERO INVENTED NUMBERS: Do NOT fabricate Etsy, Google Search, or Google Trends bullets. If a provider is listed under UNAVAILABLE / SKIPPED PROVIDERS, never include a bullet claiming data from it.
 				6. NEVER pretend Google Trends relative interest (0-100) is monthly search volume.
 				""");
 

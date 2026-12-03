@@ -1,6 +1,8 @@
 package com.expnai.relay.features.whop.client;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -10,6 +12,8 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,6 +21,9 @@ import org.junit.jupiter.api.Test;
 
 import com.expnai.relay.common.exception.BadGatewayException;
 import com.expnai.relay.common.exception.BusinessRuleException;
+import com.expnai.relay.features.whop.client.WhopApiClient.WhopProductRequest;
+import com.expnai.relay.features.whop.client.WhopApiClient.WhopUploadedFile;
+import com.expnai.relay.features.whop.client.WhopApiClient.WhopUserAccess;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
@@ -26,27 +33,31 @@ class WhopApiClientTest {
 	private record Seen(String method, String path, String auth, String version, String body) {
 	}
 
+	private record MockReply(int status, String body) {
+	}
+
 	private final ObjectMapper mapper = new ObjectMapper();
 	private final List<Seen> seen = new CopyOnWriteArrayList<>();
 	private HttpServer server;
 	private WhopApiClient client;
-	private volatile int status = 200;
-	private volatile String response = "{}";
+	private volatile Function<Seen, MockReply> responder = req -> new MockReply(200, "{}");
 
 	@BeforeEach
 	void start() throws IOException {
 		server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 		server.createContext("/", exchange -> {
 			String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-			seen.add(new Seen(
+			Seen req = new Seen(
 					exchange.getRequestMethod(),
 					exchange.getRequestURI().getPath(),
 					exchange.getRequestHeaders().getFirst("Authorization"),
 					exchange.getRequestHeaders().getFirst("Api-Version-Date"),
-					body));
-			byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
+					body);
+			seen.add(req);
+			MockReply reply = responder.apply(req);
+			byte[] bytes = reply.body().getBytes(StandardCharsets.UTF_8);
 			exchange.getResponseHeaders().add("Content-Type", "application/json");
-			exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
+			exchange.sendResponseHeaders(reply.status(), bytes.length == 0 ? -1 : bytes.length);
 			if (bytes.length > 0) {
 				exchange.getResponseBody().write(bytes);
 			}
@@ -63,7 +74,7 @@ class WhopApiClientTest {
 
 	@Test
 	void getsAccountWithBearerKeyAndVersionHeader() {
-		response = "{\"id\":\"biz_123\",\"title\":\"Acme\"}";
+		responder = req -> new MockReply(200, "{\"id\":\"biz_123\",\"title\":\"Acme\"}");
 		WhopApiClient.WhopAccount account = client.getCurrentAccount("  key-123456  ");
 		assertEquals("biz_123", account.id());
 		assertEquals("Acme", account.title());
@@ -75,23 +86,114 @@ class WhopApiClientTest {
 	}
 
 	@Test
-	void createsProductWithRedirectAndAffiliate() throws Exception {
-		response = "{\"id\":\"prod_1\",\"route\":\"acme\"}";
+	void createsProductWithDescriptionGalleryAndExplicitDisabledAffiliatesForZero() throws Exception {
+		responder = req -> new MockReply(200,
+				"{\"id\":\"prod_1\",\"route\":\"acme\",\"global_affiliate_status\":\"disabled\",\"member_affiliate_status\":\"disabled\"}");
 		WhopApiClient.WhopProduct product = client.createProduct(
-				"key-123456", "Wi-Fi Blueprint", "Fast", "https://api.example.com/api/public/deliveries/tok",
-				new BigDecimal("20"));
+				"key-123456",
+				new WhopProductRequest(
+						"Wi-Fi Blueprint",
+						"Fast setup",
+						"Full guide\n\nWhat's inside:\n- Step 1",
+						"https://api.example.com/api/public/deliveries/tok",
+						BigDecimal.ZERO,
+						List.of(new WhopUploadedFile("file_cover", "du_1"), new WhopUploadedFile("file_sample", null))));
+
 		assertEquals("prod_1", product.id());
+		assertEquals(Boolean.TRUE, product.affiliateVerified());
 		JsonNode body = mapper.readTree(seen.get(0).body());
 		assertEquals("/api/v1/products", seen.get(0).path());
 		assertEquals("Wi-Fi Blueprint", body.get("title").asText());
+		assertEquals("Fast setup", body.get("headline").asText());
+		assertTrue(body.get("description").asText().contains("What's inside:"));
 		assertEquals("visible", body.get("visibility").asText());
-		assertEquals("https://api.example.com/api/public/deliveries/tok", body.get("redirect_purchase_url").asText());
+		assertEquals("disabled", body.get("global_affiliate_status").asText());
+		assertEquals("disabled", body.get("member_affiliate_status").asText());
+		assertNull(body.get("global_affiliate_percentage"));
+		assertEquals(2, body.get("gallery_images").size());
+		assertEquals("file_cover", body.get("gallery_images").get(0).get("id").asText());
+		assertEquals("du_1", body.get("gallery_images").get(0).get("direct_upload_id").asText());
+		assertEquals("file_sample", body.get("gallery_images").get(1).get("id").asText());
+	}
+
+	@Test
+	void createsProductWithPositiveAffiliateAndVerifiesReadback() throws Exception {
+		responder = req -> new MockReply(200,
+				"{\"id\":\"prod_2\",\"route\":\"acme\",\"global_affiliate_status\":\"enabled\",\"global_affiliate_percentage\":20}");
+		WhopApiClient.WhopProduct product = client.createProduct(
+				"key-123456", "Wi-Fi Blueprint", "Fast", "https://api.example.com/api/public/deliveries/tok",
+				new BigDecimal("20"));
+		assertEquals("prod_2", product.id());
+		assertEquals(Boolean.TRUE, product.affiliateVerified());
+		JsonNode body = mapper.readTree(seen.get(0).body());
 		assertEquals("enabled", body.get("global_affiliate_status").asText());
+		assertEquals(20, body.get("global_affiliate_percentage").asInt());
+		assertEquals("disabled", body.get("member_affiliate_status").asText());
+	}
+
+	@Test
+	void affiliateVerifiedIsNullWhenWhopOmitsAffiliateFieldsInResponse() {
+		responder = req -> new MockReply(200, "{\"id\":\"prod_3\",\"route\":\"acme\"}");
+		WhopApiClient.WhopProduct product = client.createProduct(
+				"key-123456", "Wi-Fi Blueprint", "Fast", null, BigDecimal.ZERO);
+		assertNull(product.affiliateVerified());
+	}
+
+	@Test
+	void uploadsImageViaFilesApiPresignedPutAndReadinessPoll() {
+		String uploadUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/presigned-upload/file_9";
+		AtomicInteger pollCount = new AtomicInteger(0);
+		responder = req -> {
+			if ("POST".equals(req.method()) && "/api/v1/files".equals(req.path())) {
+				return new MockReply(200,
+						"{\"id\":\"file_9\",\"direct_upload_id\":\"du_9\",\"upload_url\":\"" + uploadUrl + "\"}");
+			}
+			if ("PUT".equals(req.method()) && "/presigned-upload/file_9".equals(req.path())) {
+				assertNull(req.auth(), "Whop API key must never be sent to presigned storage URL");
+				return new MockReply(200, "");
+			}
+			if ("GET".equals(req.method()) && "/api/v1/files/file_9".equals(req.path())) {
+				String st = pollCount.incrementAndGet() == 1 ? "processing" : "ready";
+				return new MockReply(200, "{\"id\":\"file_9\",\"upload_status\":\"" + st + "\"}");
+			}
+			return new MockReply(404, "{}");
+		};
+
+		WhopUploadedFile uploaded = client.uploadImage("key-123456", "cover.png", "image/png", new byte[] { 1, 2, 3, 4 });
+		assertEquals("file_9", uploaded.id());
+		assertEquals("du_9", uploaded.directUploadId());
+		assertEquals(4, seen.size());
+	}
+
+	@Test
+	void rejectsUnsupportedImageTypeAndEmptyBytesBeforeCallingWhop() {
+		assertThrows(BusinessRuleException.class,
+				() -> client.uploadImage("key-123456", "cover.svg", "image/svg+xml", new byte[] { 1, 2 }));
+		assertThrows(BusinessRuleException.class,
+				() -> client.uploadImage("key-123456", "cover.png", "image/png", new byte[0]));
+		assertEquals(0, seen.size());
+	}
+
+	@Test
+	void checksUserAccessViaDocumentedEndpoint() {
+		responder = req -> new MockReply(200, "{\"has_access\":true,\"access_level\":\"customer\"}");
+		WhopUserAccess access = client.checkUserAccess("key-123456", "user_abc", "prod_xyz");
+		assertTrue(access.hasAccess());
+		assertEquals("customer", access.accessLevel());
+		assertEquals("GET", seen.get(0).method());
+		assertEquals("/api/v1/users/user_abc/access/prod_xyz", seen.get(0).path());
+	}
+
+	@Test
+	void checksUserAccessDenied() {
+		responder = req -> new MockReply(200, "{\"has_access\":false,\"access_level\":\"no_access\"}");
+		WhopUserAccess access = client.checkUserAccess("key-123456", "user_abc", "prod_xyz");
+		assertFalse(access.hasAccess());
 	}
 
 	@Test
 	void createsOneTimePlanAndReturnsCheckoutLink() throws Exception {
-		response = "{\"id\":\"plan_1\",\"purchase_url\":\"https://whop.com/checkout/plan_1\"}";
+		responder = req -> new MockReply(200, "{\"id\":\"plan_1\",\"purchase_url\":\"https://whop.com/checkout/plan_1\"}");
 		WhopApiClient.WhopPlan plan = client.createPlan(
 				"key-123456", "prod_1", "A very long plan title that exceeds thirty characters", new BigDecimal("29.00"), "USD");
 		assertEquals("https://whop.com/checkout/plan_1", plan.purchaseUrl());
@@ -105,8 +207,31 @@ class WhopApiClientTest {
 	}
 
 	@Test
+	void findsExistingMatchingOneTimePlanToAvoidDuplicates() {
+		responder = req -> new MockReply(200,
+				"{\"data\":[{\"id\":\"plan_existing\",\"purchase_url\":\"https://whop.com/checkout/plan_existing\",\"billing_type\":\"one_time\",\"visibility\":\"visible\",\"currency\":\"usd\",\"initial_price\":29.00}]}");
+		var found = client.findExistingOneTimePlan("key-123456", "prod_1", new BigDecimal("29.00"), "USD");
+		assertTrue(found.isPresent());
+		assertEquals("plan_existing", found.get().id());
+		assertEquals("GET", seen.get(0).method());
+		assertEquals("/api/v1/plans", seen.get(0).path());
+	}
+
+	@Test
+	void findsExistingProductByRedirectUrlToAvoidDuplicates() {
+		responder = req -> new MockReply(200,
+				"{\"data\":[{\"id\":\"prod_recovered\",\"route\":\"wifi\",\"redirect_purchase_url\":\"https://api.example.com/api/public/deliveries/tok_1\"}]}");
+		var found = client.findExistingProductByRedirectUrl(
+				"key-123456", "https://api.example.com/api/public/deliveries/tok_1");
+		assertTrue(found.isPresent());
+		assertEquals("prod_recovered", found.get().id());
+		assertEquals("GET", seen.get(0).method());
+		assertEquals("/api/v1/products", seen.get(0).path());
+	}
+
+	@Test
 	void createsWebhookAndReturnsSecret() {
-		response = "{\"id\":\"hook_1\",\"webhook_secret\":\"ws_abc\"}";
+		responder = req -> new MockReply(200, "{\"id\":\"hook_1\",\"webhook_secret\":\"ws_abc\"}");
 		WhopApiClient.WhopWebhook webhook = client.createWebhook(
 				"key-123456", "https://api.example.com/api/webhooks/whop/tok", "Relay sales", List.of("payment.succeeded"));
 		assertEquals("hook_1", webhook.id());
@@ -115,15 +240,13 @@ class WhopApiClientTest {
 
 	@Test
 	void rejectedKeyBecomesBusinessRuleError() {
-		status = 401;
-		response = "{\"message\":\"nope\"}";
+		responder = req -> new MockReply(401, "{\"message\":\"nope\"}");
 		assertThrows(BusinessRuleException.class, () -> client.getCurrentAccount("key-123456"));
 	}
 
 	@Test
 	void serverErrorBecomesBadGatewayWithoutLeakingKey() {
-		status = 500;
-		response = "{\"message\":\"boom\"}";
+		responder = req -> new MockReply(500, "{\"message\":\"boom\"}");
 		BadGatewayException error = assertThrows(BadGatewayException.class,
 				() -> client.createProduct("secret-key-xyz", "T", null, null, null));
 		assertTrue(error.getMessage().contains("boom"));

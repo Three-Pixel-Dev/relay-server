@@ -84,6 +84,19 @@ Details: [docs/token-encryption.md](docs/token-encryption.md) (key generation, b
 - Only usable post-page captions are counted in `instagram_post_captions_count` (`Instagram post-page captions read`); search snippets and profile bio passages are excluded from that count even when indexed.
 - Overall Instagram coverage (`complete`, `partial`, or `unknown` for legacy rows) is returned independently of `RelaySourceProfile` so it renders accurately at the quality gate and after continuing. When indexed content is Instagram-only, Relay always displays deterministic guidance alongside any supplemental LLM advice.
 
+## Market research (Apify)
+
+- Profitable-pocket Google Search and Google Trends lookups run through Apify's official actors (`apify~google-search-scraper` and `apify~google-trends-scraper`) using the shared `APIFY_TOKEN` (also used by the Etsy Apify fallback `themineworks~etsy-search-scraper`).
+- `RELAY_MARKET_GOOGLE_PROVIDER` and `SERPAPI_API_KEY` have been removed. There is no fallback to SerpAPI or Playwright for Google Search / Google Trends (Playwright remains used for WEB sources, Instagram, and creator scouting).
+- Actor runs are billed on the configured Apify account (including actor-start and add-on charges; exact rates depend on the Apify plan). Optional paid search add-ons (`aiMode`, `includeIcons`, `saveHtml`, `saveHtmlToKeyValueStore`, `includeUnfilteredResults`) are disabled.
+- **Before deploying / enabling in production:** confirm that the configured `APIFY_TOKEN` has access to both `apify/google-search-scraper` and `apify/google-trends-scraper`, sufficient credits/billing, and adequate concurrency/rate limits. If access or credits are missing, Relay surfaces the honest unavailable provider state rather than fabricating metrics.
+
+## Whop publishing & buyer delivery
+
+- Pre-publish Whop listing drafts persist per owned product (`GET`/`PUT /api/whop/products/{id}/draft`), AI suggestions are explicitly user-triggered (`POST /api/products/{id}/listing-draft`), and affiliate commission defaults to `0%` (explicitly disabled on Whop).
+- Buyer file downloads require Whop OAuth 2.1 + PKCE sign-in and server-side entitlement verification (`GET /api/v1/users/{id}/access/{resource_id}`). Legacy `/api/public/deliveries/{token}` links route existing buyers through sign-in recovery instead of serving files directly.
+- Details, required OAuth/API permissions, known limitations, and the client demo checklist: [docs/whop-publishing.md](docs/whop-publishing.md).
+
 ## Deploy (GCP VM)
 
 See [docs/deploy-gcp.md](docs/deploy-gcp.md) for JAR + GitHub Actions SSH deploy (Tobu-style).  

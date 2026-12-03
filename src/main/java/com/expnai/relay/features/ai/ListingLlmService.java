@@ -34,7 +34,7 @@ import lombok.RequiredArgsConstructor;
 /**
  * Generates a Whop listing draft (title, short headline, price) using only data already
  * persisted on the product (brand, pocket, marketResearchJson, typePriceSuggestionsJson).
- * Never triggers new Apify, Etsy, or SerpAPI calls; falls back deterministically when no LLM key is available.
+ * Never triggers new Apify or Etsy calls; falls back deterministically when no LLM key is available.
  */
 @Service
 @RequiredArgsConstructor
@@ -91,13 +91,15 @@ public class ListingLlmService {
 				{
 				  "title": "Crisp storefront product title (<= 80 characters, clear buyer benefit)",
 				  "headline": "One punchy short description / subtitle (<= 80 characters, no fluff)",
+				  "description": "Concise storefront description (2-3 short paragraphs, <= 700 characters, plain text explaining who it is for and what they get)",
 				  "price": 19
 				}
 
 				RULES:
 				1. Both `title` and `headline` MUST be <= 80 characters and plain text (no markdown, no quotes around them).
-				2. `price` MUST be a positive whole USD number grounded in the suggested price band below when provided.
-				3. Ground every claim in the product, pocket, and market context below. Do not invent fake metrics.
+				2. `description` MUST be <= 700 characters, plain text (no markdown headers), and grounded only in the product context below.
+				3. `price` MUST be a positive whole USD number grounded in the suggested price band below when provided.
+				4. Ground every claim in the product, pocket, and market context below. Do not invent fake metrics.
 				""");
 
 		if (brand != null && brand.getTitle() != null && !brand.getTitle().isBlank()) {
@@ -151,6 +153,10 @@ public class ListingLlmService {
 		if (headline.isEmpty()) {
 			headline = fallback.headline();
 		}
+		String description = clampText(root.path("description").asText(""), 900);
+		if (description.isEmpty()) {
+			description = fallback.description();
+		}
 
 		BigDecimal price = null;
 		JsonNode priceNode = root.path("price");
@@ -179,7 +185,7 @@ public class ListingLlmService {
 			}
 		}
 
-		return new RelayListingDraftResponse(title, headline, price);
+		return new RelayListingDraftResponse(title, headline, description, price);
 	}
 
 	private RelayListingDraftResponse buildDeterministicDraft(
@@ -205,9 +211,14 @@ public class ListingLlmService {
 				? band.midpoint()
 				: BigDecimal.valueOf(14);
 
+		String rawDescription = (pocket != null && pocket.getProblem() != null && !pocket.getProblem().isBlank())
+				? pocket.getProblem().trim()
+				: rawHeadline;
+
 		return new RelayListingDraftResponse(
 				clampText(rawTitle, MAX_LEN),
 				clampText(rawHeadline, MAX_LEN),
+				clampText(rawDescription, 900),
 				price);
 	}
 

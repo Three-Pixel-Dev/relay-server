@@ -113,7 +113,13 @@ STRIPE_CANCEL_URL=https://YOUR_WEB_ORIGIN/connections?stripe=cancel
 RELAY_PGVECTOR_AUTO_MIGRATE=false
 RELAY_STORAGE_ROOT=/opt/relay/storage
 RELAY_WEB_PLAYWRIGHT_WS_ENDPOINT=ws://127.0.0.1:3000/
+# Market research: shared Apify token for Google Search, Google Trends, and Etsy Apify fallback
+APIFY_TOKEN=...
+APIFY_GOOGLE_SEARCH_ACTOR_ID=apify~google-search-scraper
+APIFY_GOOGLE_TRENDS_ACTOR_ID=apify~google-trends-scraper
 ```
+
+> **Market research pre-deploy check:** Google Search and Google Trends always use Apify via `APIFY_TOKEN` (legacy `RELAY_MARKET_GOOGLE_PROVIDER` and `SERPAPI_API_KEY` env vars are ignored/removed, with no SerpAPI or Playwright fallback). Before rolling out, verify that the VM's Apify account has billing/credits, quotas, and access to `apify/google-search-scraper` and `apify/google-trends-scraper`; missing credits or actor access will surface the honest unavailable state in the UI.
 
 Run Playwright sidecar once:
 
