@@ -60,7 +60,7 @@ public class RelayOutreachMailService {
 			helper.setTo(to);
 			helper.setSubject(subject);
 			String withUnsub = body
-					+ "\n\n—\nReply STOP to unsubscribe. Sent by Relay on behalf of "
+					+ "\n\n—\nReply STOP to unsubscribe. Sent by RelayGuy on behalf of "
 					+ from
 					+ ".";
 			helper.setText(withUnsub, false);
