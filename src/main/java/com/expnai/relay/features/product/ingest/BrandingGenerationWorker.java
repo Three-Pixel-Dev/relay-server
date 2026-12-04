@@ -249,7 +249,8 @@ public class BrandingGenerationWorker {
 				Color palette & typography: %s
 				Visual direction: %s%s
 				Rules:
-				- Render ONLY the exact title text%s cleanly with zero typos, no extra lorem ipsum, no watermarks, no 3D book mockups or hands holding a book (flat full-bleed front cover art only).
+				- Render ONLY the exact title text%s cleanly with zero typos, no extra lorem ipsum, no watermarks, no publisher badges or "built by" footer text, and no 3D book mockups or hands holding a book (flat full-bleed front cover art only).
+				- Do NOT depict photorealistic human faces, realistic portraits, or real-looking people. Use clean editorial illustration, abstract/geometric art, icons, diagrams, or still-life objects instead.
 				- High-contrast, modern, commercially sellable editorial design.
 				""".formatted(
 				typeLabel,

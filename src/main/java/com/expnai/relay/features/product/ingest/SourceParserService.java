@@ -318,7 +318,9 @@ public class SourceParserService {
 			throw ex;
 		}
 		catch (Exception ex) {
-			throw new IllegalArgumentException("Failed to transcribe " + sourceName + ": " + ex.getMessage(), ex);
+			log.warn("Audio transcription failed for {}: {}", sourceName, ex.getMessage());
+			throw new IllegalArgumentException(
+					GeminiAudioTranscribeClient.toFriendlyTranscribeError(ex), ex);
 		}
 		finally {
 			ffmpegAudioService.deleteQuietly(workDir);
