@@ -25,6 +25,7 @@ import com.expnai.relay.domain.repository.RelayBrandRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.beehiiv.BeehiivClient;
+import com.expnai.relay.features.distribute.config.DistributeSeoProperties;
 import com.expnai.relay.features.pinterest.PinterestApiClient;
 import com.expnai.relay.features.pinterest.PinterestApiClient.AdAccount;
 import com.expnai.relay.features.pinterest.PinterestApiClient.Board;
@@ -57,6 +58,7 @@ public class DistributeChannelSetupStub {
 	private final PinterestApiClient pinterestApiClient;
 	private final PinterestProperties pinterestProperties;
 	private final BeehiivClient beehiivClient;
+	private final DistributeSeoProperties seoProperties;
 	private final ObjectMapper objectMapper;
 
 	public void setup(RelayProduct product, RelayChannel channel) {
@@ -97,27 +99,27 @@ public class DistributeChannelSetupStub {
 			case "seo" -> List.of(Map.of(
 					"type", "title_ab_test",
 					"status", "queued",
-					"note", "Apply listing title variant after 14d window (stub)"));
+					"note", "Start or continue title A/B for the configured test window"));
 			case "relay" -> List.of(Map.of(
 					"type", "discovery_feature",
 					"status", "queued",
-					"note", "Include in weekly discovery issue (stub)"));
+					"note", "Assign storefront feature position and compose weekly discovery blast"));
 			case "affiliates" -> List.of(Map.of(
 					"type", "affiliate_pitch",
 					"status", "queued",
-					"note", "Keep affiliate programme live; pitch copy ready (stub)"));
+					"note", "Keep affiliate programme live; pitch copy ready"));
 			case "pinterest" -> buildPinterestWeekActions(channel, weekNumber, utm);
 			case "leads" -> List.of(Map.of(
 					"type", "lead_sequence",
 					"status", "queued",
 					"utm", utm,
-					"note", "Lead magnet + 5-email sequence tracked in beehiiv; no fake open rates"));
+					"note", "Create/schedule 5-email lead sequence in beehiiv"));
 			case "paid" -> List.of(Map.of(
 					"type", "paid_budget_check",
 					"status", "queued",
 					"dailyUsd", 5,
 					"hardStopUsd", 50,
-					"note", "Enforce $5/day and $50 lifetime hard stop"));
+					"note", "Activate campaign under $5/day and enforce $50 lifetime hard stop"));
 			default -> List.of(Map.of(
 					"type", "noop",
 					"status", "queued",
@@ -152,12 +154,28 @@ public class DistributeChannelSetupStub {
 		String variantB = baseTitle.length() > 70
 				? baseTitle.substring(0, 70)
 				: baseTitle + " — start here";
+		var window = seoProperties.getTitleTestWindow();
 		settings.put("status", "ready");
 		settings.put("titleVariants", List.of(
 				Map.of("id", "A", "title", baseTitle, "active", true),
 				Map.of("id", "B", "title", variantB, "active", false)));
-		settings.put("windowDays", 14);
-		settings.put("note", "Title A/B stored. Winner applies after the test window (stub).");
+		settings.put("window", window.toString());
+		settings.put("windowDays", Math.max(1, (int) Math.ceil(window.toHours() / 24.0)));
+		settings.put("note", "Title A/B ready. Approve a week (or wait for auto-start) to run the "
+				+ humanWindow(window) + " test.");
+	}
+
+	private static String humanWindow(java.time.Duration window) {
+		if (window.toDays() >= 1 && window.toHours() % 24 == 0) {
+			long days = window.toDays();
+			return days + (days == 1 ? " day" : " days");
+		}
+		if (window.toHours() >= 1 && window.toMinutes() % 60 == 0) {
+			long hours = window.toHours();
+			return hours + (hours == 1 ? " hour" : " hours");
+		}
+		long minutes = Math.max(1, window.toMinutes());
+		return minutes + (minutes == 1 ? " minute" : " minutes");
 	}
 
 	private void setupRelay(RelayProduct product, Map<String, Object> settings) {
@@ -165,7 +183,7 @@ public class DistributeChannelSetupStub {
 		settings.put("discovery", true);
 		settings.put("discoveryQueuedAt", Instant.now().toString());
 		settings.put("productId", product.getId());
-		settings.put("note", "Queued for Relay weekly discovery (internal flag; email blast later).");
+		settings.put("note", "Ready for Relay weekly discovery. Approve a week to feature + blast.");
 	}
 
 	private void setupAffiliates(RelayProduct product, Map<String, Object> settings) {
@@ -246,7 +264,7 @@ public class DistributeChannelSetupStub {
 				"cta", checkout != null ? checkout : "product checkout",
 				"utm", "utm_source=relay&utm_medium=leads&utm_campaign=lead-magnet"));
 		settings.put("note",
-				"beehiiv publication linked. Sequence + landing live in beehiiv; Relay does not invent open/click metrics.");
+				"beehiiv publication linked. Approve a week to create/schedule the 5-email sequence via beehiiv posts.");
 	}
 
 	private void setupPaid(RelayProduct product, Map<String, Object> settings) {
@@ -276,7 +294,7 @@ public class DistributeChannelSetupStub {
 		settings.put("spentMicros", 0);
 		settings.put("hardStopped", false);
 		settings.put("note", campaignId != null
-				? "Pinterest campaign created PAUSED with $5/day and $50 lifetime caps. Enable in Ads Manager when ready; Relay pauses at $50."
+				? "Pinterest campaign created PAUSED with $5/day and $50 lifetime caps. First weekly approve activates it; Relay pauses at $50."
 				: "Budget caps recorded ($5/day, $50 hard stop). Connect a Pinterest ad account with billing to create the remote campaign.");
 	}
 

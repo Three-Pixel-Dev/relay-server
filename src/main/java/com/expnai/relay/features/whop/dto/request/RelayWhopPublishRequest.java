@@ -24,15 +24,24 @@ public class RelayWhopPublishRequest {
 	private String currency;
 
 	@Size(max = 80)
-	@Schema(description = "Product title on Whop. Defaults to the cover title.")
+	@Schema(description = "Product title on Whop. Defaults to the saved draft or cover title.")
 	private String title;
 
 	@Size(max = 80)
 	@Schema(description = "Short headline shown under the title")
 	private String headline;
 
-	@DecimalMin("0")
-	@DecimalMax("100")
-	@Schema(description = "Percent of each sale paid to Whop affiliates. Omit to leave affiliates off.")
+	@Size(max = 1500)
+	@Schema(description = "Listing description sent to Whop (up to 1,500 characters including section summary)")
+	private String description;
+
+	@DecimalMin(value = "0", message = "Affiliate percentage must be between 0 and 100")
+	@DecimalMax(value = "100", message = "Affiliate percentage must be between 0 and 100")
+	@Schema(description = "Percent of each sale paid to Whop affiliates. Defaults to 0 (affiliates explicitly disabled).")
 	private BigDecimal affiliatePercent;
+
+	@Size(max = 8_000_000)
+	@Schema(description = "Base64 PNG of the template cover shown in the listing preview. "
+			+ "Used only when the product has no generated cover image.")
+	private String templateCoverPng;
 }

@@ -30,6 +30,9 @@ public class RelayListing extends MasterEntity {
 	@Column(name = "title", length = 500)
 	private String title;
 
+	@Column(name = "headline", length = 120)
+	private String headline;
+
 	@Column(name = "tags", columnDefinition = "text")
 	private String tags;
 
@@ -38,6 +41,15 @@ public class RelayListing extends MasterEntity {
 
 	@Column(name = "price", precision = 12, scale = 2)
 	private BigDecimal price;
+
+	@Column(name = "affiliate_rate", precision = 5, scale = 2)
+	private BigDecimal affiliateRate;
+
+	@Column(name = "affiliate_verified")
+	private Boolean affiliateVerified;
+
+	@Column(name = "gallery_summary_json", columnDefinition = "text")
+	private String gallerySummaryJson;
 
 	@Column(name = "status", nullable = false, length = 20)
 	private RelayListingStatus status = RelayListingStatus.DRAFT;

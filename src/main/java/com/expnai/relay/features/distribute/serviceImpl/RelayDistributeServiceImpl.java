@@ -36,6 +36,7 @@ import com.expnai.relay.features.auth.security.RelayUserPrincipal;
 import com.expnai.relay.features.distribute.catalog.DistributeChannelDef;
 import com.expnai.relay.features.distribute.service.RelayDistributeService;
 import com.expnai.relay.features.distribute.setup.DistributeChannelSetupStub;
+import com.expnai.relay.features.distribute.seo.SeoTitleAbTestService;
 import com.expnai.relay.features.distribute.worker.DistributeOutboundWorker;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.service.RelayProductService;
@@ -54,6 +55,7 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 	private final RelayWhopProductRepository whopProductRepository;
 	private final RelayAuditEventRepository auditEventRepository;
 	private final DistributeChannelSetupStub setupStub;
+	private final SeoTitleAbTestService seoTitleAbTestService;
 	private final DistributeOutboundWorker outboundWorker;
 	private final RelayProductService productService;
 
@@ -91,6 +93,9 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		setupStub.setup(product, channel);
 		channel.setEnabled(true);
 		channelRepository.save(channel);
+		if ("seo".equalsIgnoreCase(def.id())) {
+			seoTitleAbTestService.startIfNeeded(channel);
+		}
 
 		return productService.getProduct(productId);
 	}

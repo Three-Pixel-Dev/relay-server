@@ -9,6 +9,7 @@ import com.expnai.relay.features.subscription.dto.request.RelayConfirmCheckoutRe
 import com.expnai.relay.features.subscription.dto.request.RelaySubscribeRequest;
 import com.expnai.relay.features.subscription.dto.response.RelayBillingMessageResponse;
 import com.expnai.relay.features.subscription.dto.response.RelayCheckoutSessionResponse;
+import com.expnai.relay.features.subscription.dto.response.RelayPaymentProvidersResponse;
 import com.expnai.relay.features.subscription.dto.response.RelayPlanResponse;
 import com.expnai.relay.features.subscription.dto.response.RelaySubscriptionResponse;
 
@@ -17,19 +18,24 @@ public interface RelaySubscriptionService
 
 	ApiResponse<List<RelayPlanResponse>> listPlans();
 
+	ApiResponse<RelayPaymentProvidersResponse> listPaymentProviders();
+
 	ApiResponse<RelaySubscriptionResponse> current();
 
-	/** Dev fallback when Stripe is not configured — activates immediately. */
+	/** Dev fallback when no payment provider is configured — activates immediately. */
 	ApiResponse<RelaySubscriptionResponse> subscribe(RelaySubscribeRequest request);
 
-	/** Create Stripe Embedded Checkout (card only) for the selected plan. */
+	/** Create checkout via Stripe or Paddle (strategy factory; client may override provider). */
 	ApiResponse<RelayCheckoutSessionResponse> createCheckout(RelaySubscribeRequest request);
 
-	/** Confirm a paid Checkout Session (client onComplete + webhook both call this path). */
+	/** Confirm a paid checkout (Stripe session or Paddle transaction). */
 	ApiResponse<RelaySubscriptionResponse> confirmCheckout(RelayConfirmCheckoutRequest request);
 
 	/** Stripe webhook handler (checkout.session.completed). */
 	ApiResponse<Map<String, Object>> handleStripeWebhook(String rawBody, String stripeSignature);
+
+	/** Paddle webhook handler (transaction.completed / subscription.activated). */
+	ApiResponse<Map<String, Object>> handlePaddleWebhook(String rawBody, String paddleSignature);
 
 	ApiResponse<RelaySubscriptionResponse> cancelAtPeriodEnd();
 

@@ -7,6 +7,7 @@ import lombok.Setter;
 @Setter
 public class RelayUpdateBrandRequest {
 	private String title;
+	private String authorName;
 	private Integer cover;
 }
 

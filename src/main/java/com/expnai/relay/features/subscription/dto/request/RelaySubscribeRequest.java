@@ -12,4 +12,10 @@ public class RelaySubscribeRequest {
 
 	@NotNull
 	private RelaySubscriptionPlan plan;
+
+	/**
+	 * Optional checkout provider override: {@code stripe} or {@code paddle}.
+	 * When omitted, {@code RELAY_PAYMENT_PROVIDER} default is used (if enabled).
+	 */
+	private String provider;
 }

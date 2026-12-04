@@ -70,9 +70,13 @@ public class SecurityConfig {
 					"/api/auth/signup",
 					"/api/auth/login",
 					"/api/auth/google",
-					"/api/auth/refresh-token").permitAll();
+					"/api/auth/refresh-token",
+					"/api/auth/forgot-password",
+					"/api/auth/reset-password").permitAll();
 			auth.requestMatchers(HttpMethod.GET, "/api/subscription/plans").permitAll();
+			auth.requestMatchers(HttpMethod.GET, "/api/subscription/providers").permitAll();
 			auth.requestMatchers(HttpMethod.POST, "/api/subscription/webhooks/stripe").permitAll();
+			auth.requestMatchers(HttpMethod.POST, "/api/subscription/webhooks/paddle").permitAll();
 			auth.requestMatchers(HttpMethod.GET, "/api/gmail/oauth/callback").permitAll();
 			auth.requestMatchers(HttpMethod.GET, "/api/pinterest/oauth/callback").permitAll();
 			auth.requestMatchers(HttpMethod.GET, "/api/youtube/oauth/callback").permitAll();

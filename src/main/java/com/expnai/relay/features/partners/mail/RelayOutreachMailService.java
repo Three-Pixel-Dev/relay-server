@@ -59,12 +59,11 @@ public class RelayOutreachMailService {
 			helper.setFrom(from);
 			helper.setTo(to);
 			helper.setSubject(subject);
-			String withUnsub = body
-					+ "\n\n—\nReply STOP to unsubscribe. Sent by RelayGuy on behalf of "
-					+ from
-					+ ".";
-			helper.setText(withUnsub, false);
-			message.setHeader("List-Unsubscribe", "<mailto:" + from + "?subject=unsubscribe>");
+			helper.setText(OutreachComplianceFooter.append(body, from), false);
+			String listUnsub = OutreachComplianceFooter.listUnsubscribeHeader(from);
+			if (listUnsub != null) {
+				message.setHeader("List-Unsubscribe", listUnsub);
+			}
 			mailSender.send(message);
 			log.info("Outreach email sent to recipient domain={}", domainOf(to));
 			return message.getMessageID();

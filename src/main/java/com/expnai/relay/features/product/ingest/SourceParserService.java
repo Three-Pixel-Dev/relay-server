@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -43,6 +44,7 @@ import org.springframework.stereotype.Service;
 import com.expnai.relay.common.logging.RelayTrace;
 import com.expnai.relay.domain.entity.RelaySource;
 import com.expnai.relay.domain.enums.RelaySourceKind;
+import com.expnai.relay.features.ai.AiProviderException;
 import com.expnai.relay.features.ai.GeminiAudioTranscribeClient;
 import com.expnai.relay.features.ai.GeminiPdfOcrClient;
 import com.expnai.relay.features.ai.GeminiUrlContextFetchService;
@@ -64,6 +66,11 @@ public class SourceParserService {
 	private static final int CHUNK_TARGET_CHARS = 2200; // ~550 tokens
 	private static final int CHUNK_OVERLAP_CHARS = 220;
 	private static final int MAX_YOUTUBE_VIDEOS = 30;
+	private static final int YOUTUBE_CAPTIONS_MIN_WORDS = 500;
+	private static final int MIN_USABLE_TEXT_CHARS = 40;
+	static final int DEFAULT_SINGLE_VIDEO_MAX_DURATION_SECONDS = 3600;
+	static final int DEFAULT_CHANNEL_VIDEO_MAX_DURATION_SECONDS = 1800;
+	private static final int DEFAULT_BOT_BLOCK_ABORT_THRESHOLD = 3;
 	private static final int PDF_OCR_MIN_CHARS = 40;
 	private static final float PDF_OCR_DPI = 150f;
 	private static final int PDF_OCR_MAX_PAGES = 40;
@@ -76,6 +83,8 @@ public class SourceParserService {
 			"(?:\"externalId\"|\"channelId\"|itemprop=\"channelId\"\\s+content)\\s*[:=]\\s*\"(UC[A-Za-z0-9_-]{20,})\"");
 	private static final Pattern YT_CAPTION_BASE_URL = Pattern.compile(
 			"\"captionTracks\":\\[\\{[^\\]]*?\"baseUrl\":\"([^\"]+)\"");
+	private static final Pattern YT_LENGTH_SECONDS_PATTERN = Pattern.compile(
+			"\"lengthSeconds\"\\s*:\\s*\"(\\d+)\"");
 
 	private final FileStorageService fileStorageService;
 	private final PlaywrightWebFetchService playwrightWebFetchService;
@@ -86,15 +95,83 @@ public class SourceParserService {
 	private final GeminiVideoNotesClient geminiVideoNotesClient;
 	private final FfmpegAudioService ffmpegAudioService;
 	private final VideoSceneSelector videoSceneSelector;
+	private final VideoLinkExtractClient videoLinkExtractClient;
 	private final ObjectMapper objectMapper;
 
 	@Value("${youtube.api.key:}")
 	private String youtubeApiKey;
 
-	public record PassageChunk(String text, String locator) {
+	@Value("${relay.youtube.channel-max-transcribe-videos:30}")
+	private int channelMaxTranscribeVideos = MAX_YOUTUBE_VIDEOS;
+
+	@Value("${relay.youtube.bot-block-abort-threshold:3}")
+	private int botBlockAbortThreshold = DEFAULT_BOT_BLOCK_ABORT_THRESHOLD;
+
+	@Value("${relay.youtube.single-video-max-duration-seconds:3600}")
+	private int singleVideoMaxDurationSeconds = DEFAULT_SINGLE_VIDEO_MAX_DURATION_SECONDS;
+
+	@Value("${relay.youtube.channel-video-max-duration-seconds:1800}")
+	private int channelVideoMaxDurationSeconds = DEFAULT_CHANNEL_VIDEO_MAX_DURATION_SECONDS;
+
+	void setChannelMaxTranscribeVideos(int channelMaxTranscribeVideos) {
+		this.channelMaxTranscribeVideos = channelMaxTranscribeVideos;
 	}
 
-	public record ParseResult(List<PassageChunk> chunks, int videosRead, int docsRead) {
+	void setBotBlockAbortThreshold(int botBlockAbortThreshold) {
+		this.botBlockAbortThreshold = botBlockAbortThreshold;
+	}
+
+	void setSingleVideoMaxDurationSeconds(int singleVideoMaxDurationSeconds) {
+		this.singleVideoMaxDurationSeconds = singleVideoMaxDurationSeconds;
+	}
+
+	void setChannelVideoMaxDurationSeconds(int channelVideoMaxDurationSeconds) {
+		this.channelVideoMaxDurationSeconds = channelVideoMaxDurationSeconds;
+	}
+
+	public record PassageChunk(String text, String locator, String contentOrigin) {
+		public PassageChunk(String text, String locator) {
+			this(text, locator, null);
+		}
+	}
+
+	public record ParseResult(
+			List<PassageChunk> chunks,
+			int videosRead,
+			int docsRead,
+			int postsRead,
+			Double durationSeconds,
+			YoutubeSourceCoverage youtubeCoverage,
+			Integer instagramPostCaptionsRead
+	) {
+		public ParseResult(List<PassageChunk> chunks, int videosRead, int docsRead) {
+			this(chunks, videosRead, docsRead, 0, null, null, null);
+		}
+
+		public ParseResult(List<PassageChunk> chunks, int videosRead, int docsRead, Double durationSeconds) {
+			this(chunks, videosRead, docsRead, 0, durationSeconds, null, null);
+		}
+
+		public ParseResult(List<PassageChunk> chunks, int videosRead, int docsRead, int postsRead, Double durationSeconds) {
+			this(chunks, videosRead, docsRead, postsRead, durationSeconds, null, null);
+		}
+
+		public ParseResult(
+				List<PassageChunk> chunks,
+				int videosRead,
+				int docsRead,
+				int postsRead,
+				Double durationSeconds,
+				YoutubeSourceCoverage youtubeCoverage) {
+			this(chunks, videosRead, docsRead, postsRead, durationSeconds, youtubeCoverage, null);
+		}
+	}
+
+	public static boolean isYoutubeSingleVideoUrl(String rawUrl) {
+		if (rawUrl == null || rawUrl.isBlank()) {
+			return false;
+		}
+		return YT_VIDEO_ID_PATTERN.matcher(rawUrl.trim()).find();
 	}
 
 	public ParseResult parseSource(RelaySource source) {
@@ -107,7 +184,7 @@ public class SourceParserService {
 
 	public ParseResult parseSource(RelaySource source, String chatApiKey, Consumer<String> progressCallback) {
 		Long productId = source != null && source.getProduct() != null ? source.getProduct().getId() : null;
-		return parseSource(source, chatApiKey, progressCallback, productId);
+		return parseSource(source, chatApiKey, progressCallback, productId, null);
 	}
 
 	public ParseResult parseSource(
@@ -115,23 +192,35 @@ public class SourceParserService {
 			String chatApiKey,
 			Consumer<String> progressCallback,
 			Long productId) {
+		return parseSource(source, chatApiKey, progressCallback, productId, null);
+	}
+
+	public ParseResult parseSource(
+			RelaySource source,
+			String chatApiKey,
+			Consumer<String> progressCallback,
+			Long productId,
+			BooleanSupplier cancelledCheck) {
 		RelaySourceKind kind = source.getKind();
 		String label = source.getName() != null ? source.getName() : source.getUrl();
 		RelayTrace.extract("parse start product={} sourceId={} kind={} name={}",
 				productId, source.getId(), kind, RelayTrace.truncate(label, 120));
 		ParseResult result;
 		if (kind == RelaySourceKind.FILE) {
-			result = parseFileSource(source, chatApiKey, progressCallback, productId);
+			result = parseFileSource(source, chatApiKey, progressCallback, productId, cancelledCheck);
 		}
 		else if (kind == RelaySourceKind.WEB) {
 			result = parseWebSource(source, chatApiKey, progressCallback, productId);
 		}
 		else if (kind == RelaySourceKind.YOUTUBE) {
-			result = parseYoutubeSource(source);
+			result = parseYoutubeSource(source, chatApiKey, progressCallback, productId, cancelledCheck);
 		}
 		else if (kind == RelaySourceKind.INSTAGRAM) {
 			String target = source.getUrl() != null && !source.getUrl().isBlank() ? source.getUrl() : source.getName();
-			result = new ParseResult(instagramSourceReader.read(target, progressCallback), 0, 1);
+			InstagramSourceReader.ReadResult ig = instagramSourceReader.read(target, progressCallback);
+			result = new ParseResult(
+					tagOrigin(ig.chunks(), YoutubeSourceCoverage.ORIGIN_INSTAGRAM),
+					0, 0, ig.pageCaptionCount(), null, null, ig.pageCaptionCount());
 		}
 		else {
 			result = new ParseResult(List.of(), 0, 0);
@@ -147,7 +236,8 @@ public class SourceParserService {
 			RelaySource source,
 			String chatApiKey,
 			Consumer<String> progressCallback,
-			Long productId) {
+			Long productId,
+			BooleanSupplier cancelledCheck) {
 		String name = source.getName() != null ? source.getName() : "document.txt";
 		String lower = name.toLowerCase(Locale.ROOT);
 
@@ -157,25 +247,33 @@ public class SourceParserService {
 		}
 
 		if (FfmpegAudioService.isMediaFilename(name)) {
-			return parseMediaSource(path, name, chatApiKey, progressCallback, productId);
+			return parseMediaSource(path, name, chatApiKey, progressCallback, productId, cancelledCheck);
 		}
 
 		try {
 			byte[] header = readHeaderBytes(path, 8);
 			if (lower.endsWith(".pdf") && isPdfMagic(header)) {
-				List<PassageChunk> chunks = parsePdf(path, name, chatApiKey, progressCallback, productId);
+				List<PassageChunk> chunks = tagOrigin(
+						parsePdf(path, name, chatApiKey, progressCallback, productId),
+						YoutubeSourceCoverage.ORIGIN_DOCUMENT);
 				return new ParseResult(chunks, 0, 1);
 			}
 			if (lower.endsWith(".docx") && isZipMagic(header)) {
-				List<PassageChunk> chunks = parseDocx(path, name);
+				List<PassageChunk> chunks = tagOrigin(
+						parseDocx(path, name),
+						YoutubeSourceCoverage.ORIGIN_DOCUMENT);
 				return new ParseResult(chunks, 0, 1);
 			}
 			String rawText = Files.readString(path, StandardCharsets.UTF_8);
 			if (lower.endsWith(".srt")) {
-				List<PassageChunk> chunks = parseSrt(rawText, name);
+				List<PassageChunk> chunks = tagOrigin(
+						parseSrt(rawText, name),
+						YoutubeSourceCoverage.ORIGIN_DOCUMENT);
 				return new ParseResult(chunks, 0, 1);
 			}
-			List<PassageChunk> chunks = chunkTextWithPageLocators(rawText, name);
+			List<PassageChunk> chunks = tagOrigin(
+					chunkTextWithPageLocators(rawText, name),
+					YoutubeSourceCoverage.ORIGIN_DOCUMENT);
 			return new ParseResult(chunks, 0, 1);
 		}
 		catch (IllegalArgumentException ex) {
@@ -191,36 +289,15 @@ public class SourceParserService {
 			String sourceName,
 			String chatApiKey,
 			Consumer<String> progressCallback,
-			Long productId) {
+			Long productId,
+			BooleanSupplier cancelledCheck) {
 		if (progressCallback != null) {
 			progressCallback.accept("Transcribing audio from " + sourceName);
 		}
 		Path workDir = path.getParent().resolve("ffmpeg-" + System.nanoTime());
 		try {
-			List<Path> wavs = ffmpegAudioService.transcodeForTranscription(path, workDir);
-			StringBuilder transcript = new StringBuilder();
-			int segmentIndex = 0;
-			for (Path wav : wavs) {
-				segmentIndex++;
-				if (progressCallback != null && wavs.size() > 1) {
-					progressCallback.accept(
-							"Transcribing audio from " + sourceName + " (" + segmentIndex + "/" + wavs.size() + ")");
-				}
-				byte[] wavBytes = Files.readAllBytes(wav);
-				String part = geminiAudioTranscribeClient.transcribeWav(
-						chatApiKey, wavBytes, productId, sourceName);
-				if (part != null && !part.isBlank()) {
-					if (!transcript.isEmpty()) {
-						transcript.append("\n\n");
-					}
-					transcript.append(part.strip());
-				}
-			}
-			String combined = transcript.toString().strip();
-			if (combined.length() < 40) {
-				throw new IllegalArgumentException(
-						"No speech could be transcribed from " + sourceName + ". Try a clearer recording.");
-			}
+			String combined = transcribeAudioSegments(
+					path, sourceName, chatApiKey, progressCallback, productId, workDir, cancelledCheck, null);
 
 			if (FfmpegAudioService.isVideoFilename(sourceName)) {
 				combined = mergeVideoScenes(
@@ -233,11 +310,11 @@ public class SourceParserService {
 				String locator = FfmpegAudioService.isVideoFilename(sourceName)
 						? sourceName + ", video " + (i + 1)
 						: sourceName + ", audio " + (i + 1);
-				chunks.add(new PassageChunk(windows.get(i), locator));
+				chunks.add(new PassageChunk(windows.get(i), locator, YoutubeSourceCoverage.ORIGIN_AUDIO_TRANSCRIPT));
 			}
 			return new ParseResult(chunks, 0, 1);
 		}
-		catch (IllegalArgumentException ex) {
+		catch (IngestionCancelledException | AiProviderException | IllegalArgumentException ex) {
 			throw ex;
 		}
 		catch (Exception ex) {
@@ -248,6 +325,64 @@ public class SourceParserService {
 		finally {
 			ffmpegAudioService.deleteQuietly(workDir);
 		}
+	}
+
+	private String transcribeAudioSegments(
+			Path path,
+			String sourceName,
+			String chatApiKey,
+			Consumer<String> progressCallback,
+			Long productId,
+			Path workDir,
+			BooleanSupplier cancelledCheck,
+			Integer maxDurationSeconds) throws IOException {
+		if (cancelledCheck != null && cancelledCheck.getAsBoolean()) {
+			throw new IngestionCancelledException();
+		}
+		List<Path> wavs = maxDurationSeconds != null
+				? ffmpegAudioService.transcodeForTranscription(path, workDir, maxDurationSeconds)
+				: ffmpegAudioService.transcodeForTranscription(path, workDir);
+		if (wavs == null || wavs.isEmpty()) {
+			throw new IllegalArgumentException("Audio conversion produced no segments for " + sourceName + ".");
+		}
+		StringBuilder transcript = new StringBuilder();
+		int totalSegments = wavs.size();
+		int segmentIndex = 0;
+		for (Path wav : wavs) {
+			if (cancelledCheck != null && cancelledCheck.getAsBoolean()) {
+				throw new IngestionCancelledException();
+			}
+			segmentIndex++;
+			if (progressCallback != null && totalSegments > 1) {
+				progressCallback.accept(
+						"Transcribing audio from " + sourceName + " (" + segmentIndex + "/" + totalSegments + ")");
+			}
+			byte[] wavBytes = Files.readAllBytes(wav);
+			if (wavBytes.length == 0) {
+				throw new IllegalArgumentException(
+						"Audio segment " + segmentIndex + " of " + totalSegments + " was empty for " + sourceName + ".");
+			}
+			String part = geminiAudioTranscribeClient.transcribeWav(
+					chatApiKey, wavBytes, productId, sourceName);
+			if (part == null || part.isBlank()) {
+				if (totalSegments > 1) {
+					throw new IllegalArgumentException(
+							"Audio transcription was incomplete (segment " + segmentIndex + " of " + totalSegments
+									+ " returned no text for " + sourceName + ").");
+				}
+				continue;
+			}
+			if (!transcript.isEmpty()) {
+				transcript.append("\n\n");
+			}
+			transcript.append(part.strip());
+		}
+		String combined = transcript.toString().strip();
+		if (combined.length() < MIN_USABLE_TEXT_CHARS) {
+			throw new IllegalArgumentException(
+					"No speech could be transcribed from " + sourceName + ". Try a clearer recording.");
+		}
+		return combined;
 	}
 
 	private String mergeVideoScenes(
@@ -530,12 +665,17 @@ public class SourceParserService {
 		List<String> windows = splitTextIntoWindows(combined);
 		List<PassageChunk> chunks = new ArrayList<>(windows.size());
 		for (String w : windows) {
-			chunks.add(new PassageChunk(w, displayName));
+			chunks.add(new PassageChunk(w, displayName, YoutubeSourceCoverage.ORIGIN_WEB));
 		}
 		return new ParseResult(chunks, 0, 1);
 	}
 
-	private ParseResult parseYoutubeSource(RelaySource source) {
+	private ParseResult parseYoutubeSource(
+			RelaySource source,
+			String chatApiKey,
+			Consumer<String> progressCallback,
+			Long productId,
+			BooleanSupplier cancelledCheck) {
 		String rawUrl = source.getUrl() != null ? source.getUrl().trim() : (source.getName() != null ? source.getName().trim() : "");
 		if (rawUrl.isEmpty()) {
 			throw new IllegalArgumentException("Missing YouTube URL or handle");
@@ -547,56 +687,508 @@ public class SourceParserService {
 				.build();
 
 		String singleVideoId = extractYoutubeVideoId(rawUrl);
-		List<VideoMeta> videos = new ArrayList<>();
-
 		if (singleVideoId != null) {
-			VideoMeta meta = fetchSingleVideoMeta(http, singleVideoId);
-			videos.add(meta);
-		}
-		else {
-			videos.addAll(fetchChannelVideos(http, rawUrl));
+			return parseSingleYoutubeVideo(
+					http, source, sourceLabel, singleVideoId, chatApiKey, progressCallback, productId, cancelledCheck);
 		}
 
-		if (videos.isEmpty()) {
+		List<VideoMeta> discovered = fetchChannelVideos(http, rawUrl);
+		if (discovered.isEmpty()) {
 			throw new IllegalArgumentException(
 					"Could not find public YouTube videos for " + sourceLabel + ". Check the link or YOUTUBE_API_KEY.");
 		}
+		List<VideoMeta> videos = discovered.size() > MAX_YOUTUBE_VIDEOS
+				? discovered.subList(0, MAX_YOUTUBE_VIDEOS)
+				: discovered;
+		int videosChecked = videos.size();
 
 		List<PassageChunk> allChunks = new ArrayList<>();
-		int videosRead = 0;
-		int videoIdx = 0;
-		for (VideoMeta video : videos) {
-			videoIdx++;
-			List<PassageChunk> videoChunks = extractVideoChunks(http, sourceLabel, video, videoIdx);
-			if (!videoChunks.isEmpty()) {
-				allChunks.addAll(videoChunks);
-				videosRead++;
+		List<YoutubeSourceCoverage.MissingVideo> missingVideos = new ArrayList<>();
+		List<String> warnings = new ArrayList<>();
+		int captionedVideos = 0;
+		int transcribedVideos = 0;
+		double totalDurationSeconds = 0.0;
+		YoutubeFallbackBudget budget = new YoutubeFallbackBudget(
+				channelMaxTranscribeVideos > 0 ? channelMaxTranscribeVideos : MAX_YOUTUBE_VIDEOS,
+				botBlockAbortThreshold > 0 ? botBlockAbortThreshold : DEFAULT_BOT_BLOCK_ABORT_THRESHOLD);
+
+		for (int i = 0; i < videos.size(); i++) {
+			if (cancelledCheck != null && cancelledCheck.getAsBoolean()) {
+				throw new IngestionCancelledException();
+			}
+			VideoMeta video = videos.get(i);
+			int videoIdx = i + 1;
+			VideoProcessOutcome outcome = processYoutubeVideo(
+					http, sourceLabel, video, videoIdx, videosChecked, true,
+					chatApiKey, progressCallback, productId, cancelledCheck, budget);
+
+			if (outcome.outcomeType() == VideoOutcomeType.CAPTIONS) {
+				allChunks.addAll(outcome.chunks());
+				captionedVideos++;
+				if (outcome.durationSeconds() != null && outcome.durationSeconds() > 0) {
+					totalDurationSeconds += outcome.durationSeconds();
+				}
+				if (outcome.warning() != null && !outcome.warning().isBlank()) {
+					warnings.add(outcome.warning());
+				}
+			}
+			else if (outcome.outcomeType() == VideoOutcomeType.TRANSCRIBED) {
+				allChunks.addAll(outcome.chunks());
+				transcribedVideos++;
+				if (outcome.durationSeconds() != null && outcome.durationSeconds() > 0) {
+					totalDurationSeconds += outcome.durationSeconds();
+				}
+			}
+			else if (outcome.missingVideo() != null) {
+				missingVideos.add(outcome.missingVideo());
 			}
 		}
 
+		int videosWithText = captionedVideos + transcribedVideos;
+		YoutubeSourceCoverage coverage = new YoutubeSourceCoverage(
+				true,
+				videosChecked,
+				videosWithText,
+				captionedVideos,
+				transcribedVideos,
+				missingVideos,
+				warnings);
+
 		if (allChunks.isEmpty()) {
-			throw new IllegalArgumentException("No captions or descriptions could be extracted from YouTube source " + sourceLabel);
+			throw new YoutubeIngestionException(buildZeroUsableYoutubeMessage(sourceLabel, coverage), coverage);
 		}
-		return new ParseResult(allChunks, Math.max(1, videosRead), 0);
+		Double resolvedDuration = totalDurationSeconds > 0 ? totalDurationSeconds : null;
+		if (resolvedDuration != null) {
+			source.setDurationSeconds(resolvedDuration);
+		}
+		return new ParseResult(allChunks, videosWithText, 0, 0, resolvedDuration, coverage);
 	}
 
-	private record VideoMeta(String videoId, String title, String description) {
+	private ParseResult parseSingleYoutubeVideo(
+			HttpClient http,
+			RelaySource source,
+			String sourceLabel,
+			String videoId,
+			String chatApiKey,
+			Consumer<String> progressCallback,
+			Long productId,
+			BooleanSupplier cancelledCheck) {
+		if (cancelledCheck != null && cancelledCheck.getAsBoolean()) {
+			throw new IngestionCancelledException();
+		}
+		VideoMeta meta = fetchSingleVideoMeta(http, videoId);
+
+		YoutubeFallbackBudget budget = new YoutubeFallbackBudget(1, 1);
+		VideoProcessOutcome outcome = processYoutubeVideo(
+				http, sourceLabel, meta, 1, 1, false,
+				chatApiKey, progressCallback, productId, cancelledCheck, budget);
+
+		int captionedVideos = outcome.outcomeType() == VideoOutcomeType.CAPTIONS ? 1 : 0;
+		int transcribedVideos = outcome.outcomeType() == VideoOutcomeType.TRANSCRIBED ? 1 : 0;
+		int videosWithText = captionedVideos + transcribedVideos;
+		List<YoutubeSourceCoverage.MissingVideo> missingVideos = outcome.missingVideo() != null
+				? List.of(outcome.missingVideo())
+				: List.of();
+		List<String> warnings = (outcome.warning() != null && !outcome.warning().isBlank())
+				? List.of(outcome.warning())
+				: List.of();
+
+		YoutubeSourceCoverage coverage = new YoutubeSourceCoverage(
+				false,
+				1,
+				videosWithText,
+				captionedVideos,
+				transcribedVideos,
+				missingVideos,
+				warnings);
+
+		if (outcome.chunks().isEmpty()) {
+			throw new YoutubeIngestionException(buildZeroUsableYoutubeMessage(sourceLabel, coverage), coverage);
+		}
+
+		Double resolvedDuration = outcome.durationSeconds();
+		if (resolvedDuration != null && resolvedDuration > 0) {
+			source.setDurationSeconds(resolvedDuration);
+		}
+		return new ParseResult(outcome.chunks(), videosWithText, 0, 0, resolvedDuration, coverage);
 	}
 
-	private VideoMeta fetchSingleVideoMeta(HttpClient http, String videoId) {
+	private enum VideoOutcomeType {
+		CAPTIONS,
+		TRANSCRIBED,
+		MISSING
+	}
+
+	private record VideoProcessOutcome(
+			VideoOutcomeType outcomeType,
+			List<PassageChunk> chunks,
+			Double durationSeconds,
+			String warning,
+			YoutubeSourceCoverage.MissingVideo missingVideo
+	) {
+	}
+
+	private static final class YoutubeFallbackBudget {
+		final int maxTranscribeAttempts;
+		final int botBlockAbortThreshold;
+		int transcribeAttempts = 0;
+		int consecutiveBotBlocks = 0;
+		String providerAbortedReason = null;
+
+		YoutubeFallbackBudget(int maxTranscribeAttempts, int botBlockAbortThreshold) {
+			this.maxTranscribeAttempts = maxTranscribeAttempts;
+			this.botBlockAbortThreshold = botBlockAbortThreshold;
+		}
+	}
+
+	private VideoProcessOutcome processYoutubeVideo(
+			HttpClient http,
+			String sourceLabel,
+			VideoMeta video,
+			int videoIdx,
+			int totalVideos,
+			boolean isChannel,
+			String chatApiKey,
+			Consumer<String> progressCallback,
+			Long productId,
+			BooleanSupplier cancelledCheck,
+			YoutubeFallbackBudget budget) {
+		if (cancelledCheck != null && cancelledCheck.getAsBoolean()) {
+			throw new IngestionCancelledException();
+		}
+		String safeTitle = safeVideoTitle(video);
+		Double resolvedDuration = video.durationSeconds();
+
+		List<PassageChunk> captionChunks = tagOrigin(
+				fetchTimedCaptions(http, sourceLabel, video, videoIdx),
+				YoutubeSourceCoverage.ORIGIN_YOUTUBE_CAPTIONS);
+		int captionWords = countWords(captionChunks);
+		boolean captionsUsable = hasUsableText(captionChunks);
+		boolean captionsSufficient = captionWords >= YOUTUBE_CAPTIONS_MIN_WORDS;
+
+		if (captionsSufficient) {
+			RelayTrace.extract("youtube video={}/{} id={} captions=OK words={}",
+					videoIdx, totalVideos, video.videoId(), captionWords);
+			return new VideoProcessOutcome(VideoOutcomeType.CAPTIONS, captionChunks, resolvedDuration, null, null);
+		}
+
+		// Captions are missing or shorter than 500 words: attempt shared audio extraction + transcription.
+		String transcriptionFailureReason = null;
+		int maxDurationSec = resolveYoutubeAudioLimitSeconds(isChannel);
+
+		if (videoLinkExtractClient == null || !videoLinkExtractClient.isConfigured()) {
+			transcriptionFailureReason = "Audio transcription sidecar is not configured.";
+		}
+		else if (chatApiKey == null || chatApiKey.isBlank() || chatApiKey.trim().startsWith("sk-")) {
+			transcriptionFailureReason = "Audio transcription requires a connected Google Gemini API key.";
+		}
+		else if (ffmpegAudioService == null) {
+			transcriptionFailureReason = "FFmpeg audio conversion is unavailable on the server.";
+		}
+		else if (resolvedDuration != null && resolvedDuration > maxDurationSec) {
+			transcriptionFailureReason = formatYoutubeDurationLimitMessage(isChannel, maxDurationSec);
+		}
+		else if (isChannel && budget.providerAbortedReason != null) {
+			transcriptionFailureReason = budget.providerAbortedReason;
+		}
+		else if (isChannel && budget.consecutiveBotBlocks >= budget.botBlockAbortThreshold) {
+			transcriptionFailureReason = "YouTube blocked automated audio downloads for multiple videos on this channel.";
+		}
+		else if (budget.transcribeAttempts >= budget.maxTranscribeAttempts) {
+			transcriptionFailureReason = "Reached the " + budget.maxTranscribeAttempts
+					+ "-video audio transcription limit for this run.";
+		}
+		else {
+			budget.transcribeAttempts++;
+			String watchUrl = "https://www.youtube.com/watch?v=" + video.videoId();
+			Path extractedFile = null;
+			Path workDir = null;
+			try {
+				if (cancelledCheck != null && cancelledCheck.getAsBoolean()) {
+					throw new IngestionCancelledException();
+				}
+				VideoLinkExtractClient.ExtractedAudio extracted = videoLinkExtractClient.extractAudio(
+						watchUrl, maxDurationSec, cancelledCheck);
+				extractedFile = extracted.audioFile();
+				if (extracted.durationSeconds() > 0) {
+					resolvedDuration = extracted.durationSeconds();
+				}
+				if (resolvedDuration != null && resolvedDuration > maxDurationSec) {
+					throw new IllegalArgumentException(formatYoutubeDurationLimitMessage(isChannel, maxDurationSec));
+				}
+				// Verify extracted audio duration via FFmpeg probe when metadata lacked duration
+				// (or always check probed length against the applicable cap before transcription).
+				double probedDuration = ffmpegAudioService.probeDurationSeconds(extractedFile);
+				if (probedDuration > 0 && !Double.isNaN(probedDuration) && !Double.isInfinite(probedDuration)) {
+					if (probedDuration > maxDurationSec) {
+						throw new IllegalArgumentException(
+								formatYoutubeDurationLimitMessage(isChannel, maxDurationSec));
+					}
+					if (resolvedDuration == null || resolvedDuration <= 0) {
+						resolvedDuration = probedDuration;
+					}
+				}
+				else if (resolvedDuration == null || resolvedDuration <= 0) {
+					throw new IllegalArgumentException(
+							"Could not verify audio duration before transcription (limit is "
+									+ FfmpegAudioService.formatDurationLimit(maxDurationSec) + ").");
+				}
+				String audioTitle = (extracted.title() != null && !extracted.title().isBlank())
+						? extracted.title().trim()
+						: safeTitle;
+				workDir = extractedFile.getParent().resolve("ffmpeg-yt-" + System.nanoTime());
+				String transcript = transcribeAudioSegments(
+						extractedFile,
+						audioTitle + ".mp3",
+						chatApiKey,
+						null,
+						productId,
+						workDir,
+						cancelledCheck,
+						maxDurationSec);
+				List<String> windows = splitTextIntoWindows(transcript);
+				List<PassageChunk> sttChunks = new ArrayList<>(windows.size());
+				for (int i = 0; i < windows.size(); i++) {
+					String locator = formatYoutubeLocator(
+							sourceLabel, audioTitle, videoIdx, isChannel, "audio transcript, part " + (i + 1));
+					sttChunks.add(new PassageChunk(
+							windows.get(i), locator, YoutubeSourceCoverage.ORIGIN_AUDIO_TRANSCRIPT));
+				}
+				if (!sttChunks.isEmpty()) {
+					budget.consecutiveBotBlocks = 0;
+					RelayTrace.extract("youtube video={}/{} id={} captions={} transcribe=OK chunks={}",
+							videoIdx, totalVideos, video.videoId(),
+							captionsUsable ? "SHORT(" + captionWords + "w)" : "NONE", sttChunks.size());
+					return new VideoProcessOutcome(
+							VideoOutcomeType.TRANSCRIBED, sttChunks, resolvedDuration, null, null);
+				}
+				transcriptionFailureReason = "Audio transcription produced no usable text.";
+			}
+			catch (IngestionCancelledException ex) {
+				throw ex;
+			}
+			catch (AiProviderException aiEx) {
+				String rawMsg = aiEx.getMessage() != null && !aiEx.getMessage().isBlank()
+						? aiEx.getMessage().trim()
+						: "Audio transcription provider failed.";
+				String code = aiEx.getErrorCode() != null ? aiEx.getErrorCode().trim().toUpperCase(Locale.ROOT) : "";
+				if (isChannel && ("AUTH".equals(code) || "QUOTA".equals(code))) {
+					budget.providerAbortedReason = rawMsg;
+				}
+				budget.consecutiveBotBlocks = 0;
+				transcriptionFailureReason = rawMsg;
+				log.warn("YouTube audio transcription provider failed for {} ({}): [{}] {}",
+						video.videoId(), safeTitle, code, rawMsg);
+			}
+			catch (Exception ex) {
+				String rawMsg = ex.getMessage() != null && !ex.getMessage().isBlank()
+						? ex.getMessage().trim()
+						: "Audio extraction or transcription failed.";
+				if (isYoutubeBotBlockMessage(rawMsg)) {
+					budget.consecutiveBotBlocks++;
+				}
+				else {
+					budget.consecutiveBotBlocks = 0;
+				}
+				transcriptionFailureReason = rawMsg;
+				log.warn("YouTube audio extract/STT fallback failed for {} ({}): {}",
+						video.videoId(), safeTitle, rawMsg);
+			}
+			finally {
+				if (workDir != null && ffmpegAudioService != null) {
+					ffmpegAudioService.deleteQuietly(workDir);
+				}
+				if (extractedFile != null) {
+					try {
+						Files.deleteIfExists(extractedFile);
+					}
+					catch (IOException ignored) {
+					}
+				}
+			}
+		}
+
+		if (captionsUsable) {
+			RelayTrace.extract("youtube video={}/{} id={} captions=SHORT({}w) transcribe=FAIL reason={}",
+					videoIdx, totalVideos, video.videoId(), captionWords, RelayTrace.truncate(transcriptionFailureReason, 120));
+			String warning = "Kept short YouTube captions (" + captionWords + " words) for \"" + safeTitle
+					+ "\" because audio transcription did not succeed (" + transcriptionFailureReason
+					+ "). Captions may be incomplete.";
+			return new VideoProcessOutcome(VideoOutcomeType.CAPTIONS, captionChunks, resolvedDuration, warning, null);
+		}
+
+		String reason = (transcriptionFailureReason != null && !transcriptionFailureReason.isBlank())
+				? "Captions unavailable; " + transcriptionFailureReason
+				: "Captions and audio transcription unavailable.";
+		RelayTrace.extract("youtube video={}/{} id={} captions=NONE transcribe=FAIL reason={}",
+				videoIdx, totalVideos, video.videoId(), RelayTrace.truncate(reason, 120));
+		return new VideoProcessOutcome(
+				VideoOutcomeType.MISSING,
+				List.of(),
+				resolvedDuration,
+				null,
+				new YoutubeSourceCoverage.MissingVideo(video.videoId(), safeTitle, reason));
+	}
+
+	int resolveYoutubeAudioLimitSeconds(boolean isChannel) {
+		int defaultLimit = isChannel
+				? DEFAULT_CHANNEL_VIDEO_MAX_DURATION_SECONDS
+				: DEFAULT_SINGLE_VIDEO_MAX_DURATION_SECONDS;
+		int configured = isChannel ? channelVideoMaxDurationSeconds : singleVideoMaxDurationSeconds;
+		int clamped = Math.min(
+				FfmpegAudioService.HARD_MAX_DURATION_SECONDS,
+				configured > 0 ? configured : defaultLimit);
+		int ffmpegCap = ffmpegAudioService != null
+				? ffmpegAudioService.getMaxDurationSeconds()
+				: FfmpegAudioService.HARD_MAX_DURATION_SECONDS;
+		return Math.min(clamped, ffmpegCap);
+	}
+
+	private static String formatYoutubeDurationLimitMessage(boolean isChannel, int maxDurationSec) {
+		String scope = isChannel ? "channel-video" : "single-video";
+		return "Video exceeds the " + FfmpegAudioService.formatDurationLimit(maxDurationSec) + " " + scope
+				+ " audio transcription limit.";
+	}
+
+	private static boolean isYoutubeBotBlockMessage(String message) {
+		if (message == null || message.isBlank()) {
+			return false;
+		}
+		String lower = message.toLowerCase(Locale.ROOT);
+		return lower.contains("youtube blocked")
+				|| lower.contains("not a bot")
+				|| lower.contains("cookies")
+				|| lower.contains("http error 403");
+	}
+
+	static String formatYoutubeCoverageProgress(String sourceLabel, YoutubeSourceCoverage coverage) {
+		return "YouTube (" + sourceLabel + "): Videos with text: "
+				+ coverage.videosWithText() + " / " + coverage.videosChecked()
+				+ " · YouTube captions: " + coverage.captionedVideos()
+				+ " · Audio transcribed: " + coverage.transcribedVideos();
+	}
+
+	static String buildZeroUsableYoutubeMessage(String sourceLabel, YoutubeSourceCoverage coverage) {
+		StringBuilder sb = new StringBuilder();
+		if (coverage.isChannel()) {
+			sb.append("Could not retrieve usable YouTube captions or audio transcripts from any of the ")
+					.append(coverage.videosChecked())
+					.append(" checked video")
+					.append(coverage.videosChecked() == 1 ? "" : "s")
+					.append(" for **")
+					.append(sourceLabel)
+					.append("** (Videos with text: 0 / ")
+					.append(coverage.videosChecked())
+					.append(").");
+		}
+		else {
+			String title = !coverage.missingVideos().isEmpty()
+					? coverage.missingVideos().get(0).title()
+					: sourceLabel;
+			sb.append("Could not retrieve usable YouTube captions or an audio transcript for **")
+					.append(title)
+					.append("** (Videos with text: 0 / 1).");
+		}
+		if (!coverage.missingVideos().isEmpty()) {
+			int shown = Math.min(3, coverage.missingVideos().size());
+			sb.append("\n\nMissing:");
+			for (int i = 0; i < shown; i++) {
+				YoutubeSourceCoverage.MissingVideo mv = coverage.missingVideos().get(i);
+				String reason = mv.reason() != null
+						? mv.reason().replaceFirst("(?i)^Captions unavailable;\\s*", "").trim()
+						: "Unavailable";
+				sb.append("\n- **").append(mv.title()).append("** — ").append(reason);
+			}
+			if (coverage.missingVideos().size() > shown) {
+				sb.append("\n- …and ").append(coverage.missingVideos().size() - shown).append(" more");
+			}
+		}
+		sb.append("\n\nUpload the video, audio (.mp3/.m4a/.wav), or transcript (.srt/.txt) directly using **Add sources**.");
+		return sb.toString();
+	}
+
+	private static String safeVideoTitle(VideoMeta video) {
+		if (video != null && video.title() != null && !video.title().isBlank()) {
+			return video.title().trim();
+		}
+		return (video != null && video.videoId() != null && !video.videoId().isBlank())
+				? "Video " + video.videoId()
+				: "Untitled video";
+	}
+
+	private static String truncateTitle(String title, int maxChars) {
+		if (title == null || title.length() <= maxChars) {
+			return title != null ? title : "";
+		}
+		return title.substring(0, Math.max(1, maxChars - 1)).trim() + "…";
+	}
+
+	private static String formatYoutubeLocator(
+			String sourceLabel,
+			String videoTitle,
+			int videoIdx,
+			boolean isChannel,
+			String position) {
+		String shortTitle = truncateTitle(videoTitle, 70);
+		if (isChannel) {
+			return sourceLabel + ", video " + videoIdx + " (" + shortTitle + ") — " + position;
+		}
+		return sourceLabel + " (" + shortTitle + ") — " + position;
+	}
+
+	private static List<PassageChunk> tagOrigin(List<PassageChunk> chunks, String origin) {
+		if (chunks == null || chunks.isEmpty()) {
+			return List.of();
+		}
+		List<PassageChunk> tagged = new ArrayList<>(chunks.size());
+		for (PassageChunk chunk : chunks) {
+			if (chunk == null || chunk.text() == null || chunk.text().isBlank()) {
+				continue;
+			}
+			String resolvedOrigin = (chunk.contentOrigin() != null && !chunk.contentOrigin().isBlank())
+					? chunk.contentOrigin()
+					: origin;
+			tagged.add(new PassageChunk(chunk.text(), chunk.locator(), resolvedOrigin));
+		}
+		return tagged;
+	}
+
+	private static boolean hasUsableText(List<PassageChunk> chunks) {
+		if (chunks == null || chunks.isEmpty()) {
+			return false;
+		}
+		int chars = 0;
+		for (PassageChunk chunk : chunks) {
+			if (chunk != null && chunk.text() != null) {
+				chars += chunk.text().trim().length();
+				if (chars >= MIN_USABLE_TEXT_CHARS) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	record VideoMeta(String videoId, String title, String description, Double durationSeconds) {
+	}
+
+	VideoMeta fetchSingleVideoMeta(HttpClient http, String videoId) {
 		if (youtubeApiKey != null && !youtubeApiKey.isBlank()) {
 			try {
-				String apiUrl = "https://www.googleapis.com/youtube/v3/videos?part=snippet&id="
+				String apiUrl = "https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&id="
 						+ URLEncoder.encode(videoId, StandardCharsets.UTF_8)
 						+ "&key=" + URLEncoder.encode(youtubeApiKey.trim(), StandardCharsets.UTF_8);
 				JsonNode root = getJson(http, apiUrl);
 				JsonNode items = root.path("items");
 				if (items.isArray() && !items.isEmpty()) {
-					JsonNode snippet = items.get(0).path("snippet");
+					JsonNode item = items.get(0);
+					JsonNode snippet = item.path("snippet");
+					String isoDuration = item.path("contentDetails").path("duration").asText("");
 					return new VideoMeta(
 							videoId,
 							snippet.path("title").asText("Video"),
-							snippet.path("description").asText(""));
+							snippet.path("description").asText(""),
+							parseIso8601DurationSeconds(isoDuration));
 				}
 			}
 			catch (Exception ex) {
@@ -609,14 +1201,62 @@ public class SourceParserService {
 			String title = doc.title().replace(" - YouTube", "").trim();
 			Element descMeta = doc.selectFirst("meta[name=description]");
 			String desc = descMeta != null ? descMeta.attr("content") : "";
-			return new VideoMeta(videoId, title.isEmpty() ? "Video " + videoId : title, desc);
+			Double duration = null;
+			Element durMeta = doc.selectFirst("meta[itemprop=duration]");
+			if (durMeta != null) {
+				duration = parseIso8601DurationSeconds(durMeta.attr("content"));
+			}
+			if (duration == null) {
+				Matcher m = YT_LENGTH_SECONDS_PATTERN.matcher(doc.html());
+				if (m.find()) {
+					try {
+						double secs = Double.parseDouble(m.group(1));
+						if (secs > 0) {
+							duration = secs;
+						}
+					}
+					catch (NumberFormatException ignored) {
+					}
+				}
+			}
+			return new VideoMeta(videoId, title.isEmpty() ? "Video " + videoId : title, desc, duration);
 		}
 		catch (Exception ex) {
-			return new VideoMeta(videoId, "Video " + videoId, "");
+			return new VideoMeta(videoId, "Video " + videoId, "", null);
 		}
 	}
 
-	private List<VideoMeta> fetchChannelVideos(HttpClient http, String rawUrl) {
+	static Double parseIso8601DurationSeconds(String iso) {
+		if (iso == null || iso.isBlank()) {
+			return null;
+		}
+		try {
+			long secs = Duration.parse(iso.trim()).toSeconds();
+			return secs > 0 ? (double) secs : null;
+		}
+		catch (Exception ex) {
+			return null;
+		}
+	}
+
+	private static int countWords(List<PassageChunk> chunks) {
+		if (chunks == null || chunks.isEmpty()) {
+			return 0;
+		}
+		int total = 0;
+		for (PassageChunk chunk : chunks) {
+			if (chunk == null || chunk.text() == null) {
+				continue;
+			}
+			String trimmed = chunk.text().trim();
+			if (!trimmed.isEmpty()) {
+				total += trimmed.split("\\s+").length;
+			}
+		}
+		return total;
+	}
+
+	List<VideoMeta> fetchChannelVideos(HttpClient http, String rawUrl) {
 		List<VideoMeta> result = new ArrayList<>();
 		String handleOrName = extractHandleOrChannelToken(rawUrl);
 
@@ -666,7 +1306,7 @@ public class SourceParserService {
 						String title = snippet.path("title").asText("");
 						String desc = snippet.path("description").asText("");
 						if (!vid.isBlank()) {
-							result.add(new VideoMeta(vid, title, desc));
+							result.add(new VideoMeta(vid, title, desc, null));
 						}
 					}
 				}
@@ -708,7 +1348,7 @@ public class SourceParserService {
 								? entry.selectFirst("media\\:description, description").text()
 								: "";
 						if (!vid.isBlank()) {
-							result.add(new VideoMeta(vid, title, desc));
+							result.add(new VideoMeta(vid, title, desc, null));
 						}
 					}
 				}
@@ -745,12 +1385,13 @@ public class SourceParserService {
 		return null;
 	}
 
-	private List<PassageChunk> extractVideoChunks(
+	List<PassageChunk> fetchTimedCaptions(
 			HttpClient http,
 			String sourceLabel,
 			VideoMeta video,
 			int videoIdx) {
 		List<PassageChunk> chunks = new ArrayList<>();
+		String safeTitle = safeVideoTitle(video);
 
 		// Try fetching timed captions for the video
 		try {
@@ -784,18 +1425,21 @@ public class SourceParserService {
 							}
 							if (buf.length() == 0) {
 								startMmSs = formatSeconds(textEl.attr("start"));
-								buf.append("Video: ").append(video.title()).append("\n");
 							}
 							buf.append(piece).append(' ');
 							if (buf.length() >= CHUNK_TARGET_CHARS) {
-								String locator = sourceLabel + ", video " + videoIdx + " at " + startMmSs;
-								chunks.add(new PassageChunk(buf.toString().trim(), locator));
+								String locator = sourceLabel + ", video " + videoIdx
+										+ " (" + truncateTitle(safeTitle, 70) + ") at " + startMmSs;
+								chunks.add(new PassageChunk(
+										buf.toString().trim(), locator, YoutubeSourceCoverage.ORIGIN_YOUTUBE_CAPTIONS));
 								buf.setLength(0);
 							}
 						}
 						if (buf.length() > 0) {
-							String locator = sourceLabel + ", video " + videoIdx + " at " + startMmSs;
-							chunks.add(new PassageChunk(buf.toString().trim(), locator));
+							String locator = sourceLabel + ", video " + videoIdx
+									+ " (" + truncateTitle(safeTitle, 70) + ") at " + startMmSs;
+							chunks.add(new PassageChunk(
+									buf.toString().trim(), locator, YoutubeSourceCoverage.ORIGIN_YOUTUBE_CAPTIONS));
 						}
 					}
 				}
@@ -805,19 +1449,6 @@ public class SourceParserService {
 			log.debug("Could not fetch timed captions for video {}: {}", video.videoId(), ex.getMessage());
 		}
 
-		// Fallback to title + description if captions were unavailable
-		if (chunks.isEmpty()) {
-			String combined = normalizeWhitespace(
-					(video.title() != null ? video.title() : "")
-							+ "\n\n"
-							+ (video.description() != null ? video.description() : ""));
-			if (!combined.isBlank()) {
-				String locator = sourceLabel + ", video " + videoIdx + " at 0:00";
-				for (String part : splitTextIntoWindows(combined)) {
-					chunks.add(new PassageChunk(part, locator));
-				}
-			}
-		}
 		return chunks;
 	}
 

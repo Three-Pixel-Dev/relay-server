@@ -27,6 +27,7 @@ import com.expnai.relay.domain.repository.RelaySectionRepository;
 import com.expnai.relay.domain.repository.RelaySourceProfileRepository;
 import com.expnai.relay.domain.repository.RelaySourceRepository;
 import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
+import com.expnai.relay.features.ai.AiProviderException;
 import com.expnai.relay.features.ai.StructureLlmService;
 import com.expnai.relay.features.ai.StructureLlmService.GeneratedSection;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
@@ -53,6 +54,7 @@ public class StructureGenerationWorker {
 	private final RelayThreadMessageRepository threadMessageRepository;
 	private final PassageRetrievalService passageRetrievalService;
 	private final StructureLlmService structureLlmService;
+	private final ManuscriptBudgetService manuscriptBudgetService;
 	private final RelayProductMapper productMapper;
 	private final ProductSseHub productSseHub;
 	private final TransactionTemplate transactionTemplate;
@@ -68,7 +70,8 @@ public class StructureGenerationWorker {
 		}
 		catch (Exception ex) {
 			log.error("Structure generation failed for product {}: {}", productId, ex.getMessage(), ex);
-			failStepGracefully(productId, ex.getMessage() != null
+			String code = ex instanceof AiProviderException aiEx ? aiEx.getErrorCode() : "STEP_ERROR";
+			failStepGracefully(productId, code, ex.getMessage() != null
 					? ex.getMessage()
 					: "Could not generate structure. Please try again.");
 		}
@@ -88,8 +91,12 @@ public class StructureGenerationWorker {
 				chosenPocket = pocketRepository.findById(product.getChosenPocket().getId()).orElse(null);
 			}
 			RelaySourceProfile profile = sourceProfileRepository.findByProductId(productId).orElse(null);
-			long passageCount = passageRepository.countByProductId(productId);
-			return new StructureContext(product, chosenPocket, profile, passageCount);
+			List<RelaySource> sources = sourceRepository.findByProductIdOrderByCreatedAtAsc(productId);
+			var passages = passageRepository.findByProductIdOrderByIdAsc(productId);
+			ManuscriptBudgetService.ManuscriptBudget budget = !passages.isEmpty()
+					? manuscriptBudgetService.budgetFor(sources, passages, product.getProductType())
+					: null;
+			return new StructureContext(product, chosenPocket, profile, passages.size(), budget);
 		});
 
 		if (ctx == null) {
@@ -121,7 +128,8 @@ public class StructureGenerationWorker {
 				ctx.product(),
 				ctx.pocket(),
 				ctx.profile(),
-				snippets);
+				snippets,
+				ctx.budget());
 
 		if (isProductCancelled(productId)) {
 			return;
@@ -154,8 +162,12 @@ public class StructureGenerationWorker {
 			product.setStepStatus("review");
 			productRepository.save(product);
 
+			String budgetNote = (ctx.budget() != null && ctx.budget().scaledDown())
+					? " (kept short to match " + ctx.budget().shortSourceLabel() + ")"
+					: "";
 			String msg = generatedSections.size()
-					+ " sections. Each one owns a moment the reader actually faces. Remove any, add your own, then click **Looks good, continue**.";
+					+ " sections" + budgetNote
+					+ ". Each one owns a moment the reader actually faces. Remove any, add your own, then click **Looks good, continue**.";
 			saveThreadMessage(product, RelayThreadWho.RELAY, msg);
 		});
 
@@ -166,7 +178,8 @@ public class StructureGenerationWorker {
 			RelayProduct product,
 			RelayPocket pocket,
 			RelaySourceProfile profile,
-			long passageCount
+			long passageCount,
+			ManuscriptBudgetService.ManuscriptBudget budget
 	) {
 	}
 
@@ -223,11 +236,14 @@ public class StructureGenerationWorker {
 		threadMessageRepository.save(msg);
 	}
 
-	private void failStepGracefully(Long productId, String message) {
+	private void failStepGracefully(Long productId, String errorCode, String message) {
+		String code = (errorCode != null && !errorCode.isBlank()) ? errorCode : "STEP_ERROR";
 		transactionTemplate.executeWithoutResult(status -> {
 			productRepository.findById(productId).ifPresent(product -> {
 				product.setStepProgress(null);
 				product.setStepStatus("todo");
+				product.setLastErrorCode(code);
+				product.setLastErrorMessage(message);
 				productRepository.save(product);
 				saveThreadMessage(product, RelayThreadWho.RELAY, message);
 			});

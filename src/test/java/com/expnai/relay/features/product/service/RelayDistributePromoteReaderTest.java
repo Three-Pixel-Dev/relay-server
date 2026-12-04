@@ -118,12 +118,12 @@ class RelayDistributePromoteReaderTest {
 
 	private static RelayProductResponse baseResponse(int sales, double revenue) {
 		return new RelayProductResponse(
-				"9", "n", "", "guided", false, "", null, List.of(), null, List.of(), List.of(), null, null, Map.of(),
-				List.of(), 0, null, List.of(), "publish", 7, List.of(), List.of(),
+				"9", "n", "", "guided", false, "", "", null, List.of(), null, null, List.of(), List.of(), null, null, null, Map.of(),
+				List.of(), 0, null, null, List.of(), "publish", 7, List.of(), List.of(),
 				new PublishStateDto(List.of(), Map.of(), Map.of(), null, "todo", null),
 				Map.of(),
 				new PromoteStateDto(List.of(), "todo", false),
 				new MetricsDto(sales, revenue, 0, 0),
-				BigDecimal.ZERO, null, true, null, null, false, "t", "t");
+				BigDecimal.ZERO, null, true, null, null, null, false, "t", "t");
 	}
 }

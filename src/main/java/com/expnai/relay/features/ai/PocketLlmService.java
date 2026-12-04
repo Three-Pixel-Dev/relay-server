@@ -137,11 +137,7 @@ public class PocketLlmService {
 				      "niche": "Concrete niche label (3-6 words)",
 				      "know": "1-2 sentences describing the knowledge/method powering this product",
 				      "prob": "1-2 sentences describing the urgent buyer problem",
-				      "scores": { "pain": 86, "worse": 80, "power": 78, "speed": 88 },
 				      "src": [
-				        "Etsy Open API (YYYY-MM-DD): <real fact from pack — or 'Etsy via Apify (YYYY-MM-DD): ...' matching the pack>",
-				        "Google / SerpAPI (YYYY-MM-DD): <real fact from pack>",
-				        "Google Trends (YYYY-MM-DD): <real relative interest fact from pack>",
 				        "Your sources: <theme or insight from SourceProfile when present>"
 				      ],
 				      "rec": true,
@@ -149,16 +145,11 @@ public class PocketLlmService {
 				    }
 				  ]
 				}
-				2. Return EXACTLY 4 distinct pockets. Set "rec": true on EXACTLY ONE pocket (the strongest overall opportunity) and false on the other three.
+				2. Return EXACTLY 4 distinct pockets covering meaningfully different buyer angles or urgency levels. Set "rec": true on EXACTLY ONE pocket (the strongest overall opportunity) and false on the other three.
 				3. Every "h" MUST follow the "I help X do Y without Z" format.
-				4. Scores ("pain", "worse", "power", "speed") MUST be integers between 1 and 100:
-				   - pain: urgency & emotional weight of the problem
-				   - worse: cost of inaction / problem getting worse over time
-				   - power: buyer willingness & ability to pay
-				   - speed: how quickly the buyer sees a tangible win
-				5. ZERO INVENTED NUMBERS: Every marketplace, search, or trends bullet in "src" MUST ONLY cite real numbers, prices, related queries, or relative interest scores from the Market Research Pack below, and MUST match the pack's exact source label and queried date (e.g. "Etsy Open API (2026-11-22): ...", "Etsy via Apify (2026-11-22): ...", "Google / SerpAPI (2026-11-22): ...", "Google Trends (2026-11-22): ..."). Never label Apify data as "Etsy Open API".
-				6. NEVER pretend Google Trends relative interest (0-100) is "Etsy searches/mo" or monthly search volume. Label Google/SerpAPI as Google/SerpAPI, never as Etsy searches.
-				7. If a provider is listed under UNAVAILABLE / SKIPPED PROVIDERS, do NOT fabricate bullets for it.
+				4. Numeric scores (Pain, Worse, Power, Speed) are computed deterministically by the server from the real Market Research Pack — focus on sharp, distinct buyer positioning and problem statements rather than inventing scores.
+				5. ZERO INVENTED NUMBERS: Do NOT fabricate Etsy, Google Search, or Google Trends bullets. If a provider is listed under UNAVAILABLE / SKIPPED PROVIDERS, never include a bullet claiming data from it.
+				6. NEVER pretend Google Trends relative interest (0-100) is monthly search volume.
 				""");
 
 		if (hasProfile) {
@@ -238,7 +229,7 @@ public class PocketLlmService {
 		return keywords.stream().limit(3).toList();
 	}
 
-	private List<GeneratedPocket> parsePocketsResponse(String rawJson, boolean hasProfile) {
+	List<GeneratedPocket> parsePocketsResponse(String rawJson, boolean hasProfile) {
 		try {
 			JsonNode root = objectMapper.readTree(rawJson);
 			JsonNode array = root.has("pockets") ? root.path("pockets") : root;
@@ -339,7 +330,7 @@ public class PocketLlmService {
 		}
 		catch (Exception ex) {
 			log.error("Gemini pocket generation failed: {}", ex.getMessage());
-			throw new BusinessRuleException("Gemini pocket generation failed: " + ex.getMessage());
+			throw AiErrorClassifier.toException("Gemini", ex);
 		}
 	}
 
@@ -367,7 +358,8 @@ public class PocketLlmService {
 			HttpResponse<String> response = httpClient.send(
 					request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
 			if (response.statusCode() >= 400) {
-				throw new BusinessRuleException("Text model returned HTTP " + response.statusCode());
+				log.error("OpenAI pocket generation HTTP {}: {}", response.statusCode(), response.body());
+				throw AiErrorClassifier.toException("OpenAI", response.statusCode(), response.body());
 			}
 			JsonNode root = objectMapper.readTree(response.body());
 			String content = root.path("choices").path(0).path("message").path("content").asText("");
@@ -382,7 +374,7 @@ public class PocketLlmService {
 		}
 		catch (Exception ex) {
 			log.error("OpenAI pocket generation failed: {}", ex.getMessage());
-			throw new BusinessRuleException("Text model pocket generation failed: " + ex.getMessage());
+			throw AiErrorClassifier.toException("OpenAI", ex);
 		}
 	}
 

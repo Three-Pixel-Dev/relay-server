@@ -44,6 +44,16 @@ import com.vladsch.flexmark.util.data.MutableDataSet;
 public class ManuscriptMarkdown {
 
 	private static final Pattern HIGHLIGHT_PATTERN = Pattern.compile("==([^=\\n][^\\n]*?)==");
+	private static final Pattern DOLLAR_BEFORE_BLANKS = Pattern.compile("\\$+(?=_{3,})");
+	private static final Pattern STANDALONE_UNDERSCORE_LINE = Pattern.compile("(?m)^([ \\t]*)(_{3,})([ \\t]*)$");
+	private static final Pattern BOLD_COLON_NO_SPACE = Pattern.compile("\\*\\*([^\\n*]+?:)\\*\\*([^\\s*.,;:!?\\)\\]])");
+	private static final Pattern FENCED_BLOCK = Pattern.compile("(?s)```[^\\n]*\\n(.*?)```");
+	private static final Pattern BOX_DRAWING = Pattern.compile("[\\u2500-\\u257F]");
+	private static final Pattern ASCII_DIAGRAM_BORDER = Pattern.compile("(?m)^[ \\t]*\\+[-=+]{2,}\\+[ \\t]*$");
+	private static final Pattern ASCII_DIAGRAM_PIPE_LINE = Pattern.compile("(?m)^[ \\t]*\\|[^\\n]+\\|[ \\t]*$");
+	private static final Pattern INDENTED_DIAGRAM_LINE = Pattern.compile("(?m)^(?: {4}|\\t)(.*(?:\\+[-=]{2,}\\+|\\|[^\\n]+\\||[\\u2500-\\u257F]).*)$");
+	private static final Pattern CODE_LIKE = Pattern.compile(
+			"(?m)(?:\\b(?:function|const|let|var|class|def|import|return|public|private|SELECT|FROM|WHERE)\\b|=>|\\{\\s*$|\\};|</?[a-zA-Z]+>)");
 
 	private final Parser parser;
 	private final HtmlRenderer htmlRenderer;
@@ -84,8 +94,84 @@ public class ManuscriptMarkdown {
 	}
 
 	public Document parse(String md) {
-		String input = md != null ? md.replace("\r\n", "\n") : "";
+		String input = sanitize(md);
 		return parser.parse(input);
+	}
+
+	/**
+	 * Cleans LLM-generated Markdown before parsing:
+	 * 1. Strips literal '$' immediately before underscore blanks ($____ -> ____).
+	 * 2. Unwraps fenced blocks containing box-drawing characters or non-code prose into plain lines.
+	 * 3. Normalizes **Label:**text -> **Label:** text so flexmark's flanking rules bold it.
+	 */
+	public static String sanitize(String md) {
+		if (md == null || md.isBlank()) {
+			return "";
+		}
+		String out = md.replace("\r\n", "\n");
+		out = DOLLAR_BEFORE_BLANKS.matcher(out).replaceAll("");
+
+		Matcher fenceMatcher = FENCED_BLOCK.matcher(out);
+		StringBuffer unwrapped = new StringBuffer();
+		while (fenceMatcher.find()) {
+			String body = fenceMatcher.group(1);
+			boolean hasDiagram = BOX_DRAWING.matcher(body).find()
+					|| ASCII_DIAGRAM_BORDER.matcher(body).find();
+			boolean looksLikeCode = !hasDiagram && CODE_LIKE.matcher(body).find();
+			if (looksLikeCode) {
+				fenceMatcher.appendReplacement(unwrapped, Matcher.quoteReplacement(fenceMatcher.group(0)));
+			}
+			else {
+				String cleaned = cleanDiagramText(body);
+				fenceMatcher.appendReplacement(unwrapped, Matcher.quoteReplacement(cleaned));
+			}
+		}
+		fenceMatcher.appendTail(unwrapped);
+		out = unwrapped.toString();
+
+		// Unindent 4-space indented ASCII diagram lines so they don't become IndentedCodeBlocks
+		if (INDENTED_DIAGRAM_LINE.matcher(out).find()) {
+			out = INDENTED_DIAGRAM_LINE.matcher(out).replaceAll(m -> Matcher.quoteReplacement(cleanDiagramText(m.group(1))));
+		}
+		out = ASCII_DIAGRAM_BORDER.matcher(out).replaceAll("");
+		out = BOX_DRAWING.matcher(out).replaceAll(" ");
+		// Escape leading underscore on standalone blank lines (e.g. "________") so CommonMark
+		// parses them as a fill-in paragraph instead of a ThematicBreak (<hr>).
+		out = STANDALONE_UNDERSCORE_LINE.matcher(out).replaceAll("$1\\\\$2$3");
+		out = BOLD_COLON_NO_SPACE.matcher(out).replaceAll("**$1** $2");
+		return out;
+	}
+
+	private static String cleanDiagramText(String raw) {
+		if (raw == null || raw.isBlank()) {
+			return "";
+		}
+		String cleaned = ASCII_DIAGRAM_BORDER.matcher(raw).replaceAll("");
+		cleaned = BOX_DRAWING.matcher(cleaned).replaceAll(" ");
+		cleaned = ASCII_DIAGRAM_PIPE_LINE.matcher(cleaned).replaceAll(m -> {
+			String inner = m.group(0).trim();
+			inner = inner.replaceAll("^\\|+|\\|+$", "").replace("|", " — ").trim();
+			return Matcher.quoteReplacement(inner);
+		});
+		return cleaned.trim();
+	}
+
+	public static String stripInlineMarkdown(String text) {
+		if (text == null || text.isBlank()) {
+			return "";
+		}
+		String out = sanitize(text);
+		out = out.replaceAll("(?m)^\\s{0,3}#{1,6}\\s+", "");
+		out = out.replaceAll("(?m)^\\s*>\\s?", "");
+		out = out.replaceAll("(?m)^\\s*[-*_]{3,}\\s*$", "");
+		out = out.replaceAll("(?m)^\\s*[-*+]\\s+", "");
+		out = out.replaceAll("(?m)^\\s*\\d+\\.\\s+", "");
+		out = out.replace("**", "").replace("==", "").replace("`", "");
+		out = out.replaceAll("__([^_\\n]+?)__", "$1");
+		out = out.replace("\\_", "_");
+		out = out.replace("|", " ");
+		out = out.replaceAll("\\s+", " ").trim();
+		return out;
 	}
 
 	public String toHtmlFragment(String md) {
@@ -297,7 +383,7 @@ public class ManuscriptMarkdown {
 	private void walkInline(Node parent, boolean bold, boolean italic, List<TextRun> out) {
 		for (Node child = parent.getFirstChild(); child != null; child = child.getNext()) {
 			if (child instanceof Text textNode) {
-				appendWithHighlights(textNode.getChars().toString(), bold, italic, out);
+				appendWithHighlights(textNode.getChars().unescape(), bold, italic, out);
 			}
 			else if (child instanceof StrongEmphasis) {
 				walkInline(child, true, italic, out);

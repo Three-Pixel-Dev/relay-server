@@ -2,6 +2,8 @@ package com.expnai.relay.domain.repository;
 
 import java.util.List;
 
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import com.expnai.relay.common.persistence.BaseRepository;
@@ -13,4 +15,19 @@ public interface RelayOrderRepository extends BaseRepository<RelayOrder> {
 	List<RelayOrder> findByProductIdOrderByOrderedAtDesc(Long productId);
 
 	boolean existsBySourceAndExternalId(String source, String externalId);
+
+	/**
+	 * Products whose earliest order landed within {@code days} of product creation.
+	 */
+	@Query(value = """
+			select count(*) from (
+			  select o.product_id
+			  from relay_order o
+			  join relay_product p on p.id = o.product_id and p.is_enable = true
+			  where o.is_enable = true
+			  group by o.product_id, p.created_at
+			  having min(o.ordered_at) <= p.created_at + make_interval(days => :days)
+			) t
+			""", nativeQuery = true)
+	long countProductsWithFirstSaleWithinDays(@Param("days") int days);
 }

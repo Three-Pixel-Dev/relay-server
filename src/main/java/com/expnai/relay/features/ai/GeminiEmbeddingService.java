@@ -143,7 +143,8 @@ public class GeminiEmbeddingService {
 					}
 				}
 			}
-			throw new BusinessRuleException("Gemini embedding failed: " + primaryEx.getMessage());
+			log.error("Gemini embedding failed: {}", primaryEx.getMessage());
+			throw AiErrorClassifier.toException("Gemini", primaryEx);
 		}
 	}
 

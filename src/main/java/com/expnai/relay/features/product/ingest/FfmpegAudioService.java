@@ -29,6 +29,8 @@ public class FfmpegAudioService {
 
 	private static final Logger log = LoggerFactory.getLogger(FfmpegAudioService.class);
 
+	public static final int HARD_MAX_DURATION_SECONDS = 3600;
+
 	public static final List<String> MEDIA_EXTENSIONS = List.of(
 			".mp3", ".mp4", ".wav", ".m4a", ".aac", ".mov", ".webm", ".ogg", ".flac", ".avi", ".mkv");
 
@@ -47,14 +49,43 @@ public class FfmpegAudioService {
 	@Value("${relay.ffmpeg.timeout-seconds:300}")
 	private int timeoutSeconds;
 
-	@Value("${relay.ffmpeg.max-duration-seconds:1800}")
-	private int maxDurationSeconds;
+	@Value("${relay.ffmpeg.max-duration-seconds:3600}")
+	private int maxDurationSeconds = HARD_MAX_DURATION_SECONDS;
 
 	@Value("${relay.ffmpeg.segment-seconds:480}")
-	private int segmentSeconds;
+	private int segmentSeconds = 480;
 
 	private volatile String resolvedFfmpeg;
 	private volatile String resolvedFfprobe;
+
+	public int getMaxDurationSeconds() {
+		int configured = maxDurationSeconds > 0 ? maxDurationSeconds : HARD_MAX_DURATION_SECONDS;
+		return Math.min(HARD_MAX_DURATION_SECONDS, configured);
+	}
+
+	void setMaxDurationSeconds(int maxDurationSeconds) {
+		this.maxDurationSeconds = maxDurationSeconds;
+	}
+
+	public int resolveEffectiveMaxDurationSeconds(Integer requestedMaxDurationSeconds) {
+		int serverCap = getMaxDurationSeconds();
+		if (requestedMaxDurationSeconds == null) {
+			return serverCap;
+		}
+		if (requestedMaxDurationSeconds <= 0 || requestedMaxDurationSeconds > HARD_MAX_DURATION_SECONDS) {
+			throw new IllegalArgumentException(
+					"Requested audio duration limit must be between 1 and " + HARD_MAX_DURATION_SECONDS + " seconds.");
+		}
+		return Math.min(serverCap, requestedMaxDurationSeconds);
+	}
+
+	public static String formatDurationLimit(int maxSeconds) {
+		if (maxSeconds % 60 == 0) {
+			int mins = Math.max(1, maxSeconds / 60);
+			return mins + " " + (mins == 1 ? "minute" : "minutes");
+		}
+		return maxSeconds + " seconds";
+	}
 
 	public static boolean isMediaFilename(String name) {
 		if (name == null || name.isBlank()) {
@@ -83,9 +114,14 @@ public class FfmpegAudioService {
 	}
 
 	public List<Path> transcodeForTranscription(Path input, Path workDir) {
+		return transcodeForTranscription(input, workDir, null);
+	}
+
+	public List<Path> transcodeForTranscription(Path input, Path workDir, Integer requestedMaxDurationSeconds) {
 		if (input == null || !Files.isRegularFile(input)) {
 			throw new IllegalArgumentException("Audio file is missing on disk.");
 		}
+		int effectiveMaxSeconds = resolveEffectiveMaxDurationSeconds(requestedMaxDurationSeconds);
 		ensureFfmpegAvailable();
 		try {
 			Files.createDirectories(workDir);
@@ -95,10 +131,16 @@ public class FfmpegAudioService {
 		}
 
 		double duration = probeDurationSeconds(input);
-		if (duration > maxDurationSeconds) {
-			int maxMinutes = Math.max(1, maxDurationSeconds / 60);
+		if (duration <= 0 || Double.isNaN(duration) || Double.isInfinite(duration)) {
 			throw new IllegalArgumentException(
-					"Audio is longer than " + maxMinutes + " minutes. Trim the file or split it, then upload again.");
+					"Could not verify audio duration before transcription (limit is "
+							+ formatDurationLimit(effectiveMaxSeconds)
+							+ "). Upload a standard audio/video file or a transcript instead.");
+		}
+		if (duration > effectiveMaxSeconds) {
+			throw new IllegalArgumentException(
+					"Audio is longer than " + formatDurationLimit(effectiveMaxSeconds)
+							+ ". Trim the file or split it, then upload again.");
 		}
 
 		int window = Math.max(60, segmentSeconds);
@@ -223,7 +265,7 @@ public class FfmpegAudioService {
 		return segments;
 	}
 
-	private double probeDurationSeconds(Path input) {
+	public double probeDurationSeconds(Path input) {
 		try {
 			String out = run(List.of(
 					resolveFfprobePath(),

@@ -21,15 +21,19 @@ import com.expnai.relay.domain.entity.RelayThreadMessage;
 import com.expnai.relay.domain.enums.RelaySectionStatus;
 import com.expnai.relay.features.ai.AiPricingService;
 import com.expnai.relay.features.ai.BrandingLlmService;
+import com.expnai.relay.features.market.MarketResearchPack;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.BrandDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.BrandPaletteDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.LastErrorDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.MarketResearchCoverageDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.MetricsDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PocketDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PocketScoresDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ProductFileDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ProductStepDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ChannelStateDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.InstagramCoverageDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoteStateDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PublishStateDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ReadCountsDto;
@@ -39,7 +43,12 @@ import com.expnai.relay.features.product.dto.response.RelayProductResponse.Sourc
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ThemeDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ThreadMessageDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.TypePriceSuggestionDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.YoutubeCoverageDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.YoutubeMissingVideoDto;
+import com.expnai.relay.features.product.ingest.InstagramCoverageAggregator;
+import com.expnai.relay.features.product.ingest.YoutubeSourceCoverage;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import lombok.RequiredArgsConstructor;
@@ -125,7 +134,8 @@ public class RelayProductMapper {
 				.map(this::toSourceDto)
 				.toList();
 
-		SourceProfileDto profileDto = profile != null ? toProfileDto(profile) : null;
+		InstagramCoverageDto instagramCoverage = InstagramCoverageAggregator.aggregate(sources);
+		SourceProfileDto profileDto = profile != null ? toProfileDto(profile, instagramCoverage) : null;
 
 		List<PocketDto> pocketDtos = (pockets != null ? pockets : List.<RelayPocket>of()).stream()
 				.map(this::toPocketDto)
@@ -205,6 +215,10 @@ public class RelayProductMapper {
 
 		Map<String, TypePriceSuggestionDto> typePriceSuggestions = parseTypePriceSuggestions(
 				product.getTypePriceSuggestionsJson());
+		MarketResearchCoverageDto marketCoverage = parseMarketCoverage(
+				product.getMarketResearchJson(),
+				product.getBuildStep(),
+				!pocketDtos.isEmpty());
 
 		return new RelayProductResponse(
 				String.valueOf(product.getId()),
@@ -213,16 +227,20 @@ public class RelayProductMapper {
 				mode,
 				product.isForElse(),
 				product.getClientName() != null ? product.getClientName() : "",
+				product.getAuthorName() != null ? product.getAuthorName() : "",
 				product.getPartner() != null ? String.valueOf(product.getPartner().getId()) : null,
 				sourceDtos,
 				profileDto,
+				instagramCoverage,
 				List.of(),
 				pocketDtos,
 				chosenPocketDto,
+				marketCoverage,
 				type,
 				typePriceSuggestions,
 				sectionDtos,
 				product.getWordCount() != null ? product.getWordCount() : 0,
+				product.getPageCount(),
 				brand != null ? toBrandDto(product, brand) : null,
 				fileDtos,
 				stage,
@@ -238,6 +256,11 @@ public class RelayProductMapper {
 				pricingAvailable,
 				pricingMessage,
 				product.getQualityWarning(),
+				(product.getLastErrorMessage() != null && !product.getLastErrorMessage().isBlank())
+						? new LastErrorDto(
+								product.getLastErrorCode() != null ? product.getLastErrorCode() : "AI_ERROR",
+								product.getLastErrorMessage())
+						: null,
 				product.isCancelled(),
 				createdAt.toString(),
 				updatedAt.toString());
@@ -257,10 +280,37 @@ public class RelayProductMapper {
 				source.getUrl(),
 				source.getFileSize(),
 				status,
-				source.getErrorMessage());
+				source.getErrorMessage(),
+				parseYoutubeCoverageDto(source.getYoutubeCoverageJson()));
 	}
 
-	private SourceProfileDto toProfileDto(RelaySourceProfile profile) {
+	private YoutubeCoverageDto parseYoutubeCoverageDto(String json) {
+		if (json == null || json.isBlank()) {
+			return null;
+		}
+		try {
+			YoutubeSourceCoverage cov = objectMapper.readValue(json, YoutubeSourceCoverage.class);
+			if (cov == null) {
+				return null;
+			}
+			List<YoutubeMissingVideoDto> missing = cov.missingVideos().stream()
+					.map(m -> new YoutubeMissingVideoDto(m.videoId(), m.title(), m.reason()))
+					.toList();
+			return new YoutubeCoverageDto(
+					cov.isChannel(),
+					cov.videosChecked(),
+					cov.videosWithText(),
+					cov.captionedVideos(),
+					cov.transcribedVideos(),
+					missing,
+					cov.warnings());
+		}
+		catch (Exception ignored) {
+			return null;
+		}
+	}
+
+	private SourceProfileDto toProfileDto(RelaySourceProfile profile, InstagramCoverageDto instagramCoverage) {
 		List<ThemeDto> themes = List.of();
 		if (profile.getThemesJson() != null && !profile.getThemesJson().isBlank()) {
 			try {
@@ -271,10 +321,17 @@ public class RelayProductMapper {
 				themes = List.of();
 			}
 		}
+		Integer postsCount = instagramCoverage != null
+				? instagramCoverage.postPageCaptionsRead()
+				: profile.getPostsCount();
 		ReadCountsDto read = new ReadCountsDto(
 				profile.getVideosCount() != null ? profile.getVideosCount() : 0,
 				profile.getDocsCount() != null ? profile.getDocsCount() : 0,
-				profile.getPassagesCount() != null ? profile.getPassagesCount() : 0);
+				postsCount,
+				profile.getPassagesCount() != null ? profile.getPassagesCount() : 0,
+				profile.getVideosCheckedCount(),
+				profile.getVideosCaptionedCount(),
+				profile.getVideosTranscribedCount());
 
 		return new SourceProfileDto(
 				read,
@@ -317,6 +374,33 @@ public class RelayProductMapper {
 				evidence != null ? evidence : List.of(),
 				pocket.isRecommended(),
 				pocket.isGrounded());
+	}
+
+	MarketResearchCoverageDto parseMarketCoverage(String marketResearchJson, int buildStep, boolean hasPockets) {
+		if ((buildStep < 1 && !hasPockets) || marketResearchJson == null || marketResearchJson.isBlank()) {
+			return null;
+		}
+		try {
+			JsonNode root = objectMapper.readTree(marketResearchJson);
+			boolean hasEtsy = root.path("etsyResults").isArray() && !root.path("etsyResults").isEmpty();
+			boolean hasGoogle = root.path("googleResults").isArray() && !root.path("googleResults").isEmpty();
+			boolean hasTrends = root.path("trendsResults").isArray() && !root.path("trendsResults").isEmpty();
+			List<String> rawMissing = new ArrayList<>();
+			JsonNode missingNode = root.path("missingProviders");
+			if (missingNode.isArray()) {
+				for (JsonNode n : missingNode) {
+					String val = n.asText("").trim();
+					if (!val.isEmpty()) {
+						rawMissing.add(val);
+					}
+				}
+			}
+			List<String> unavailable = MarketResearchPack.userFacingUnavailable(hasEtsy, hasGoogle, hasTrends, rawMissing);
+			return new MarketResearchCoverageDto(hasEtsy, hasGoogle, hasTrends, unavailable);
+		}
+		catch (Exception ignored) {
+			return null;
+		}
 	}
 
 	private SectionDto toSectionDto(RelaySection section, List<String> cites) {

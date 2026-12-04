@@ -36,6 +36,8 @@ public interface RelayProductService {
 
 	ApiResponse<RelayProductResponse> removeSource(Long productId, Long sourceId);
 
+	ApiResponse<RelayProductResponse> reingestSources(Long productId);
+
 	ApiResponse<RelayProductResponse> proceed(Long productId);
 
 	ApiResponse<RelayProductResponse> continueQualityGate(Long productId);

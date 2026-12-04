@@ -1,9 +1,5 @@
 package com.expnai.relay.features.product.ingest;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
-import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -16,9 +12,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,10 +19,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import com.expnai.relay.common.logging.RelayTrace;
-import com.expnai.relay.features.market.MarketResearchPack.GoogleSearchResult;
-import com.expnai.relay.features.market.MarketResearchPack.GoogleTrendsResult;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
@@ -48,7 +37,7 @@ import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 
 /**
- * Shared Playwright Chromium service for WEB sources and Playwright-backed Google Search / Trends.
+ * Shared Playwright Chromium service for WEB sources, Instagram public pages, and creator scouting.
  * <p>
  * Serializes browser usage with a {@link Semaphore} (default {@code max-concurrent=1} for GCP {@code e2-medium})
  * and executes Playwright calls on dedicated worker thread(s) that lazily initialize and reuse a shared
@@ -75,56 +64,6 @@ public class PlaywrightWebFetchService {
 			"button:has-text('Accept cookies')",
 			"form[action*='consent'] button[type='submit']"
 	);
-
-	private static final Pattern TOTAL_RESULTS_PATTERN = Pattern.compile("([\\d,.\\s]+)\\s+results?", Pattern.CASE_INSENSITIVE);
-	private static final Pattern XSSI_PREFIX_PATTERN = Pattern.compile("^\\)\\]\\}'\\s*,?\\s*");
-
-	private static final String GOOGLE_SEARCH_EXTRACT_JS = """
-			(queryLower) => {
-			  const statsEl = document.querySelector('#result-stats');
-			  const statsText = statsEl ? (statsEl.textContent || '') : '';
-
-			  const titles = [];
-			  const seenTitles = new Set();
-			  const h3s = document.querySelectorAll('#search a h3, #rso a h3');
-			  for (const h3 of h3s) {
-			    if (h3.closest('[jsname="yEVEwb"], [data-q]')) continue;
-			    const text = (h3.textContent || '').replace(/\\s+/g, ' ').trim();
-			    if (!text || seenTitles.has(text)) continue;
-			    seenTitles.add(text);
-			    titles.push(text.length > 75 ? text.slice(0, 75) + '…' : text);
-			    if (titles.length >= 4) break;
-			  }
-
-			  const related = [];
-			  const seenRelated = new Set();
-			  const relatedSelectors = [
-			    '#botstuff a[href*="/search?"]',
-			    'a.k8XOCe',
-			    'div[data-sncf] a[href*="/search?"]'
-			  ];
-			  for (const sel of relatedSelectors) {
-			    const links = document.querySelectorAll(sel);
-			    for (const a of links) {
-			      const text = (a.textContent || '').replace(/\\s+/g, ' ').trim();
-			      const lower = text.toLowerCase();
-			      if (!text || text.length < 3 || text.length > 80 || lower === queryLower
-			          || lower.includes('next') || lower.includes('previous')
-			          || /^\\d+$/.test(text) || seenRelated.has(lower)) {
-			        continue;
-			      }
-			      seenRelated.add(lower);
-			      related.push(text);
-			      if (related.length >= 5) break;
-			    }
-			    if (related.length >= 5) break;
-			  }
-
-			  return JSON.stringify({ statsText, titles, related });
-			}
-			""";
-
-	private final ObjectMapper objectMapper;
 
 	@Value("${relay.web.playwright.headless:true}")
 	private boolean headless;
@@ -194,26 +133,6 @@ public class PlaywrightWebFetchService {
 				semaphore.release();
 			}
 		}
-	}
-
-	public GoogleSearchResult scrapeGoogleSearch(String keyword) {
-		String trimmed = keyword == null ? "" : keyword.trim();
-		if (trimmed.isEmpty()) {
-			throw new IllegalStateException("keyword is required");
-		}
-		return runSerializedTask(
-				"Google search \"" + trimmed + "\"",
-				() -> scrapeGoogleSearchOnWorkerThread(trimmed));
-	}
-
-	public GoogleTrendsResult scrapeGoogleTrends(String keyword) {
-		String trimmed = keyword == null ? "" : keyword.trim();
-		if (trimmed.isEmpty()) {
-			throw new IllegalStateException("keyword is required");
-		}
-		return runSerializedTask(
-				"Google Trends \"" + trimmed + "\"",
-				() -> scrapeGoogleTrendsOnWorkerThread(trimmed));
 	}
 
 	private <T> T runSerializedTask(String label, Callable<T> task) {
@@ -353,251 +272,6 @@ public class PlaywrightWebFetchService {
 		catch (Exception ex) {
 			throw mapPlaywrightError(url, ex);
 		}
-	}
-
-	private GoogleSearchResult scrapeGoogleSearchOnWorkerThread(String keyword) throws Exception {
-		Browser browser = ensureSharedBrowser();
-		try (BrowserContext context = browser.newContext(new Browser.NewContextOptions()
-				.setUserAgent(GOOGLE_USER_AGENT)
-				.setLocale("en-US")
-				.setTimezoneId("America/New_York")
-				.setViewportSize(1366, 900)
-				.setIgnoreHTTPSErrors(true));
-				Page page = context.newPage()) {
-
-			page.setDefaultTimeout(timeoutMs);
-			page.setDefaultNavigationTimeout(timeoutMs);
-
-			String url = "https://www.google.com/search?q="
-					+ URLEncoder.encode(keyword, StandardCharsets.UTF_8)
-					+ "&hl=en&gl=us&num=10";
-
-			page.navigate(
-					url,
-					new Page.NavigateOptions()
-							.setWaitUntil(WaitUntilState.DOMCONTENTLOADED)
-							.setTimeout(timeoutMs));
-
-			dismissCookieBannersBestEffort(page);
-
-			String currentUrl = page.url();
-			if ((currentUrl != null && currentUrl.contains("/sorry/"))
-					|| page.locator("form#captcha-form").count() > 0) {
-				throw new IllegalStateException("Google returned an automated-traffic block page (/sorry/)");
-			}
-
-			try {
-				page.waitForSelector("#search, #rso", new Page.WaitForSelectorOptions().setTimeout(8000));
-			}
-			catch (PlaywrightException ignored) {
-			}
-
-			Object rawJson = page.evaluate(GOOGLE_SEARCH_EXTRACT_JS, keyword.toLowerCase());
-			JsonNode parsed = objectMapper.readTree(String.valueOf(rawJson));
-
-			long totalResults = parseTotalResults(parsed.path("statsText").asText(""));
-
-			List<String> topTitles = new ArrayList<>();
-			JsonNode titlesNode = parsed.path("titles");
-			if (titlesNode.isArray()) {
-				for (JsonNode item : titlesNode) {
-					String t = item.asText("").trim();
-					if (!t.isEmpty() && topTitles.size() < 4) {
-						topTitles.add(t);
-					}
-				}
-			}
-
-			List<String> relatedQueries = new ArrayList<>();
-			JsonNode relatedNode = parsed.path("related");
-			if (relatedNode.isArray()) {
-				for (JsonNode item : relatedNode) {
-					String q = item.asText("").trim();
-					if (!q.isEmpty() && relatedQueries.size() < 5) {
-						relatedQueries.add(q);
-					}
-				}
-			}
-
-			if (totalResults == 0L && topTitles.isEmpty()) {
-				throw new IllegalStateException("Google Search returned no organic results for \"" + keyword + "\"");
-			}
-
-			String queriedAt = LocalDate.now(ZoneOffset.UTC).toString();
-			RelayTrace.scrape("playwright googleSearch keyword='{}' totalResults={} titles={} related={}",
-					keyword, totalResults, topTitles.size(), relatedQueries.size());
-			return new GoogleSearchResult(
-					keyword,
-					totalResults,
-					List.copyOf(topTitles),
-					List.copyOf(relatedQueries),
-					queriedAt);
-		}
-	}
-
-	private GoogleTrendsResult scrapeGoogleTrendsOnWorkerThread(String keyword) throws Exception {
-		Browser browser = ensureSharedBrowser();
-		try (BrowserContext context = browser.newContext(new Browser.NewContextOptions()
-				.setUserAgent(GOOGLE_USER_AGENT)
-				.setLocale("en-US")
-				.setTimezoneId("America/New_York")
-				.setViewportSize(1366, 900)
-				.setIgnoreHTTPSErrors(true));
-				Page page = context.newPage()) {
-
-			page.setDefaultTimeout(timeoutMs);
-			page.setDefaultNavigationTimeout(timeoutMs);
-
-			AtomicReference<String> multilineBody = new AtomicReference<>();
-			page.onResponse(resp -> {
-				try {
-					String respUrl = resp.url();
-					if (respUrl == null || !respUrl.contains("/trends/api/widgetdata/multiline")) {
-						return;
-					}
-					if (resp.status() != 200) {
-						return;
-					}
-					String text = resp.text();
-					if (text != null && !text.isBlank()) {
-						multilineBody.compareAndSet(null, text);
-					}
-				}
-				catch (Exception ignored) {
-				}
-			});
-
-			String url = "https://trends.google.com/trends/explore?date="
-					+ URLEncoder.encode("today 12-m", StandardCharsets.UTF_8)
-					+ "&q=" + URLEncoder.encode(keyword, StandardCharsets.UTF_8)
-					+ "&hl=en-US";
-
-			page.navigate(
-					url,
-					new Page.NavigateOptions()
-							.setWaitUntil(WaitUntilState.DOMCONTENTLOADED)
-							.setTimeout(timeoutMs));
-
-			dismissCookieBannersBestEffort(page);
-
-			long deadline = System.currentTimeMillis() + Math.min(timeoutMs, 15_000L);
-			while (multilineBody.get() == null && System.currentTimeMillis() < deadline) {
-				page.waitForTimeout(250);
-			}
-
-			String rawBody = multilineBody.get();
-			if (rawBody == null || rawBody.isBlank()) {
-				throw new IllegalStateException("Google Trends returned no timeline response for \"" + keyword + "\"");
-			}
-
-			String cleanJson = XSSI_PREFIX_PATTERN.matcher(rawBody).replaceFirst("");
-			JsonNode root = objectMapper.readTree(cleanJson);
-			JsonNode timeline = root.path("default").path("timelineData");
-			if (!timeline.isArray() || timeline.isEmpty()) {
-				throw new IllegalStateException("Google Trends returned no timeline points for \"" + keyword + "\"");
-			}
-
-			List<Integer> values = new ArrayList<>();
-			String firstDate = "";
-			String lastDate = "";
-
-			for (JsonNode point : timeline) {
-				String dateStr = point.path("formattedTime").asText("").trim();
-				if (dateStr.isEmpty()) {
-					dateStr = point.path("formattedAxisTime").asText("").trim();
-				}
-				if (firstDate.isEmpty() && !dateStr.isEmpty()) {
-					firstDate = dateStr;
-				}
-				if (!dateStr.isEmpty()) {
-					lastDate = dateStr;
-				}
-				JsonNode valueArr = point.path("value");
-				if (valueArr.isArray() && !valueArr.isEmpty()) {
-					int v = valueArr.get(0).asInt(-1);
-					if (v >= 0) {
-						values.add(v);
-					}
-				}
-			}
-
-			if (values.isEmpty()) {
-				throw new IllegalStateException("Google Trends returned no numeric values for \"" + keyword + "\"");
-			}
-
-			int sum = 0;
-			int peak = 0;
-			for (int v : values) {
-				sum += v;
-				if (v > peak) {
-					peak = v;
-				}
-			}
-			int avg = Math.round((float) sum / values.size());
-			int latest = values.get(values.size() - 1);
-			String direction = computeTrendsDirection(values);
-			String dateRange = (!firstDate.isEmpty() && !lastDate.isEmpty())
-					? firstDate + " – " + lastDate
-					: "past 12 months";
-
-			String queriedAt = LocalDate.now(ZoneOffset.UTC).toString();
-			RelayTrace.scrape("playwright googleTrends keyword='{}' avg={} latest={} peak={} dir={} range='{}'",
-					keyword, avg, latest, peak, direction, dateRange);
-			return new GoogleTrendsResult(
-					keyword,
-					avg,
-					latest,
-					peak,
-					direction,
-					dateRange,
-					queriedAt);
-		}
-	}
-
-	private static long parseTotalResults(String statsText) {
-		if (statsText == null || statsText.isBlank()) {
-			return 0L;
-		}
-		Matcher m = TOTAL_RESULTS_PATTERN.matcher(statsText);
-		if (!m.find()) {
-			return 0L;
-		}
-		String digits = m.group(1).replaceAll("[^\\d]", "");
-		if (digits.isEmpty()) {
-			return 0L;
-		}
-		try {
-			return Long.parseLong(digits);
-		}
-		catch (NumberFormatException ex) {
-			return 0L;
-		}
-	}
-
-	private static String computeTrendsDirection(List<Integer> values) {
-		if (values.size() < 6) {
-			return "steady";
-		}
-		int window = Math.max(3, values.size() / 4);
-		double earlyAvg = averageSlice(values, 0, window);
-		double recentAvg = averageSlice(values, values.size() - window, values.size());
-		if (recentAvg >= earlyAvg + 8.0) {
-			return "rising";
-		}
-		if (recentAvg <= earlyAvg - 8.0) {
-			return "declining";
-		}
-		return "steady";
-	}
-
-	private static double averageSlice(List<Integer> values, int startInclusive, int endExclusive) {
-		int count = 0;
-		int sum = 0;
-		for (int i = startInclusive; i < endExclusive && i < values.size(); i++) {
-			sum += values.get(i);
-			count++;
-		}
-		return count == 0 ? 0.0 : (double) sum / count;
 	}
 
 	private void dismissCookieBannersBestEffort(Page page) {

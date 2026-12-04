@@ -11,6 +11,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import org.slf4j.Logger;
@@ -27,8 +28,9 @@ import com.expnai.relay.features.market.MarketResearchPack.GoogleTrendsResult;
 import lombok.RequiredArgsConstructor;
 
 /**
- * Orchestrates bounded-concurrency market research across Etsy Open API v3,
- * SerpAPI Google Search, and SerpAPI Google Trends.
+ * Orchestrates bounded-concurrency market research across Etsy marketplace (Etsy Open API v3 / Apify)
+ * and Google Search + Google Trends via Apify's official actors ({@code apify/google-search-scraper}
+ * and {@code apify/google-trends-scraper}).
  * <p>
  * On single-provider failure, records the missing provider and continues with remaining providers.
  * If all providers fail or are unconfigured, throws {@link BusinessRuleException}.
@@ -42,22 +44,23 @@ public class MarketResearchService {
 
 	private final EtsyListingSearchClient etsyClient;
 	private final ApifyEtsySearchClient apifyClient;
-	private final SerpApiClient serpApiClient;
-	private final PlaywrightGoogleClient playwrightGoogleClient;
+	private final ApifyGoogleMarketClient apifyGoogleClient;
 	private final MarketplaceKeywordCache keywordCache;
 
 	@Value("${relay.market.marketplace-provider:auto}")
 	private String marketplaceProvider;
 
-	@Value("${relay.market.google-provider:serpapi}")
-	private String googleProvider;
+	void setMarketplaceProvider(String marketplaceProvider) {
+		this.marketplaceProvider = marketplaceProvider;
+	}
 
 	public MarketResearchPack research(List<String> keywords, Consumer<String> progressCallback) {
 		List<String> cleanKeywords = keywords == null
 				? List.of()
 				: keywords.stream()
-						.filter(k -> k != null && !k.isBlank())
-						.map(String::trim)
+						.filter(k -> k != null)
+						.map(k -> k.replaceAll("[\\r\\n\\u0085\\u2028\\u2029]+", " ").replaceAll("\\s+", " ").trim())
+						.filter(k -> !k.isEmpty())
 						.distinct()
 						.limit(3)
 						.toList();
@@ -66,8 +69,8 @@ public class MarketResearchService {
 			throw new BusinessRuleException("No keywords available for market research.");
 		}
 
-		RelayTrace.scrape("market research start keywords={} marketplaceProvider={} googleProvider={}",
-				cleanKeywords, normalizeMarketplaceMode(marketplaceProvider), normalizeGoogleMode(googleProvider));
+		RelayTrace.scrape("market research start keywords={} marketplaceProvider={} googleProvider=apify",
+				cleanKeywords, normalizeMarketplaceMode(marketplaceProvider));
 
 		String queriedAt = LocalDate.now(ZoneOffset.UTC).toString();
 		List<EtsyKeywordResult> etsyResults = new CopyOnWriteArrayList<>();
@@ -83,7 +86,7 @@ public class MarketResearchService {
 			}
 			runMarketplacePhase(pool, cleanKeywords, etsyResults, missingProviders);
 
-			// 2 & 3. Google Search + Google Trends (env-switched: serpapi | playwright)
+			// 2 & 3. Google Search + Google Trends via Apify actors (no SerpAPI/Playwright fallback)
 			runGoogleAndTrendsPhase(pool, cleanKeywords, googleResults, trendsResults, missingProviders, progressCallback);
 		}
 		finally {
@@ -105,7 +108,7 @@ public class MarketResearchService {
 			throw new BusinessRuleException(
 					"Market research could not reach any live data provider ("
 							+ String.join("; ", missingProviders)
-							+ "). Check ETSY_API_KEY, APIFY_TOKEN, SERPAPI_API_KEY, or RELAY_WEB_PLAYWRIGHT_WS_ENDPOINT on relay-server and press Proceed again.");
+							+ "). Check ETSY_API_KEY or APIFY_TOKEN on relay-server and press Proceed again.");
 		}
 		return pack;
 	}
@@ -117,109 +120,85 @@ public class MarketResearchService {
 			List<GoogleTrendsResult> trendsResults,
 			List<String> missingProviders,
 			Consumer<String> progressCallback) {
-		String mode = normalizeGoogleMode(googleProvider);
-
 		if (progressCallback != null) {
 			progressCallback.accept("Checking Google demand");
 		}
 
-		if ("playwright".equals(mode)) {
-			if (!playwrightGoogleClient.isConfigured()) {
-				missingProviders.add("Playwright Google Search (RELAY_MARKET_GOOGLE_PROVIDER not enabled)");
-				missingProviders.add("Playwright Google Trends (RELAY_MARKET_GOOGLE_PROVIDER not enabled)");
-				return;
-			}
-
-			List<Future<?>> googleFutures = new ArrayList<>();
-			for (String kw : cleanKeywords) {
-				googleFutures.add(pool.submit(() -> {
-					try {
-						googleResults.add(playwrightGoogleClient.searchGoogle(kw));
-					}
-					catch (Exception ex) {
-						log.warn("Playwright Google lookup failed for '{}': {}", kw, ex.getMessage());
-					}
-				}));
-			}
-			awaitAll(googleFutures);
-			if (googleResults.isEmpty()) {
-				missingProviders.add("Playwright Google Search (Playwright WS/browser unreachable or failed for all keywords; check RELAY_WEB_PLAYWRIGHT_WS_ENDPOINT)");
-			}
-
-			if (progressCallback != null) {
-				progressCallback.accept("Reading Trends");
-			}
-			List<Future<?>> trendsFutures = new ArrayList<>();
-			for (String kw : cleanKeywords.stream().limit(4).toList()) {
-				trendsFutures.add(pool.submit(() -> {
-					try {
-						trendsResults.add(playwrightGoogleClient.fetchGoogleTrends(kw));
-					}
-					catch (Exception ex) {
-						log.warn("Playwright Google Trends lookup failed for '{}': {}", kw, ex.getMessage());
-					}
-				}));
-			}
-			awaitAll(trendsFutures);
-			if (trendsResults.isEmpty()) {
-				missingProviders.add("Playwright Google Trends (Playwright WS/browser unreachable or no timeline data returned; check RELAY_WEB_PLAYWRIGHT_WS_ENDPOINT)");
-			}
+		if (!apifyGoogleClient.isConfigured()) {
+			missingProviders.add("Google Search via Apify (APIFY_TOKEN not configured)");
+			missingProviders.add("Google Trends via Apify (APIFY_TOKEN not configured)");
 			return;
 		}
 
-		// Default: serpapi
-		if (!serpApiClient.isConfigured()) {
-			missingProviders.add("SerpAPI Google Search (SERPAPI_API_KEY not configured)");
-			missingProviders.add("Google Trends via SerpAPI (SERPAPI_API_KEY not configured)");
-			return;
-		}
-
+		AtomicReference<String> lastSearchError = new AtomicReference<>();
 		List<Future<?>> googleFutures = new ArrayList<>();
 		for (String kw : cleanKeywords) {
 			googleFutures.add(pool.submit(() -> {
 				try {
-					googleResults.add(serpApiClient.searchGoogle(kw));
+					googleResults.add(apifyGoogleClient.searchGoogle(kw));
 				}
 				catch (Exception ex) {
-					log.warn("SerpAPI Google lookup failed for '{}': {}", kw, ex.getMessage());
+					log.warn("Apify Google Search lookup failed for '{}': {}", kw, ex.getMessage());
+					lastSearchError.compareAndSet(null, ex.getMessage());
 				}
 			}));
 		}
 		awaitAll(googleFutures);
 		if (googleResults.isEmpty()) {
-			missingProviders.add("SerpAPI Google Search (request failed for all keywords)");
+			String detail = sanitizeProviderFailure(lastSearchError.get(), "request failed for all keywords");
+			missingProviders.add("Google Search via Apify (" + detail + ")");
 		}
 
 		if (progressCallback != null) {
 			progressCallback.accept("Reading Trends");
 		}
+		AtomicReference<String> lastTrendsError = new AtomicReference<>();
 		List<Future<?>> trendsFutures = new ArrayList<>();
-		// Limit Trends queries to top 4 keywords to stay fast & within quota
-		for (String kw : cleanKeywords.stream().limit(4).toList()) {
+		for (String kw : cleanKeywords) {
 			trendsFutures.add(pool.submit(() -> {
 				try {
-					trendsResults.add(serpApiClient.fetchGoogleTrends(kw));
+					trendsResults.add(apifyGoogleClient.fetchGoogleTrends(kw));
 				}
 				catch (Exception ex) {
-					log.warn("SerpAPI Google Trends lookup failed for '{}': {}", kw, ex.getMessage());
+					log.warn("Apify Google Trends lookup failed for '{}': {}", kw, ex.getMessage());
+					lastTrendsError.compareAndSet(null, ex.getMessage());
 				}
 			}));
 		}
 		awaitAll(trendsFutures);
 		if (trendsResults.isEmpty()) {
-			missingProviders.add("Google Trends via SerpAPI (no timeline data returned)");
+			String detail = sanitizeProviderFailure(lastTrendsError.get(), "no timeline data returned");
+			missingProviders.add("Google Trends via Apify (" + detail + ")");
 		}
 	}
 
-	private String normalizeGoogleMode(String raw) {
+	private static String sanitizeProviderFailure(String raw, String fallback) {
 		if (raw == null || raw.isBlank()) {
-			return "serpapi";
+			return fallback;
 		}
-		String lower = raw.trim().toLowerCase(Locale.ROOT);
-		if ("playwright".equals(lower)) {
-			return "playwright";
+		String lower = raw.toLowerCase(Locale.ROOT);
+		if (lower.contains("not configured")) {
+			return "APIFY_TOKEN not configured";
 		}
-		return "serpapi";
+		if (lower.contains("billing") || lower.contains("credit") || lower.contains("402")) {
+			return "billing or credit limit reached";
+		}
+		if (lower.contains("authentication") || lower.contains("401") || lower.contains("403") || lower.contains("access")) {
+			return "authentication or actor access failed";
+		}
+		if (lower.contains("timed out") || lower.contains("timeout") || lower.contains("408") || lower.contains("504")) {
+			return "request timed out";
+		}
+		if (lower.contains("rate limit") || lower.contains("429")) {
+			return "rate limited";
+		}
+		if (lower.contains("no timeline") || lower.contains("no numeric timeline")) {
+			return "no timeline data returned";
+		}
+		if (lower.contains("no usable results")) {
+			return "no usable results returned";
+		}
+		return fallback;
 	}
 
 	/**
@@ -230,8 +209,9 @@ public class MarketResearchService {
 		List<String> cleanKeywords = keywords == null
 				? List.of()
 				: keywords.stream()
-						.filter(k -> k != null && !k.isBlank())
-						.map(String::trim)
+						.filter(k -> k != null)
+						.map(k -> k.replaceAll("[\\r\\n\\u0085\\u2028\\u2029]+", " ").replaceAll("\\s+", " ").trim())
+						.filter(k -> !k.isEmpty())
 						.distinct()
 						.limit(3)
 						.toList();
@@ -294,13 +274,13 @@ public class MarketResearchService {
 		if ("apify".equals(mode)) {
 			if (!apifyClient.isConfigured()) {
 				if (etsyResults.isEmpty()) {
-					missingProviders.add("Etsy via Apify (APIFY_TOKEN not configured)");
+					missingProviders.add("Etsy marketplace (not configured)");
 				}
 				return;
 			}
 			runApifyQueries(pool, uncachedKeywords, etsyResults);
 			if (etsyResults.isEmpty()) {
-				missingProviders.add("Etsy via Apify (request failed for all keywords)");
+				missingProviders.add("Etsy marketplace (request failed for all keywords)");
 			}
 			return;
 		}
@@ -310,7 +290,7 @@ public class MarketResearchService {
 		boolean apifyReady = apifyClient.isConfigured();
 		if (!etsyReady && !apifyReady) {
 			if (etsyResults.isEmpty()) {
-				missingProviders.add("Etsy Marketplace (neither ETSY_API_KEY nor APIFY_TOKEN configured)");
+				missingProviders.add("Etsy marketplace (not configured)");
 			}
 			return;
 		}
@@ -328,15 +308,7 @@ public class MarketResearchService {
 		}
 
 		if (etsyResults.isEmpty()) {
-			if (etsyReady && apifyReady) {
-				missingProviders.add("Etsy Open API v3 and Etsy via Apify (requests failed for all keywords)");
-			}
-			else if (etsyReady) {
-				missingProviders.add("Etsy Open API v3 (failed) and Apify (APIFY_TOKEN not configured)");
-			}
-			else {
-				missingProviders.add("Etsy Open API v3 (ETSY_API_KEY not configured) and Etsy via Apify (request failed)");
-			}
+			missingProviders.add("Etsy marketplace (request failed for all keywords)");
 		}
 	}
 

@@ -33,13 +33,20 @@ import com.expnai.relay.features.subscription.dto.request.RelayConfirmCheckoutRe
 import com.expnai.relay.features.subscription.dto.request.RelaySubscribeRequest;
 import com.expnai.relay.features.subscription.dto.response.RelayBillingMessageResponse;
 import com.expnai.relay.features.subscription.dto.response.RelayCheckoutSessionResponse;
+import com.expnai.relay.features.subscription.dto.response.RelayPaymentProvidersResponse;
 import com.expnai.relay.features.subscription.dto.response.RelayPlanResponse;
 import com.expnai.relay.features.subscription.dto.response.RelaySubscriptionResponse;
 import com.expnai.relay.features.subscription.mapper.RelaySubscriptionMapper;
+import com.expnai.relay.features.subscription.payment.RelayCheckoutCreateResult;
+import com.expnai.relay.features.subscription.payment.RelayPaidCheckoutPayload;
+import com.expnai.relay.features.subscription.payment.RelayPaymentCheckoutStrategy;
+import com.expnai.relay.features.subscription.payment.RelayPaymentProvider;
+import com.expnai.relay.features.subscription.payment.RelayPaymentProviderFactory;
+import com.expnai.relay.features.subscription.payment.RelayPaddleCheckoutService;
 import com.expnai.relay.features.subscription.service.RelayStripeCardCheckoutService;
 import com.expnai.relay.features.subscription.service.RelayStripeCardCheckoutService.PaidCheckoutPayload;
-import com.expnai.relay.features.subscription.service.RelayStripeCardCheckoutService.SessionCreateResult;
 import com.expnai.relay.features.subscription.service.RelaySubscriptionService;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.stripe.model.Event;
 import com.stripe.model.EventDataObjectDeserializer;
 import com.stripe.model.StripeObject;
@@ -63,6 +70,8 @@ public class RelaySubscriptionServiceImpl
 	private final RelayUserRepository userRepository;
 	private final RelaySubscriptionMapper subscriptionMapper;
 	private final RelayStripeCardCheckoutService stripeCardCheckoutService;
+	private final RelayPaddleCheckoutService paddleCheckoutService;
+	private final RelayPaymentProviderFactory paymentProviderFactory;
 
 	@Value("${relay.billing.six-months-price-usd:99}")
 	private BigDecimal sixMonthsPriceUsd;
@@ -110,6 +119,19 @@ public class RelaySubscriptionServiceImpl
 
 	@Override
 	@Transactional(readOnly = true)
+	public ApiResponse<RelayPaymentProvidersResponse> listPaymentProviders() {
+		boolean paddleOn = paymentProviderFactory.isEnabled(RelayPaymentProvider.PADDLE);
+		String paddleToken = paddleOn ? paddleCheckoutService.clientTokenOrEmpty() : "";
+		return ApiResponse.ok(
+				"OK",
+				new RelayPaymentProvidersResponse(
+						paymentProviderFactory.defaultProvider().wireName(),
+						paymentProviderFactory.enabledProviderNames(),
+						paddleOn && StringUtils.hasText(paddleToken) ? paddleToken : null));
+	}
+
+	@Override
+	@Transactional(readOnly = true)
 	public ApiResponse<RelaySubscriptionResponse> current() {
 		RelaySubscription subscription = requireCurrentSubscription(currentUserId());
 		return ApiResponse.ok("OK", subscriptionMapper.toDto(subscription));
@@ -118,15 +140,15 @@ public class RelaySubscriptionServiceImpl
 	@Override
 	@Transactional
 	public ApiResponse<RelaySubscriptionResponse> subscribe(RelaySubscribeRequest request) {
-		if (stripeCardCheckoutService.isConfigured()) {
+		if (paymentProviderFactory.anyConfigured()) {
 			throw new BusinessRuleException(
-					"Stripe is configured. Use POST /api/subscription/checkout to pay by card.");
+					"A payment provider is configured. Use POST /api/subscription/checkout with provider stripe or paddle.");
 		}
 		RelayUser user = requireCurrentUser();
 		RelaySubscriptionPlan plan = requireSupportedPlan(request.getPlan());
 		RelaySubscription saved = activatePlan(user, plan, null, null);
 		return ApiResponse.created(
-				"Subscription activated locally (Stripe not configured)",
+				"Subscription activated locally (no payment provider configured)",
 				subscriptionMapper.toDto(saved));
 	}
 
@@ -135,7 +157,8 @@ public class RelaySubscriptionServiceImpl
 	public ApiResponse<RelayCheckoutSessionResponse> createCheckout(RelaySubscribeRequest request) {
 		RelayUser user = requireCurrentUser();
 		RelaySubscriptionPlan plan = requireSupportedPlan(request.getPlan());
-		SessionCreateResult session = stripeCardCheckoutService.createEmbeddedCheckout(user, plan);
+		RelayPaymentCheckoutStrategy strategy = paymentProviderFactory.resolve(request.getProvider());
+		RelayCheckoutCreateResult session = strategy.createCheckout(user, plan);
 		return ApiResponse.ok(
 				"Checkout session created",
 				new RelayCheckoutSessionResponse(
@@ -143,18 +166,36 @@ public class RelaySubscriptionServiceImpl
 						session.clientSecret(),
 						session.publishableKey(),
 						session.plan(),
-						"embedded"));
+						session.mode(),
+						session.provider().wireName(),
+						session.checkoutUrl()));
 	}
 
 	@Override
 	@Transactional
 	public ApiResponse<RelaySubscriptionResponse> confirmCheckout(RelayConfirmCheckoutRequest request) {
 		RelayUser user = requireCurrentUser();
-		Session session = stripeCardCheckoutService.retrieveSession(request.getSessionId());
-		PaidCheckoutPayload payload = stripeCardCheckoutService.requirePaidPayload(session);
-		if (!payload.userId().equals(user.getId())) {
+		String sessionId = request.getSessionId() == null ? "" : request.getSessionId().trim();
+		if (sessionId.startsWith("txn_")) {
+			JsonNode transaction = paddleCheckoutService.getTransaction(sessionId);
+			RelayPaidCheckoutPayload payload = paddleCheckoutService.requirePaidPayload(transaction);
+			if (!payload.userId().equals(user.getId())) {
+				throw new BusinessRuleException("Checkout session does not belong to the current user.");
+			}
+			RelaySubscription saved = activateFromPaidCheckout(payload);
+			return ApiResponse.ok("Subscription activated", subscriptionMapper.toDto(saved));
+		}
+		Session session = stripeCardCheckoutService.retrieveSession(sessionId);
+		PaidCheckoutPayload stripePayload = stripeCardCheckoutService.requirePaidPayload(session);
+		if (!stripePayload.userId().equals(user.getId())) {
 			throw new BusinessRuleException("Checkout session does not belong to the current user.");
 		}
+		RelayPaidCheckoutPayload payload = new RelayPaidCheckoutPayload(
+				RelayPaymentProvider.STRIPE,
+				stripePayload.userId(),
+				stripePayload.plan(),
+				stripePayload.checkoutSessionId(),
+				stripePayload.stripeCustomerId());
 		RelaySubscription saved = activateFromPaidCheckout(payload);
 		return ApiResponse.ok("Subscription activated", subscriptionMapper.toDto(saved));
 	}
@@ -168,16 +209,67 @@ public class RelaySubscriptionServiceImpl
 			Session session = unwrapSession(event);
 			if (session != null) {
 				try {
-					PaidCheckoutPayload payload = stripeCardCheckoutService.requirePaidPayload(session);
+					PaidCheckoutPayload stripePayload = stripeCardCheckoutService.requirePaidPayload(session);
+					RelayPaidCheckoutPayload payload = new RelayPaidCheckoutPayload(
+							RelayPaymentProvider.STRIPE,
+							stripePayload.userId(),
+							stripePayload.plan(),
+							stripePayload.checkoutSessionId(),
+							stripePayload.stripeCustomerId());
 					activateFromPaidCheckout(payload);
 					return ApiResponse.ok("OK", Map.of("activated", true, "sessionId", session.getId()));
-				} catch (BusinessRuleException ex) {
+				}
+				catch (BusinessRuleException ex) {
 					log.info("Stripe webhook session not activated yet: {}", ex.getMessage());
 					return ApiResponse.ok("OK", Map.of("activated", false, "reason", ex.getMessage()));
 				}
 			}
 		}
 		return ApiResponse.ok("OK", Map.of("accepted", true, "type", type != null ? type : ""));
+	}
+
+	@Override
+	@Transactional
+	public ApiResponse<Map<String, Object>> handlePaddleWebhook(String rawBody, String paddleSignature) {
+		JsonNode root = paddleCheckoutService.parseAndVerifyWebhook(rawBody, paddleSignature);
+		String eventType = text(root, "event_type");
+		if (eventType == null) {
+			eventType = text(root, "eventType");
+		}
+		JsonNode data = root.path("data");
+		if ("transaction.completed".equals(eventType) || "transaction.paid".equals(eventType)) {
+			try {
+				RelayPaidCheckoutPayload payload = paddleCheckoutService.requirePaidPayload(data);
+				activateFromPaidCheckout(payload);
+				return ApiResponse.ok(
+						"OK",
+						Map.of(
+								"activated", true,
+								"provider", "paddle",
+								"sessionId", payload.providerCheckoutId() != null ? payload.providerCheckoutId() : ""));
+			}
+			catch (BusinessRuleException ex) {
+				log.info("Paddle webhook not activated yet: {}", ex.getMessage());
+				return ApiResponse.ok("OK", Map.of("activated", false, "reason", ex.getMessage()));
+			}
+		}
+		if ("subscription.activated".equals(eventType) || "subscription.created".equals(eventType)) {
+			try {
+				RelayPaidCheckoutPayload payload = resolvePaddleSubscriptionPayload(data);
+				activateFromPaidCheckout(payload);
+				return ApiResponse.ok(
+						"OK",
+						Map.of(
+								"activated", true,
+								"provider", "paddle",
+								"sessionId", payload.providerCheckoutId() != null ? payload.providerCheckoutId() : ""));
+			}
+			catch (BusinessRuleException ex) {
+				log.info("Paddle subscription webhook not activated yet: {}", ex.getMessage());
+				return ApiResponse.ok("OK", Map.of("activated", false, "reason", ex.getMessage()));
+			}
+		}
+		return ApiResponse.ok("OK", Map.of("accepted", true, "type", eventType != null ? eventType : ""));
 	}
 
 	@Override
@@ -215,25 +307,32 @@ public class RelaySubscriptionServiceImpl
 	@Override
 	@Transactional(readOnly = true)
 	public ApiResponse<RelayBillingMessageResponse> billingPortal() {
-		if (stripeCardCheckoutService.isConfigured()) {
+		List<String> enabled = paymentProviderFactory.enabledProviderNames();
+		if (!enabled.isEmpty()) {
 			return ApiResponse.ok(
 					"OK",
 					new RelayBillingMessageResponse(
-							"Card billing runs through Stripe Checkout. Cancel or resume from Connections, or pick a new plan to pay again."));
+							"Card billing runs through "
+									+ String.join(" or ", enabled)
+									+ ". Cancel or resume from Connections, or pick a new plan to pay again."));
 		}
 		return ApiResponse.ok(
 				"Billing portal not available yet",
 				new RelayBillingMessageResponse(
-						"Stripe is not configured. Set STRIPE_SECRET_KEY / STRIPE_PUBLISHABLE_KEY to enable card checkout."));
+						"No payment provider is configured. Set Stripe and/or Paddle credentials to enable checkout."));
 	}
 
-	private RelaySubscription activateFromPaidCheckout(PaidCheckoutPayload payload) {
+	private RelaySubscription activateFromPaidCheckout(RelayPaidCheckoutPayload payload) {
 		return subscriptionRepository
-				.findFirstByStripeSubscriptionId(payload.checkoutSessionId())
+				.findFirstByStripeSubscriptionId(payload.providerCheckoutId())
 				.orElseGet(() -> {
 					RelayUser user = userRepository.findById(payload.userId())
 							.orElseThrow(() -> new ResourceNotFoundException("User not found"));
-					return activatePlan(user, payload.plan(), payload.checkoutSessionId(), payload.stripeCustomerId());
+					return activatePlan(
+							user,
+							payload.plan(),
+							payload.providerCheckoutId(),
+							payload.providerCustomerId());
 				});
 	}
 
@@ -291,7 +390,8 @@ public class RelaySubscriptionServiceImpl
 					String sessionId = raw.substring(start, end);
 					try {
 						return stripeCardCheckoutService.retrieveSession(sessionId);
-					} catch (Exception ex) {
+					}
+					catch (Exception ex) {
 						log.warn("Failed to retrieve Checkout Session {}: {}", sessionId, ex.getMessage());
 					}
 				}
@@ -329,5 +429,55 @@ public class RelaySubscriptionServiceImpl
 			throw new InvalidSessionException("Not authenticated");
 		}
 		return principal.getId();
+	}
+
+	private RelayPaidCheckoutPayload resolvePaddleSubscriptionPayload(JsonNode subscription) {
+		String txnId = text(subscription, "transaction_id");
+		if (StringUtils.hasText(txnId)) {
+			try {
+				return paddleCheckoutService.requirePaidPayload(paddleCheckoutService.getTransaction(txnId));
+			}
+			catch (BusinessRuleException ex) {
+				log.info("Paddle subscription txn lookup skipped: {}", ex.getMessage());
+			}
+		}
+		JsonNode custom = subscription.path("custom_data");
+		String userIdRaw = text(custom, "user_id");
+		String planRaw = text(custom, "plan");
+		if (!StringUtils.hasText(userIdRaw) || !StringUtils.hasText(planRaw)) {
+			throw new BusinessRuleException("Paddle subscription custom_data is incomplete.");
+		}
+		RelaySubscriptionPlan plan;
+		try {
+			plan = RelaySubscriptionPlan.valueOf(planRaw.trim());
+		}
+		catch (IllegalArgumentException ex) {
+			throw new BusinessRuleException("Unknown plan in Paddle subscription custom_data: " + planRaw);
+		}
+		Long userId;
+		try {
+			userId = Long.parseLong(userIdRaw.trim());
+		}
+		catch (NumberFormatException ex) {
+			throw new BusinessRuleException("Invalid user_id in Paddle subscription custom_data.");
+		}
+		String providerRef = text(subscription, "id");
+		if (!StringUtils.hasText(providerRef)) {
+			providerRef = txnId;
+		}
+		return new RelayPaidCheckoutPayload(
+				RelayPaymentProvider.PADDLE,
+				userId,
+				plan,
+				providerRef,
+				text(subscription, "customer_id"));
+	}
+
+	private static String text(JsonNode node, String field) {
+		if (node == null || !node.has(field) || node.get(field).isNull()) {
+			return null;
+		}
+		String value = node.get(field).asText(null);
+		return StringUtils.hasText(value) ? value : null;
 	}
 }

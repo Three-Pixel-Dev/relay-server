@@ -34,6 +34,7 @@ import com.expnai.relay.domain.repository.RelaySectionRepository;
 import com.expnai.relay.domain.repository.RelaySourceProfileRepository;
 import com.expnai.relay.domain.repository.RelaySourceRepository;
 import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
+import com.expnai.relay.features.ai.AiProviderException;
 import com.expnai.relay.features.ai.ManuscriptLlmService;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.mapper.RelayProductMapper;
@@ -60,6 +61,7 @@ public class ManuscriptGenerationWorker {
 	private final RelayThreadMessageRepository threadMessageRepository;
 	private final PassageRetrievalService passageRetrievalService;
 	private final ManuscriptLlmService manuscriptLlmService;
+	private final ManuscriptBudgetService manuscriptBudgetService;
 	private final RelayProductMapper productMapper;
 	private final ProductSseHub productSseHub;
 	private final TransactionTemplate transactionTemplate;
@@ -75,7 +77,8 @@ public class ManuscriptGenerationWorker {
 		}
 		catch (Exception ex) {
 			log.error("Manuscript generation failed for product {}: {}", productId, ex.getMessage(), ex);
-			failStepGracefully(productId, "todo", ex.getMessage() != null
+			String code = ex instanceof AiProviderException aiEx ? aiEx.getErrorCode() : "STEP_ERROR";
+			failStepGracefully(productId, "todo", code, ex.getMessage() != null
 					? ex.getMessage()
 					: "Could not write manuscript section. Please try again.");
 		}
@@ -98,7 +101,8 @@ public class ManuscriptGenerationWorker {
 		}
 		catch (Exception ex) {
 			log.error("Section {} regeneration failed for product {}: {}", sectionId, productId, ex.getMessage(), ex);
-			failStepGracefully(productId, returnStatus, ex.getMessage() != null
+			String code = ex instanceof AiProviderException aiEx ? aiEx.getErrorCode() : "STEP_ERROR";
+			failStepGracefully(productId, returnStatus, code, ex.getMessage() != null
 					? ex.getMessage()
 					: "Could not regenerate section. Please try again.");
 		}
@@ -117,6 +121,7 @@ public class ManuscriptGenerationWorker {
 		List<String> progressLines = new ArrayList<>();
 		List<RelaySection> sections = ctx.sections();
 		int total = sections.size();
+		Set<Long> usedPassageIds = new LinkedHashSet<>(ctx.usedPassageIds());
 
 		for (int i = 0; i < total; i++) {
 			if (isProductCancelled(productId)) {
@@ -133,12 +138,13 @@ public class ManuscriptGenerationWorker {
 			publishLiveProduct(productId);
 
 			List<RetrievedPassage> passages = retrieveSectionPassages(
-					productId, ctx, sec, embedApiKey);
+					productId, ctx, sec, embedApiKey, usedPassageIds);
 
 			if (isProductCancelled(productId)) {
 				return;
 			}
 
+			List<String> previousSummaries = buildPreviousSectionSummaries(sections, sec.getId());
 			String body = manuscriptLlmService.writeSection(
 					chatApiKey,
 					ctx.product(),
@@ -148,13 +154,22 @@ public class ManuscriptGenerationWorker {
 					i,
 					total,
 					sections,
-					passages);
+					passages,
+					ctx.budget(),
+					previousSummaries);
 
 			if (isProductCancelled(productId)) {
 				return;
 			}
 
 			saveCompletedSection(productId, sec.getId(), body, passages);
+			sec.setText(body);
+			sec.setStatus(RelaySectionStatus.DONE);
+			for (RetrievedPassage p : passages) {
+				if (p.passageId() != null) {
+					usedPassageIds.add(p.passageId());
+				}
+			}
 
 			// Voice gate after section 1 if voice is not yet approved
 			boolean voiceApproved = Boolean.TRUE.equals(
@@ -223,11 +238,13 @@ public class ManuscriptGenerationWorker {
 		markSectionLive(target.getId());
 		publishLiveProduct(productId);
 
-		List<RetrievedPassage> passages = retrieveSectionPassages(productId, ctx, target, embedApiKey);
+		Set<Long> otherUsedPassageIds = loadUsedPassageIdsExcluding(sections, target.getId());
+		List<RetrievedPassage> passages = retrieveSectionPassages(productId, ctx, target, embedApiKey, otherUsedPassageIds);
 		if (isProductCancelled(productId)) {
 			return;
 		}
 
+		List<String> previousSummaries = buildPreviousSectionSummaries(sections, target.getId());
 		String body = manuscriptLlmService.writeSection(
 				chatApiKey,
 				ctx.product(),
@@ -237,7 +254,9 @@ public class ManuscriptGenerationWorker {
 				idx,
 				sections.size(),
 				sections,
-				passages);
+				passages,
+				ctx.budget(),
+				previousSummaries);
 
 		if (isProductCancelled(productId)) {
 			return;
@@ -273,9 +292,60 @@ public class ManuscriptGenerationWorker {
 					: null;
 			RelaySourceProfile profile = sourceProfileRepository.findByProductId(productId).orElse(null);
 			List<RelaySection> sections = sectionRepository.findByProductIdOrderBySortOrderAscIdAsc(productId);
-			long passageCount = passageRepository.countByProductId(productId);
-			return new ManuscriptContext(product, chosenPocket, profile, sections, passageCount);
+			List<RelaySource> sources = sourceRepository.findByProductIdOrderByCreatedAtAsc(productId);
+			List<RelayPassage> allPassages = passageRepository.findByProductIdOrderByIdAsc(productId);
+			ManuscriptBudgetService.ManuscriptBudget budget = !allPassages.isEmpty()
+					? manuscriptBudgetService.budgetFor(sources, allPassages, product.getProductType())
+					: null;
+			Set<Long> usedPassageIds = collectUsedPassageIds(sections, null);
+			return new ManuscriptContext(product, chosenPocket, profile, sections, allPassages.size(), budget, usedPassageIds);
 		});
+	}
+
+	private Set<Long> loadUsedPassageIdsExcluding(List<RelaySection> sections, Long excludeSectionId) {
+		return transactionTemplate.execute(status -> collectUsedPassageIds(sections, excludeSectionId));
+	}
+
+	private Set<Long> collectUsedPassageIds(List<RelaySection> sections, Long excludeSectionId) {
+		Set<Long> used = new LinkedHashSet<>();
+		if (sections == null || sections.isEmpty()) {
+			return used;
+		}
+		List<Long> doneIds = sections.stream()
+				.filter(s -> s.getStatus() == RelaySectionStatus.DONE)
+				.map(RelaySection::getId)
+				.filter(id -> id != null && !id.equals(excludeSectionId))
+				.toList();
+		if (doneIds.isEmpty()) {
+			return used;
+		}
+		for (RelayCitation c : citationRepository.findBySectionIdInOrderBySectionIdAscIdAsc(doneIds)) {
+			if (c.getPassage() != null && c.getPassage().getId() != null) {
+				used.add(c.getPassage().getId());
+			}
+		}
+		return used;
+	}
+
+	private static List<String> buildPreviousSectionSummaries(List<RelaySection> sections, Long excludeSectionId) {
+		if (sections == null || sections.isEmpty()) {
+			return List.of();
+		}
+		List<String> summaries = new ArrayList<>();
+		for (RelaySection s : sections) {
+			if (s == null || (excludeSectionId != null && excludeSectionId.equals(s.getId()))) {
+				continue;
+			}
+			if (s.getStatus() != RelaySectionStatus.DONE || s.getText() == null || s.getText().isBlank()) {
+				continue;
+			}
+			String compact = s.getText().replaceAll("\\s+", " ").trim();
+			if (compact.length() > 120) {
+				compact = compact.substring(0, 120) + "…";
+			}
+			summaries.add((s.getTitle() != null ? s.getTitle() : "Section") + ": " + compact);
+		}
+		return summaries;
 	}
 
 	private record ManuscriptContext(
@@ -283,7 +353,9 @@ public class ManuscriptGenerationWorker {
 			RelayPocket pocket,
 			RelaySourceProfile profile,
 			List<RelaySection> sections,
-			long passageCount
+			long passageCount,
+			ManuscriptBudgetService.ManuscriptBudget budget,
+			Set<Long> usedPassageIds
 	) {
 	}
 
@@ -291,7 +363,8 @@ public class ManuscriptGenerationWorker {
 			Long productId,
 			ManuscriptContext ctx,
 			RelaySection section,
-			String embedApiKey) {
+			String embedApiKey,
+			Set<Long> usedPassageIds) {
 		if (ctx.passageCount() <= 0 || embedApiKey == null || embedApiKey.isBlank()) {
 			return List.of();
 		}
@@ -306,13 +379,41 @@ public class ManuscriptGenerationWorker {
 			if (ctx.pocket() != null && ctx.pocket().getNiche() != null) {
 				q.append(ctx.pocket().getNiche());
 			}
-			return passageRetrievalService.retrieveWithApiKey(productId, q.toString().trim(), 8, embedApiKey, 4);
+			List<RetrievedPassage> candidates = passageRetrievalService.retrieveWithApiKey(
+					productId, q.toString().trim(), 16, embedApiKey, 4);
+			return filterUnusedPassages(candidates, usedPassageIds, 8);
 		}
 		catch (Exception ex) {
 			log.warn("RAG retrieval skipped for section {} on product {}: {}",
 					section.getId(), productId, ex.getMessage());
 			return List.of();
 		}
+	}
+
+	static List<RetrievedPassage> filterUnusedPassages(
+			List<RetrievedPassage> candidates,
+			Set<Long> usedPassageIds,
+			int limit) {
+		if (candidates == null || candidates.isEmpty()) {
+			return List.of();
+		}
+		int max = Math.max(1, limit);
+		if (usedPassageIds == null || usedPassageIds.isEmpty()) {
+			return candidates.size() <= max ? candidates : candidates.subList(0, max);
+		}
+		List<RetrievedPassage> unused = new ArrayList<>();
+		for (RetrievedPassage p : candidates) {
+			if (p != null && (p.passageId() == null || !usedPassageIds.contains(p.passageId()))) {
+				unused.add(p);
+				if (unused.size() >= max) {
+					break;
+				}
+			}
+		}
+		if (!unused.isEmpty()) {
+			return unused;
+		}
+		return candidates.size() <= max ? candidates : candidates.subList(0, max);
 	}
 
 	private void markSectionLive(Long sectionId) {
@@ -418,11 +519,18 @@ public class ManuscriptGenerationWorker {
 	}
 
 	private void failStepGracefully(Long productId, String fallbackStatus, String message) {
+		failStepGracefully(productId, fallbackStatus, "STEP_ERROR", message);
+	}
+
+	private void failStepGracefully(Long productId, String fallbackStatus, String errorCode, String message) {
 		String targetStatus = (fallbackStatus != null && !fallbackStatus.isBlank()) ? fallbackStatus : "todo";
+		String code = (errorCode != null && !errorCode.isBlank()) ? errorCode : "STEP_ERROR";
 		transactionTemplate.executeWithoutResult(status -> {
 			productRepository.findById(productId).ifPresent(product -> {
 				product.setStepProgress(null);
 				product.setStepStatus(targetStatus);
+				product.setLastErrorCode(code);
+				product.setLastErrorMessage(message);
 				productRepository.save(product);
 				saveThreadMessage(product, RelayThreadWho.RELAY, message);
 			});

@@ -98,7 +98,8 @@ public class GeminiImageClient {
 					}
 				}
 			}
-			throw new BusinessRuleException("Gemini image generation failed: " + primaryEx.getMessage());
+			log.error("Gemini image generation failed: {}", primaryEx.getMessage());
+			throw AiErrorClassifier.toException("Gemini", primaryEx);
 		}
 	}
 

@@ -86,13 +86,22 @@ public class RelayPartnersMapper {
 
 	public String fillTemplate(String template, RelayProspect prospect, int split, String yourName) {
 		String text = template != null ? template : "";
-		String first = firstName(prospect.getName());
+		String first = greetingFirstName(prospect);
 		String niche = prospect.getNiche() != null ? prospect.getNiche() : "your niche";
 		String nicheLower = niche.toLowerCase(Locale.ROOT);
 		String splitStr = split + "/" + (100 - split);
 		String name = yourName != null && !yourName.isBlank() ? yourName : "You";
 
-		text = text.replace("{{first_name}}", first);
+		if ("there".equals(first)) {
+			// Avoid awkward "there, your email list…" / "from me, there."
+			text = text.replace("{{first_name}}, ", "");
+			text = text.replace(", {{first_name}}.", ".");
+			text = text.replace("Hi {{first_name}}", "Hi there");
+			text = text.replace("{{first_name}}", "there");
+		}
+		else {
+			text = text.replace("{{first_name}}", first);
+		}
 		if (prospect.getNiche() == null || prospect.getNiche().isBlank()) {
 			text = text.replace("{{niche}} ", "");
 		}
@@ -105,11 +114,49 @@ public class RelayPartnersMapper {
 		return text;
 	}
 
-	private static String firstName(String name) {
+	/**
+	 * Real first name when we have one; otherwise "there" (never email local-part or handle).
+	 */
+	public static String greetingFirstName(RelayProspect prospect) {
+		if (prospect == null) {
+			return "there";
+		}
+		String name = prospect.getName();
 		if (name == null || name.isBlank()) {
 			return "there";
 		}
-		return name.trim().split("\\s+")[0];
+		String trimmed = name.trim();
+		String first = trimmed.split("\\s+")[0];
+
+		String emailLocal = emailLocalPart(prospect.getEmail());
+		if (emailLocal != null
+				&& (first.equalsIgnoreCase(emailLocal) || trimmed.equalsIgnoreCase(emailLocal))) {
+			return "there";
+		}
+
+		String handle = prospect.getHandle();
+		if (handle != null && !handle.isBlank()) {
+			String bare = handle.trim().replaceFirst("^@", "");
+			if (!bare.isEmpty()
+					&& (first.equalsIgnoreCase(bare)
+							|| trimmed.equalsIgnoreCase(bare)
+							|| trimmed.equalsIgnoreCase("@" + bare))) {
+				return "there";
+			}
+		}
+		return first;
+	}
+
+	private static String emailLocalPart(String email) {
+		if (email == null || email.isBlank()) {
+			return null;
+		}
+		String trimmed = email.trim();
+		int at = trimmed.indexOf('@');
+		if (at <= 0) {
+			return null;
+		}
+		return trimmed.substring(0, at);
 	}
 
 	private static String nullToEmpty(String value) {

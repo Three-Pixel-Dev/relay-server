@@ -64,36 +64,43 @@ public class RelayDistributePromoteReader {
 				continue;
 			}
 			String key = channel.getChannelType().trim().toLowerCase(Locale.ROOT);
-			boolean setting = isSettingUp(channel.getSettingsJson());
+			Map<String, Object> settings = parseSettings(channel.getSettingsJson());
+			boolean setting = isSettingUp(settings);
+			String note = settings.get("note") != null ? String.valueOf(settings.get("note")) : null;
 			map.put(key, new ChannelStateDto(
 					channel.isEnabled(),
 					setting ? Boolean.TRUE : null,
 					channel.getWeekNumber(),
-					channel.getClicks() != null ? channel.getClicks() : (channel.isEnabled() ? 0 : null)));
+					channel.getClicks() != null ? channel.getClicks() : (channel.isEnabled() ? 0 : null),
+					note));
 		}
 		return map;
 	}
 
-	private boolean isSettingUp(String settingsJson) {
+	private Map<String, Object> parseSettings(String settingsJson) {
 		if (settingsJson == null || settingsJson.isBlank()) {
-			return false;
+			return Map.of();
 		}
 		try {
 			Map<String, Object> parsed = objectMapper.readValue(
 					settingsJson, new TypeReference<Map<String, Object>>() {
 					});
-			if (parsed == null) {
-				return false;
-			}
-			Object value = parsed.get("setting");
-			if (value == null) {
-				value = parsed.get("settingUp");
-			}
-			return Boolean.TRUE.equals(value) || "true".equalsIgnoreCase(String.valueOf(value));
+			return parsed != null ? parsed : Map.of();
 		}
 		catch (Exception ignored) {
+			return Map.of();
+		}
+	}
+
+	private boolean isSettingUp(Map<String, Object> parsed) {
+		if (parsed == null || parsed.isEmpty()) {
 			return false;
 		}
+		Object value = parsed.get("setting");
+		if (value == null) {
+			value = parsed.get("settingUp");
+		}
+		return Boolean.TRUE.equals(value) || "true".equalsIgnoreCase(String.valueOf(value));
 	}
 
 	private PromoteStateDto toPromote(List<RelayPromoAsset> videos) {

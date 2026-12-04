@@ -129,6 +129,7 @@ public class RelayProductServiceImpl implements RelayProductService {
 	private final RelayAiCredentialService aiCredentialService;
 	private final AiPricingService aiPricingService;
 	private final ListingLlmService listingLlmService;
+	private final SourceQualityService sourceQualityService;
 	private final SourceIngestionWorker sourceIngestionWorker;
 	private final PocketGenerationWorker pocketGenerationWorker;
 	private final ProductTypePriceWorker productTypePriceWorker;
@@ -182,6 +183,7 @@ public class RelayProductServiceImpl implements RelayProductService {
 		product.setMode(mode);
 		product.setForElse(forElse);
 		product.setClientName(clientName);
+		product.setAuthorName(resolveDefaultAuthorName(forElse, clientName, user != null ? user.getName() : null));
 		product.setStage(RelayProductStage.BUILD);
 		product.setBuildStep(0);
 		product.setStepStatus("todo");
@@ -350,6 +352,47 @@ public class RelayProductServiceImpl implements RelayProductService {
 
 	@Override
 	@Transactional
+	public ApiResponse<RelayProductResponse> reingestSources(Long productId) {
+		RelayUser user = requireCurrentUser();
+		RelayProduct product = requireOwnedProductForUpdate(productId);
+		if (product.getStage() != RelayProductStage.BUILD || product.getBuildStep() != 0) {
+			throw new BusinessRuleException(
+					"Sources can only be re-read during Step 1 (Sources). Create a new product to rebuild sources for a product that has already moved past Step 1.");
+		}
+		if ("running".equals(product.getStepStatus())) {
+			return ApiResponse.ok("Reading sources", toResponse(product));
+		}
+		List<RelaySource> sources = sourceRepository.findByProductIdOrderByCreatedAtAsc(productId);
+		if (sources.isEmpty()) {
+			throw new BusinessRuleException("Add at least one source before re-reading.");
+		}
+
+		// Validate required AI keys before clearing existing profile or passages.
+		aiCredentialService.requireGeminiEmbeddingKey(user.getId());
+		aiCredentialService.requireChatModelKey(user.getId());
+
+		recordAudit(user, product, "PRODUCT_REINGEST_SOURCES", "User triggered deliberate source re-ingestion");
+		sourceProfileRepository.deleteHardByProductId(productId);
+		for (RelaySource source : sources) {
+			source.setStatus(RelaySourceStatus.PENDING);
+			source.setErrorMessage(null);
+			source.setYoutubeCoverageJson(null);
+			source.setInstagramPostCaptionsCount(null);
+			sourceRepository.save(source);
+		}
+		product.setQualityWarning(null);
+		product.setQualityOverride(false);
+		product.setLastErrorCode(null);
+		product.setLastErrorMessage(null);
+		product.setStepStatus("todo");
+		product.setStepProgress(null);
+		productRepository.saveAndFlush(product);
+
+		return proceed(productId);
+	}
+
+	@Override
+	@Transactional
 	public ApiResponse<RelayProductResponse> proceed(Long productId) {
 		RelayUser user = requireCurrentUser();
 		RelayProduct product = requireOwnedProductForUpdate(productId);
@@ -386,6 +429,8 @@ public class RelayProductServiceImpl implements RelayProductService {
 
 		// Server guard: persist Proceed audit event BEFORE any read or model call
 		recordAudit(user, product, "PRODUCT_PROCEED", "Proceed on step " + product.getBuildStep());
+		product.setLastErrorCode(null);
+		product.setLastErrorMessage(null);
 
 		if (product.getBuildStep() == 0) {
 			List<RelaySource> sources = sourceRepository.findByProductIdOrderByCreatedAtAsc(productId);
@@ -438,6 +483,11 @@ public class RelayProductServiceImpl implements RelayProductService {
 		}
 
 		if (product.getBuildStep() == 1) {
+			RelaySourceProfile step0Profile = sourceProfileRepository.findByProductId(productId).orElse(null);
+			if (step0Profile != null && !step0Profile.isViable()) {
+				throw new BusinessRuleException(
+						"These sources cannot support a paid digital product. Add a real content source (e.g. a document, transcript, or video) first.");
+			}
 			List<RelayPocket> existingPockets = pocketRepository.findByProductIdOrderByIdAsc(productId);
 			if (!existingPockets.isEmpty() && product.getChosenPocket() == null) {
 				if (!"review".equals(product.getStepStatus())) {
@@ -451,6 +501,8 @@ public class RelayProductServiceImpl implements RelayProductService {
 			final String chatKey = aiCredentialService.requireChatModelKey(user.getId());
 
 			product.setCancelled(false);
+			product.setLastErrorCode(null);
+			product.setLastErrorMessage(null);
 			product.setStepStatus("running");
 			product.setStepProgress("[\"Starting market research…\"]");
 			product = productRepository.saveAndFlush(product);
@@ -680,19 +732,23 @@ public class RelayProductServiceImpl implements RelayProductService {
 		}
 		if (product.getQualityWarning() != null
 				&& product.getQualityWarning().startsWith(SourceQualityService.NON_TEACHABLE_WARNING_PREFIX)) {
-			throw new BusinessRuleException("These sources cannot support a paid digital product. Add teachable sources first.");
+			throw new BusinessRuleException(
+					"These sources cannot support a paid digital product. Add a real content source (not an invoice, receipt, or CV) first.");
 		}
 
 		final String embedKey = aiCredentialService.requireGeminiEmbeddingKey(user.getId());
 		final String chatKey = aiCredentialService.requireChatModelKey(user.getId());
-		long totalPassages = passageRepository.countByProductId(productId);
-		String thinChip = "Built from thin sources (" + totalPassages + " passage" + (totalPassages == 1 ? "" : "s") + ")";
+		String thinChip = sourceQualityService.formatThinChip(
+				sourceRepository.findByProductIdOrderByCreatedAtAsc(productId),
+				passageRepository.findByProductIdOrderByIdAsc(productId));
+		String retainedWarning = SourceQualityService.retainAdvisoryOnContinue(
+				product.getQualityWarning(), thinChip);
 
 		recordAudit(user, product, "PRODUCT_QUALITY_CONTINUE", "Continued despite source quality gate on step 0");
 		saveThreadMessage(product, RelayThreadWho.YOU, "Continue anyway.");
 
 		product.setQualityOverride(true);
-		product.setQualityWarning(thinChip);
+		product.setQualityWarning(retainedWarning);
 		product.setCancelled(false);
 		product.setStepStatus("running");
 		product.setStepProgress("[\"Summarising niche, themes, voice and audience\"]");
@@ -1092,8 +1148,21 @@ public class RelayProductServiceImpl implements RelayProductService {
 				.orElseThrow(() -> new ResourceNotFoundException("Brand not generated yet."));
 
 		if (request != null) {
+			boolean productChanged = false;
 			if (request.getTitle() != null && !request.getTitle().isBlank()) {
-				brand.setTitle(request.getTitle().trim());
+				String nextTitle = request.getTitle().trim();
+				brand.setTitle(nextTitle);
+				product.setName(nextTitle.length() > 255 ? nextTitle.substring(0, 255) : nextTitle);
+				product.setAutoNamed(false);
+				productChanged = true;
+			}
+			if (request.getAuthorName() != null) {
+				String trimmedAuthor = request.getAuthorName().trim();
+				product.setAuthorName(trimmedAuthor.length() > 255 ? trimmedAuthor.substring(0, 255) : trimmedAuthor);
+				productChanged = true;
+			}
+			if (productChanged) {
+				productRepository.save(product);
 			}
 			// Palette index switching is intentionally disabled (AI generates custom palettes; use Suggest a change to regenerate)
 			if (request.getCover() != null) {
@@ -1104,6 +1173,16 @@ public class RelayProductServiceImpl implements RelayProductService {
 		}
 
 		return ApiResponse.ok("Brand updated", toResponse(product));
+	}
+
+	public static String resolveDefaultAuthorName(boolean forElse, String clientName, String userName) {
+		if (forElse && clientName != null && !clientName.isBlank()) {
+			return clientName.trim();
+		}
+		if (userName != null && !userName.isBlank()) {
+			return userName.trim();
+		}
+		return "";
 	}
 
 	@Override
