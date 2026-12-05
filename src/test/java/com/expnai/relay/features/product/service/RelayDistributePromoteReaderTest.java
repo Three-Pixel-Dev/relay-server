@@ -21,6 +21,7 @@ import com.expnai.relay.domain.enums.RelayPromoAssetType;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayMetricRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
+import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ChannelStateDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.MetricsDto;
@@ -33,6 +34,7 @@ class RelayDistributePromoteReaderTest {
 	private RelayChannelRepository channels;
 	private RelayPromoAssetRepository promoAssets;
 	private RelayMetricRepository metrics;
+	private MarketplaceClickRedirectService clickRedirect;
 	private RelayDistributePromoteReader reader;
 
 	@BeforeEach
@@ -40,7 +42,9 @@ class RelayDistributePromoteReaderTest {
 		channels = mock(RelayChannelRepository.class);
 		promoAssets = mock(RelayPromoAssetRepository.class);
 		metrics = mock(RelayMetricRepository.class);
-		reader = new RelayDistributePromoteReader(channels, promoAssets, metrics, new ObjectMapper());
+		clickRedirect = mock(MarketplaceClickRedirectService.class);
+		reader = new RelayDistributePromoteReader(
+				channels, promoAssets, metrics, clickRedirect, new ObjectMapper());
 	}
 
 	@Test

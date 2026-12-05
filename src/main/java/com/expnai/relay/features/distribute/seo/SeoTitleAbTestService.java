@@ -26,6 +26,7 @@ import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayListingRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
+import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
 import com.expnai.relay.features.distribute.config.DistributeSeoProperties;
 import com.expnai.relay.features.whop.client.WhopApiClient;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -51,6 +52,7 @@ public class SeoTitleAbTestService {
 	private final RelayServiceConnectionRepository connectionRepository;
 	private final CredentialEncryptionService credentialEncryptionService;
 	private final WhopApiClient whopApiClient;
+	private final MarketplaceClickRedirectService marketplaceClickRedirectService;
 	private final ObjectMapper objectMapper;
 
 	@Transactional
@@ -95,12 +97,13 @@ public class SeoTitleAbTestService {
 		settings.put("window", window.toString());
 		settings.put("windowDays", Math.max(1, (int) Math.ceil(window.toHours() / 24.0)));
 		settings.put("status", "testing");
+		attachClickUrl(channel, settings);
 
 		String titleA = variantTitle(settings, "A");
 		activateVariant(settings, "A");
 		applyListingTitle(channel.getProduct(), titleA);
 		settings.put("note", "Title A live. Testing for " + humanWindow(window)
-				+ " — switches to B at mid-window, then keeps the winner.");
+				+ " — switches to B at mid-window, then keeps the winner. Track clicks via clickUrl.");
 		channel.setSettingsJson(writeJson(settings));
 		channelRepository.save(channel);
 		log.info("SEO title A/B started channelId={} window={} endsAt={}",
@@ -298,6 +301,17 @@ public class SeoTitleAbTestService {
 		}
 		Object note = settings.get("note");
 		return note != null ? String.valueOf(note) : null;
+	}
+
+	private void attachClickUrl(RelayChannel channel, Map<String, Object> settings) {
+		if (channel.getId() == null) {
+			return;
+		}
+		String clickUrl = marketplaceClickRedirectService.publicTrackUrl(channel.getId());
+		if (clickUrl != null) {
+			settings.put("clickUrl", clickUrl);
+		}
+		settings.put("clickPath", MarketplaceClickRedirectService.relativeTrackPath(channel.getId()));
 	}
 
 	private static String humanWindow(Duration window) {

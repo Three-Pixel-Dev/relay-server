@@ -1,0 +1,139 @@
+package com.expnai.relay.features.distribute.click;
+
+import java.net.URI;
+import java.util.Locale;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import com.expnai.relay.domain.entity.RelayChannel;
+import com.expnai.relay.domain.entity.RelayProduct;
+import com.expnai.relay.domain.entity.RelayWhopProduct;
+import com.expnai.relay.domain.repository.RelayChannelRepository;
+import com.expnai.relay.domain.repository.RelayWhopProductRepository;
+
+/**
+ * Public hop for Marketplace SEO A/B: {@code GET /api/go/{channelId}} increments
+ * {@link RelayChannel#getClicks()} then 302s to the product's Whop checkout URL.
+ */
+@Service
+public class MarketplaceClickRedirectService {
+
+	private static final Logger log = LoggerFactory.getLogger(MarketplaceClickRedirectService.class);
+
+	private final RelayChannelRepository channelRepository;
+	private final RelayWhopProductRepository whopProductRepository;
+	private final String publicApiUrl;
+
+	public MarketplaceClickRedirectService(
+			RelayChannelRepository channelRepository,
+			RelayWhopProductRepository whopProductRepository,
+			@Value("${relay.public-api-url:}") String publicApiUrl) {
+		this.channelRepository = channelRepository;
+		this.whopProductRepository = whopProductRepository;
+		this.publicApiUrl = publicApiUrl;
+	}
+
+	/**
+	 * Absolute tracked URL for a channel, e.g. {@code https://portal.relayguy.com/api/go/42}.
+	 * Null when {@code RELAY_PUBLIC_API_URL} is unset.
+	 */
+	public String publicTrackUrl(Long channelId) {
+		if (channelId == null) {
+			return null;
+		}
+		String base = normalizeBase(publicApiUrl);
+		if (base == null) {
+			return null;
+		}
+		return base + "/api/go/" + channelId;
+	}
+
+	/** Relative path always available for local/manual checks. */
+	public static String relativeTrackPath(Long channelId) {
+		if (channelId == null) {
+			return null;
+		}
+		return "/api/go/" + channelId;
+	}
+
+	@Transactional
+	public ResponseEntity<Void> redirect(Long channelId) {
+		if (channelId == null) {
+			return ResponseEntity.notFound().build();
+		}
+
+		RelayChannel channel = channelRepository.findById(channelId).orElse(null);
+		if (channel == null) {
+			return ResponseEntity.notFound().build();
+		}
+
+		String type = channel.getChannelType() != null
+				? channel.getChannelType().toLowerCase(Locale.ROOT)
+				: "";
+		if (!"seo".equals(type)) {
+			return ResponseEntity.notFound().build();
+		}
+
+		if (!channel.isEnabled()) {
+			return ResponseEntity.status(HttpStatus.GONE).build();
+		}
+
+		String checkout = resolveCheckoutUrl(channel);
+		if (!StringUtils.hasText(checkout) || !isSafeHttpUrl(checkout)) {
+			log.warn("Marketplace click redirect missing checkout channelId={}", channelId);
+			return ResponseEntity.notFound().build();
+		}
+
+		int updated = channelRepository.incrementClicks(channelId);
+		if (updated == 0) {
+			return ResponseEntity.status(HttpStatus.GONE).build();
+		}
+
+		log.info("Marketplace click tracked channelId={} → {}", channelId, checkout);
+		return ResponseEntity.status(HttpStatus.FOUND)
+				.header(HttpHeaders.LOCATION, checkout.trim())
+				.build();
+	}
+
+	private String resolveCheckoutUrl(RelayChannel channel) {
+		RelayProduct product = channel.getProduct();
+		if (product == null || product.getId() == null) {
+			return null;
+		}
+		return whopProductRepository.findByProductId(product.getId())
+				.map(RelayWhopProduct::getCheckoutUrl)
+				.filter(StringUtils::hasText)
+				.map(String::trim)
+				.orElse(null);
+	}
+
+	private static String normalizeBase(String raw) {
+		if (raw == null) {
+			return null;
+		}
+		String url = raw.trim();
+		if (url.isEmpty() || !url.startsWith("http")) {
+			return null;
+		}
+		return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
+	}
+
+	private static boolean isSafeHttpUrl(String url) {
+		try {
+			URI uri = URI.create(url.trim());
+			String scheme = uri.getScheme();
+			return "https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme);
+		}
+		catch (Exception ex) {
+			return false;
+		}
+	}
+}

@@ -17,6 +17,7 @@ import com.expnai.relay.domain.enums.RelayPromoAssetType;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayMetricRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
+import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ChannelStateDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoteStateDto;
@@ -45,6 +46,7 @@ public class RelayDistributePromoteReader {
 	private final RelayChannelRepository channelRepository;
 	private final RelayPromoAssetRepository promoAssetRepository;
 	private final RelayMetricRepository metricRepository;
+	private final MarketplaceClickRedirectService marketplaceClickRedirectService;
 	private final ObjectMapper objectMapper;
 
 	@Transactional(readOnly = true)
@@ -67,12 +69,20 @@ public class RelayDistributePromoteReader {
 			Map<String, Object> settings = parseSettings(channel.getSettingsJson());
 			boolean setting = isSettingUp(settings);
 			String note = settings.get("note") != null ? String.valueOf(settings.get("note")) : null;
+			String clickUrl = null;
+			if ("seo".equals(key) && channel.isEnabled() && channel.getId() != null) {
+				clickUrl = marketplaceClickRedirectService.publicTrackUrl(channel.getId());
+				if (clickUrl == null && settings.get("clickUrl") != null) {
+					clickUrl = String.valueOf(settings.get("clickUrl"));
+				}
+			}
 			map.put(key, new ChannelStateDto(
 					channel.isEnabled(),
 					setting ? Boolean.TRUE : null,
 					channel.getWeekNumber(),
 					channel.getClicks() != null ? channel.getClicks() : (channel.isEnabled() ? 0 : null),
-					note));
+					note,
+					clickUrl));
 		}
 		return map;
 	}
