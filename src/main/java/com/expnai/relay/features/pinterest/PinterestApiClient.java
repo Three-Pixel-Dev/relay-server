@@ -259,8 +259,21 @@ public class PinterestApiClient {
 	}
 
 	private static String mapError(int status, String body) {
-		if (status == 401 || status == 403) {
+		String lower = body == null ? "" : body.toLowerCase();
+		// App-level restriction (HTTP 403 code 6410) — reconnect alone will not fix this.
+		if (status == 403 && (lower.contains("6410")
+				|| lower.contains("pinner data")
+				|| lower.contains("pinner_data_access"))) {
+			return "Pinterest blocked board/pin access for this app (pinner data). "
+					+ "Connect a Pinterest Business account, request pinner-data access in the developer console, "
+					+ "then disconnect and reconnect in Connections.";
+		}
+		if (status == 401) {
 			return "Pinterest rejected the token. Reconnect in Connections.";
+		}
+		if (status == 403) {
+			return "Pinterest denied this action (missing scope or app access). "
+					+ "Check boards:write / pins:write in the developer console, then reconnect in Connections.";
 		}
 		if (status == 429) {
 			return "Pinterest rate limit hit. Try again shortly.";
