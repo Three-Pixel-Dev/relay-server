@@ -282,10 +282,16 @@ public record RelayProductResponse(
 			Boolean setting,
 			Integer week,
 			Integer clicks,
-			String note
+			String note,
+			/** Public track URL for Marketplace SEO ({@code /api/go/{channelId}}); null for other channels. */
+			String clickUrl
 	) {
 		public ChannelStateDto(Boolean on, Boolean setting, Integer week, Integer clicks) {
-			this(on, setting, week, clicks, null);
+			this(on, setting, week, clicks, null, null);
+		}
+
+		public ChannelStateDto(Boolean on, Boolean setting, Integer week, Integer clicks, String note) {
+			this(on, setting, week, clicks, note, null);
 		}
 	}
 

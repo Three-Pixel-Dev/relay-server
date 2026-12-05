@@ -33,6 +33,7 @@ import com.expnai.relay.domain.repository.RelayMetricRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.beehiiv.BeehiivClient;
+import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
 import com.expnai.relay.features.distribute.discovery.RelayDiscoveryService;
 import com.expnai.relay.features.distribute.seo.SeoTitleAbTestService;
 import com.expnai.relay.features.pinterest.PinterestApiClient;
@@ -92,6 +93,7 @@ public class DistributeOutboundWorker {
 	private final BeehiivClient beehiivClient;
 	private final RelayDiscoveryService discoveryService;
 	private final SeoTitleAbTestService seoTitleAbTestService;
+	private final MarketplaceClickRedirectService marketplaceClickRedirectService;
 	private final ObjectMapper objectMapper;
 	private final TransactionTemplate transactionTemplate;
 	private final CredentialEncryptionService credentialEncryptionService;
@@ -151,6 +153,10 @@ public class DistributeOutboundWorker {
 				? String.valueOf(settings.get("note"))
 				: "Title A/B running.";
 
+		String clickUrl = marketplaceClickRedirectService.publicTrackUrl(channel.getId());
+		if (clickUrl == null && settings.get("clickUrl") != null) {
+			clickUrl = String.valueOf(settings.get("clickUrl"));
+		}
 		List<Map<String, Object>> actions = (List<Map<String, Object>>) payload.getOrDefault("actions", List.of());
 		List<Map<String, Object>> updated = new ArrayList<>();
 		for (Map<String, Object> action : actions) {
@@ -160,12 +166,18 @@ public class DistributeOutboundWorker {
 				next.put("scheduledAt", Instant.now().toString());
 				next.put("abTest", ab);
 				next.put("note", abNote);
+				if (clickUrl != null) {
+					next.put("clickUrl", clickUrl);
+				}
 			}
 			updated.add(next);
 		}
 		payload.put("actions", updated);
 		payload.put("posted", true);
 		payload.put("note", abNote);
+		if (clickUrl != null) {
+			payload.put("clickUrl", clickUrl);
+		}
 		batch.setPostedAt(Instant.now());
 		batch.setItemsJson(writeJson(payload));
 		batchRepository.save(batch);

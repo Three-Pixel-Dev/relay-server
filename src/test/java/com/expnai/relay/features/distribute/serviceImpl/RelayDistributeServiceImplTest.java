@@ -88,6 +88,7 @@ class RelayDistributeServiceImplTest {
 				new PinterestProperties(),
 				mock(BeehiivClient.class),
 				new com.expnai.relay.features.distribute.config.DistributeSeoProperties(),
+				mock(com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService.class),
 				new ObjectMapper());
 		outboundWorker = mock(DistributeOutboundWorker.class);
 		doNothing().when(outboundWorker).processBatchAsync(anyLong(), anyLong());
