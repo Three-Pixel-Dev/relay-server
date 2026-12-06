@@ -19,9 +19,13 @@ import com.expnai.relay.domain.repository.RelayMetricRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ChannelStateDto;
-import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoteStateDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoPinDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoVideoDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromotePinsDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoteStateDto;
+import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import lombok.RequiredArgsConstructor;
@@ -36,11 +40,12 @@ public class RelayDistributePromoteReader {
 
 	/**
 	 * Real spend estimates for Wan 3.0 text-to-video at 480p (Higgsfield list floor
-	 * $0.038/s × 20s). Ten Shorts ≈ $7.60 — close to the prototype ~$7 hint.
+	 * $0.038/s x 20s). Ten Shorts ~= $7.60 — close to the prototype ~$7 hint.
 	 */
 	public static final BigDecimal PROMOTE_FIRST_VIDEO_USD = new BigDecimal("0.76");
 	public static final BigDecimal PROMOTE_REMAINING_USD = new BigDecimal("6.84");
 	public static final BigDecimal PROMOTE_TOTAL_ESTIMATE_USD = new BigDecimal("7.60");
+	private static final int MAX_PIN_SAMPLES = 6;
 
 	private final RelayChannelRepository channelRepository;
 	private final RelayPromoAssetRepository promoAssetRepository;
@@ -51,8 +56,11 @@ public class RelayDistributePromoteReader {
 	public RelayProductResponse enrich(RelayProductResponse response, Long productId) {
 		Map<String, ChannelStateDto> distribute = toDistribute(
 				channelRepository.findByProductIdOrderByIdAsc(productId));
-		PromoteStateDto promote = toPromote(
-				promoAssetRepository.findByProductIdAndAssetTypeOrderByIdAsc(productId, RelayPromoAssetType.VIDEO));
+		List<RelayPromoAsset> videos = promoAssetRepository
+				.findByProductIdAndAssetTypeOrderByIdAsc(productId, RelayPromoAssetType.VIDEO);
+		List<RelayPromoAsset> pins = promoAssetRepository
+				.findByProductIdAndAssetTypeOrderByIdAsc(productId, RelayPromoAssetType.IMAGE);
+		PromoteStateDto promote = toPromote(productId, videos, pins);
 		int[] leadVisit = sumLeadsVisits(metricRepository.findByProductId(productId));
 		return response.withDistributePromote(distribute, promote, leadVisit[0], leadVisit[1]);
 	}
@@ -103,14 +111,18 @@ public class RelayDistributePromoteReader {
 		return Boolean.TRUE.equals(value) || "true".equalsIgnoreCase(String.valueOf(value));
 	}
 
-	private PromoteStateDto toPromote(List<RelayPromoAsset> videos) {
+	private PromoteStateDto toPromote(Long productId, List<RelayPromoAsset> videos, List<RelayPromoAsset> pins) {
+		PromotePinsDto pinsDto = toPins(productId, pins);
 		if (videos == null || videos.isEmpty()) {
 			return new PromoteStateDto(
 					List.of(),
 					"todo",
 					false,
 					PROMOTE_TOTAL_ESTIMATE_USD,
-					PROMOTE_FIRST_VIDEO_USD);
+					PROMOTE_FIRST_VIDEO_USD,
+					null,
+					null,
+					pinsDto);
 		}
 		List<PromoVideoDto> videoDtos = videos.stream()
 				.map(asset -> new PromoVideoDto(
@@ -130,7 +142,61 @@ public class RelayDistributePromoteReader {
 		if ("done".equals(status) || scheduled) {
 			estimate = null;
 		}
-		return new PromoteStateDto(videoDtos, status, scheduled, estimate, nextSpend);
+		String groundingSummary = extractGroundingSummary(videos);
+		String lastError = videos.stream()
+				.map(RelayPromoAsset::getErrorMessage)
+				.filter(m -> m != null && !m.isBlank())
+				.reduce((first, second) -> second)
+				.orElse(null);
+
+		return new PromoteStateDto(videoDtos, status, scheduled, estimate, nextSpend, groundingSummary, lastError, pinsDto);
+	}
+
+	private PromotePinsDto toPins(Long productId, List<RelayPromoAsset> pins) {
+		if (pins == null || pins.isEmpty()) {
+			return new PromotePinsDto(0, 0, 0, "todo", List.of());
+		}
+		int ready = 0;
+		int running = 0;
+		for (RelayPromoAsset pin : pins) {
+			if (pin.getStatus() == RelayPromoAssetStatus.DONE || pin.getStatus() == RelayPromoAssetStatus.SCHEDULED) {
+				ready++;
+			}
+			else if (pin.getStatus() == RelayPromoAssetStatus.RUNNING) {
+				running++;
+			}
+		}
+		String pinStatus = running > 0 ? "running" : (ready > 0 ? "ready" : "todo");
+		List<PromoPinDto> samples = pins.stream()
+				.filter(p -> p.getId() != null)
+				.limit(MAX_PIN_SAMPLES)
+				.map(p -> new PromoPinDto(
+						String.valueOf(p.getId()),
+						p.getTitle() != null ? p.getTitle() : "Pin graphic",
+						"/api/products/" + productId + "/promote/pins/" + p.getId(),
+						p.getCaption(),
+						videoStatus(p.getStatus())))
+				.toList();
+		return new PromotePinsDto(pins.size(), ready, running, pinStatus, samples);
+	}
+
+	private String extractGroundingSummary(List<RelayPromoAsset> videos) {
+		for (RelayPromoAsset asset : videos) {
+			String raw = asset.getSourceMediaJson();
+			if (raw == null || raw.isBlank()) {
+				continue;
+			}
+			try {
+				JsonNode node = objectMapper.readTree(raw);
+				String summary = node.path("summary").asText("").trim();
+				if (!summary.isEmpty()) {
+					return summary;
+				}
+			}
+			catch (Exception ignored) {
+			}
+		}
+		return null;
 	}
 
 	private static String videoStatus(RelayPromoAssetStatus status) {
@@ -143,19 +209,12 @@ public class RelayDistributePromoteReader {
 		return status.getCode().toLowerCase(Locale.ROOT);
 	}
 
-	/** Hide in-flight Higgsfield request ids; only expose completed https video URLs. */
+	/** Strictly expose only completed playable HTTPS video URLs to the frontend. */
 	private static String publicVideoUrl(String url) {
-		if (url == null || url.isBlank()) {
+		if (!HiggsfieldClient.isPlayableHttpsUrl(url)) {
 			return null;
 		}
-		String trimmed = url.trim();
-		if (trimmed.startsWith("higgsfield:")) {
-			return null;
-		}
-		if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-			return trimmed;
-		}
-		return null;
+		return url.trim();
 	}
 
 	private static String promoteStatus(List<RelayPromoAsset> videos) {

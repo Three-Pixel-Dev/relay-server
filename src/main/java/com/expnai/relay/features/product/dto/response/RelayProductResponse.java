@@ -302,15 +302,47 @@ public record RelayProductResponse(
 	}
 
 	@JsonInclude(JsonInclude.Include.NON_NULL)
+	public record PromoPinDto(
+			String id,
+			String title,
+			String url,
+			String caption,
+			String status
+	) {
+	}
+
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	public record PromotePinsDto(
+			int total,
+			int ready,
+			int running,
+			String status,
+			List<PromoPinDto> samples
+	) {
+	}
+
+	@JsonInclude(JsonInclude.Include.NON_NULL)
 	public record PromoteStateDto(
 			List<PromoVideoDto> videos,
 			String status,
 			boolean scheduled,
 			BigDecimal estimateUsd,
-			BigDecimal nextSpendUsd
+			BigDecimal nextSpendUsd,
+			String groundingSummary,
+			String lastError,
+			PromotePinsDto pins
 	) {
 		public PromoteStateDto(List<PromoVideoDto> videos, String status, boolean scheduled) {
-			this(videos, status, scheduled, null, null);
+			this(videos, status, scheduled, null, null, null, null, null);
+		}
+
+		public PromoteStateDto(
+				List<PromoVideoDto> videos,
+				String status,
+				boolean scheduled,
+				BigDecimal estimateUsd,
+				BigDecimal nextSpendUsd) {
+			this(videos, status, scheduled, estimateUsd, nextSpendUsd, null, null, null);
 		}
 	}
 

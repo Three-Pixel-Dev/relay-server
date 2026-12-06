@@ -3,7 +3,6 @@ package com.expnai.relay.features.promote.worker;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 import org.slf4j.Logger;
@@ -18,6 +17,7 @@ import com.expnai.relay.domain.enums.RelayPromoAssetStatus;
 import com.expnai.relay.domain.enums.RelayServiceStatus;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
+import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient;
 import com.expnai.relay.features.reach.ReachPublishClient;
 import com.expnai.relay.features.reach.ReachTokenStore;
 import com.expnai.relay.features.reach.ReachTokenStore.Tokens;
@@ -28,7 +28,12 @@ import lombok.RequiredArgsConstructor;
 
 /**
  * Posts at most one due scheduled Short per tick to each connected reach platform.
- * Nothing posts until {@code promote/schedule} sets {@code scheduledFor}.
+ * <p>
+ * Invariants:
+ * - Nothing posts until {@code promote/schedule} sets {@code status=SCHEDULED} and {@code scheduledFor}.
+ * - Partial-success semantics: per-platform results are preserved in {@code postResultsJson}. Platforms that
+ *   already succeeded are never posted twice; if any connected platform fails, {@code postedAt} remains null
+ *   so later ticks retry ONLY the failed or missing platforms.
  */
 @Service
 @RequiredArgsConstructor
@@ -56,13 +61,17 @@ public class PromoteScheduleWorker {
 		transactionTemplate.executeWithoutResult(status -> postAsset(asset.getId()));
 	}
 
-	private void postAsset(Long assetId) {
+	void postAsset(Long assetId) {
 		RelayPromoAsset asset = promoAssetRepository.findById(assetId).orElse(null);
-		if (asset == null || asset.getPostedAt() != null || asset.getUrl() == null) {
+		if (asset == null
+				|| asset.getStatus() != RelayPromoAssetStatus.SCHEDULED
+				|| asset.getScheduledFor() == null
+				|| asset.getPostedAt() != null
+				|| asset.getUrl() == null) {
 			return;
 		}
-		if (!asset.getUrl().startsWith("http://") && !asset.getUrl().startsWith("https://")) {
-			log.warn("Promo asset {} has no https video URL yet; skipping post", assetId);
+		if (!HiggsfieldClient.isPlayableHttpsUrl(asset.getUrl())) {
+			log.warn("Promo asset {} has no playable https video URL yet; skipping post", assetId);
 			return;
 		}
 		Long userId = asset.getProduct() != null && asset.getProduct().getUser() != null
@@ -71,22 +80,28 @@ public class PromoteScheduleWorker {
 		if (userId == null) {
 			return;
 		}
+
 		Map<String, Object> results = readResults(asset.getPostResultsJson());
 		String title = asset.getTitle() != null ? asset.getTitle() : "Relay Short";
 		String caption = title + "\n\nutm_source=relay&utm_medium=promote&utm_campaign=schedule";
-		boolean anySuccess = false;
+
+		int connectedCount = 0;
+		int succeededCount = 0;
+		boolean anyFailed = false;
 
 		for (String platform : PLATFORMS) {
-			if (results.containsKey(platform) && !String.valueOf(results.get(platform)).startsWith("err:")) {
-				anySuccess = true;
-				continue;
-			}
 			var connOpt = connectionRepository
 					.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
 							userId, platform, RelayServiceStatus.CONNECTED);
 			if (connOpt.isEmpty()) {
 				continue;
 			}
+			connectedCount++;
+			if (isPlatformSucceeded(results, platform)) {
+				succeededCount++;
+				continue;
+			}
+
 			RelayServiceConnection conn = connOpt.get();
 			try {
 				Tokens tokens = tokenStore.require(conn);
@@ -96,21 +111,33 @@ public class PromoteScheduleWorker {
 					case "instagram" -> publishClient.publishInstagram(tokens, caption, asset.getUrl());
 					default -> null;
 				};
-				results.put(platform, externalId != null ? externalId : "ok");
-				anySuccess = true;
+				results.put(platform, externalId != null && !externalId.isBlank() ? externalId : "ok");
+				succeededCount++;
 				log.info("Posted promo asset {} to {} as {}", assetId, platform, externalId);
 			}
 			catch (Exception ex) {
 				results.put(platform, "err:" + truncate(ex.getMessage(), 180));
-				log.warn("Post promo asset {} to {} failed: {}", assetId, platform, ex.getMessage());
+				anyFailed = true;
+				log.warn("Post promo asset {} to {} failed (will retry failed platform): {}",
+						assetId, platform, ex.getMessage());
 			}
 		}
 
 		asset.setPostResultsJson(writeResults(results));
-		if (anySuccess) {
+		// Mark fully posted ONLY when every connected platform succeeded; partial failures keep
+		// postedAt=null so later ticks retry only the failed/missing platforms without duplicating successes.
+		if (connectedCount > 0 && succeededCount == connectedCount && !anyFailed) {
 			asset.setPostedAt(Instant.now());
 		}
 		promoAssetRepository.save(asset);
+	}
+
+	private static boolean isPlatformSucceeded(Map<String, Object> results, String platform) {
+		if (!results.containsKey(platform) || results.get(platform) == null) {
+			return false;
+		}
+		String val = String.valueOf(results.get(platform)).trim();
+		return !val.isEmpty() && !val.startsWith("err:");
 	}
 
 	private Map<String, Object> readResults(String json) {

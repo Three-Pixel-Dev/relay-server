@@ -97,6 +97,13 @@ Details: [docs/token-encryption.md](docs/token-encryption.md) (key generation, b
 - Buyer file downloads require Whop OAuth 2.1 + PKCE sign-in and server-side entitlement verification (`GET /api/v1/users/{id}/access/{resource_id}`). Legacy `/api/public/deliveries/{token}` links route existing buyers through sign-in recovery instead of serving files directly.
 - Details, required OAuth/API permissions, known limitations, and the client demo checklist: [docs/whop-publishing.md](docs/whop-publishing.md).
 
+## Promote (Higgsfield Shorts, pins & scheduling)
+
+- Promo Shorts are grounded in the product's cover + up to 3 representative interior pages (`PromoteMediaSelector`), enforce the first-video approval gate (`start` → `GATE` → `approve` remaining 9 → `schedule`), and only expose playable `https://` URLs.
+- Pinterest pin graphics (`IMAGE` promo assets, 40 vertical 2:3 PNGs) are generated when Pinterest is turned on in Distribute (or via `POST /api/products/{id}/promote/pins/generate`).
+- Scheduled posting (`PromoteScheduleWorker`) uses partial-failure retry semantics: successful platforms are kept and never duplicated; failed platforms retry on later ticks.
+- Details, credential format, and troubleshooting checklist: [docs/promote-higgsfield.md](docs/promote-higgsfield.md).
+
 ## Deploy (GCP VM)
 
 See [docs/deploy-gcp.md](docs/deploy-gcp.md) for JAR + GitHub Actions SSH deploy (Tobu-style).  

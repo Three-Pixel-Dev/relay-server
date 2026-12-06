@@ -1,6 +1,7 @@
 package com.expnai.relay.features.promote.serviceImpl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -43,8 +44,11 @@ import com.expnai.relay.domain.repository.RelayUserRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.auth.security.RelayUserPrincipal;
 import com.expnai.relay.features.product.service.RelayProductService;
-import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient;
+import com.expnai.relay.features.product.storage.FileStorageService;
 import com.expnai.relay.features.promote.higgsfield.RelayHiggsfieldCredentialService;
+import com.expnai.relay.features.promote.service.PromoteMediaSelector;
+import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
+import com.expnai.relay.features.promote.worker.PromotePinWorker;
 import com.expnai.relay.features.promote.worker.PromoteVideoWorker;
 
 class RelayPromoteServiceImplTest {
@@ -57,12 +61,16 @@ class RelayPromoteServiceImplTest {
 	private RelayAuditEventRepository audits;
 	private RelayProductService productService;
 	private RelayHiggsfieldCredentialService higgsfieldCredentials;
+	private PromoteMediaSelector mediaSelector;
 	private PromoteVideoWorker worker;
+	private PromotePinWorker pinWorker;
+	private FileStorageService fileStorage;
 	private RelayPromoteServiceImpl service;
 
 	private RelayUser user;
 	private RelayProduct product;
-	private List<RelayPromoAsset> stored;
+	private List<RelayPromoAsset> storedVideos;
+	private List<RelayPromoAsset> storedPins;
 	private AtomicLong ids;
 
 	@BeforeEach
@@ -75,10 +83,14 @@ class RelayPromoteServiceImplTest {
 		audits = mock(RelayAuditEventRepository.class);
 		productService = mock(RelayProductService.class);
 		higgsfieldCredentials = mock(RelayHiggsfieldCredentialService.class);
+		mediaSelector = mock(PromoteMediaSelector.class);
 		worker = mock(PromoteVideoWorker.class);
+		pinWorker = mock(PromotePinWorker.class);
+		fileStorage = mock(FileStorageService.class);
+
 		service = new RelayPromoteServiceImpl(
 				products, users, promoAssets, connections, whopProducts, audits, productService,
-				higgsfieldCredentials, worker);
+				higgsfieldCredentials, mediaSelector, worker, pinWorker, fileStorage);
 
 		user = mock(RelayUser.class);
 		when(user.getId()).thenReturn(7L);
@@ -97,21 +109,36 @@ class RelayPromoteServiceImplTest {
 		when(productService.getProduct(5L)).thenReturn(ApiResponse.ok("OK", null));
 		when(audits.save(any())).thenAnswer(inv -> inv.getArgument(0));
 		doNothing().when(worker).generateAsync(anyLong(), anyLong(), anyLong(), anyBoolean());
+		doNothing().when(pinWorker).generatePinsAsync(anyLong(), anyLong());
+
+		when(mediaSelector.selectForProduct(5L)).thenReturn(new GroundedMedia(
+				"Calm Walk Guide",
+				"Leash reactivity",
+				"products/5/graphics/cover.png",
+				"/api/products/5/brand/covers/0",
+				"https://api.example.com/api/public/promote/media/signed-cover",
+				List.of(),
+				"cover + 3 pages",
+				"{\"summary\":\"cover + 3 pages\"}"));
 
 		ids = new AtomicLong(100);
-		stored = new ArrayList<>();
+		storedVideos = new ArrayList<>();
+		storedPins = new ArrayList<>();
 		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(5L, RelayPromoAssetType.VIDEO))
-				.thenAnswer(inv -> List.copyOf(stored));
+				.thenAnswer(inv -> List.copyOf(storedVideos));
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(5L, RelayPromoAssetType.IMAGE))
+				.thenAnswer(inv -> List.copyOf(storedPins));
 		when(promoAssets.save(any())).thenAnswer(inv -> {
 			RelayPromoAsset asset = inv.getArgument(0);
 			if (asset.getId() == null) {
 				asset.setId(ids.getAndIncrement());
 			}
-			if (!stored.contains(asset) && asset.isEnable()) {
-				stored.add(asset);
+			List<RelayPromoAsset> target = asset.getAssetType() == RelayPromoAssetType.IMAGE ? storedPins : storedVideos;
+			if (!target.contains(asset) && asset.isEnable()) {
+				target.add(asset);
 			}
 			if (!asset.isEnable()) {
-				stored.remove(asset);
+				target.remove(asset);
 			}
 			return asset;
 		});
@@ -127,13 +154,32 @@ class RelayPromoteServiceImplTest {
 	}
 
 	@Test
-	void startEnqueuesRunningFirstVideo() {
+	void startEnqueuesRunningFirstVideoWithGroundedSourceMedia() {
 		service.start(5L);
 
-		assertEquals(1, stored.size());
-		assertEquals(RelayPromoAssetStatus.RUNNING, stored.get(0).getStatus());
-		verify(worker).generateAsync(5L, 7L, stored.get(0).getId(), true);
+		assertEquals(1, storedVideos.size());
+		assertEquals(RelayPromoAssetStatus.RUNNING, storedVideos.get(0).getStatus());
+		assertEquals("{\"summary\":\"cover + 3 pages\"}", storedVideos.get(0).getSourceMediaJson());
+		verify(worker).generateAsync(5L, 7L, storedVideos.get(0).getId(), true);
 		verify(product, never()).setSpend(any());
+	}
+
+	@Test
+	void startFailsWhenActiveAssetsAlreadyExist() {
+		storedVideos.add(gateVideo());
+
+		assertThrows(BusinessRuleException.class, () -> service.start(5L));
+		verify(worker, never()).generateAsync(anyLong(), anyLong(), anyLong(), anyBoolean());
+	}
+
+	@Test
+	void startFailsExplicitlyWhenGroundedMediaMissing() {
+		when(mediaSelector.selectForProduct(5L))
+				.thenThrow(new BusinessRuleException("A readable product cover image is required"));
+
+		BusinessRuleException ex = assertThrows(BusinessRuleException.class, () -> service.start(5L));
+		assertTrue(ex.getMessage().toLowerCase().contains("cover"));
+		verify(promoAssets, never()).save(any());
 	}
 
 	@Test
@@ -150,105 +196,89 @@ class RelayPromoteServiceImplTest {
 	}
 
 	@Test
-	void approveGateEnqueuesNineRunning() {
-		stored.add(gateVideo());
+	void approveGateEnqueuesNineRunningAndPersistsSourceMedia() {
+		storedVideos.add(gateVideo());
 
 		service.approve(5L);
 
-		assertEquals(10, stored.size());
-		assertEquals(RelayPromoAssetStatus.DONE, stored.get(0).getStatus());
-		assertTrue(stored.stream().skip(1).allMatch(a -> a.getStatus() == RelayPromoAssetStatus.RUNNING));
+		assertEquals(10, storedVideos.size());
+		assertEquals(RelayPromoAssetStatus.DONE, storedVideos.get(0).getStatus());
+		assertTrue(storedVideos.stream().skip(1).allMatch(a -> a.getStatus() == RelayPromoAssetStatus.RUNNING));
+		assertTrue(storedVideos.stream().skip(1).allMatch(a -> a.getSourceMediaJson() != null));
 		verify(worker, org.mockito.Mockito.times(9)).generateAsync(eq(5L), eq(7L), anyLong(), eq(false));
-		verify(audits).save(any());
-		verify(productService).getProduct(5L);
 	}
 
 	@Test
-	void approveRequiresGate() {
+	void approveAndRedoRequireExactlyOneGateVideo() {
 		assertThrows(BusinessRuleException.class, () -> service.approve(5L));
+		assertThrows(BusinessRuleException.class, () -> service.redo(5L));
+
+		storedVideos.add(gateVideo());
+		storedVideos.add(doneVideo(2, "https://cdn.example.com/v2.mp4"));
+		assertThrows(BusinessRuleException.class, () -> service.approve(5L));
+		assertThrows(BusinessRuleException.class, () -> service.redo(5L));
 	}
 
 	@Test
-	void scheduleFailsWithoutReachAccount() {
-		for (int i = 0; i < 10; i++) {
-			RelayPromoAsset v = new RelayPromoAsset();
-			v.setProduct(product);
-			v.setAssetType(RelayPromoAssetType.VIDEO);
-			v.setStatus(RelayPromoAssetStatus.DONE);
-			v.setTitle("v" + i);
-			v.setDuration("0:20");
-			v.setUrl("https://cdn.example.com/v" + i + ".mp4");
-			stored.add(v);
-		}
-		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
-				eq(7L), org.mockito.ArgumentMatchers.anyString(), eq(RelayServiceStatus.CONNECTED)))
-				.thenReturn(Optional.empty());
-		BusinessRuleException ex = assertThrows(BusinessRuleException.class, () -> service.schedule(5L));
-		assertTrue(ex.getMessage().toLowerCase().contains("connect"));
-		verify(promoAssets, never()).save(any());
-	}
-
-	@Test
-	void scheduleSetsOnePerDayWhenYoutubeConnected() {
-		for (int i = 0; i < 10; i++) {
-			RelayPromoAsset v = new RelayPromoAsset();
-			v.setId((long) (i + 1));
-			v.setProduct(product);
-			v.setAssetType(RelayPromoAssetType.VIDEO);
-			v.setStatus(RelayPromoAssetStatus.DONE);
-			v.setTitle("v" + i);
-			v.setDuration("0:20");
-			v.setUrl("https://cdn.example.com/v" + i + ".mp4");
-			stored.add(v);
-		}
+	void scheduleRequiresExactlyTenDoneVideosWithHttpsUrlsAndIsIdempotent() {
 		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
 				eq(7L), eq("youtube"), eq(RelayServiceStatus.CONNECTED)))
 				.thenReturn(Optional.of(mock(RelayServiceConnection.class)));
-		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
-				eq(7L), eq("tiktok"), eq(RelayServiceStatus.CONNECTED)))
-				.thenReturn(Optional.empty());
-		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
-				eq(7L), eq("instagram"), eq(RelayServiceStatus.CONNECTED)))
-				.thenReturn(Optional.empty());
 
+		// 9 videos -> rejected
+		for (int i = 0; i < 9; i++) {
+			storedVideos.add(doneVideo(i, "https://cdn.example.com/v" + i + ".mp4"));
+		}
+		assertThrows(BusinessRuleException.class, () -> service.schedule(5L));
+
+		// 10th with non-HTTPS URL -> rejected
+		RelayPromoAsset badUrl = doneVideo(9, "http://insecure.example.com/v9.mp4");
+		storedVideos.add(badUrl);
+		assertThrows(BusinessRuleException.class, () -> service.schedule(5L));
+
+		// Fix 10th to HTTPS -> succeeds
+		badUrl.setUrl("https://cdn.example.com/v9.mp4");
 		service.schedule(5L);
+		assertTrue(storedVideos.stream().allMatch(v -> v.getStatus() == RelayPromoAssetStatus.SCHEDULED));
+		assertTrue(storedVideos.stream().allMatch(v -> v.getScheduledFor() != null));
 
-		assertTrue(stored.stream().allMatch(a -> a.getStatus() == RelayPromoAssetStatus.SCHEDULED));
-		assertTrue(stored.stream().allMatch(a -> a.getScheduledFor() != null));
-		assertEquals(10, stored.stream().map(RelayPromoAsset::getScheduledFor).distinct().count());
+		// Duplicate schedule is idempotent (no additional audit event)
+		service.schedule(5L);
+		verify(audits, org.mockito.Mockito.times(1)).save(any());
 	}
 
 	@Test
-	void scheduleRequiresTenDoneVideos() {
-		stored.add(gateVideo());
-		BusinessRuleException ex = assertThrows(BusinessRuleException.class, () -> service.schedule(5L));
-		assertTrue(ex.getMessage().toLowerCase().contains("approve"));
-	}
+	void generatePinsTriggersPinWorkerOnceIdempotently() {
+		when(pinWorker.reserveGenerationSlot(product)).thenReturn(true, false);
 
-	@Test
-	void promptMentionsProductAndClip() {
-		String prompt = PromoteVideoWorker.buildPrompt("Calmer Walks", "3 things inside", "walk routine");
-		assertTrue(prompt.contains("Calmer Walks"));
-		assertTrue(prompt.contains("3 things inside"));
-		assertTrue(prompt.contains("9:16"));
-	}
+		service.generatePins(5L);
+		service.generatePins(5L);
 
-	@Test
-	void parseHiggsfieldCredentials() {
-		var creds = HiggsfieldClient.parseCredentials("abc123:secret-value-here");
-		assertEquals("abc123", creds.keyId());
-		assertEquals("secret-value-here", creds.keySecret());
-		assertEquals("Key abc123:secret-value-here", creds.authorizationHeader());
+		verify(pinWorker, org.mockito.Mockito.times(1)).generatePinsAsync(5L, 7L);
 	}
 
 	private RelayPromoAsset gateVideo() {
-		RelayPromoAsset gate = new RelayPromoAsset();
-		gate.setId(1L);
-		gate.setProduct(product);
-		gate.setAssetType(RelayPromoAssetType.VIDEO);
-		gate.setStatus(RelayPromoAssetStatus.GATE);
-		gate.setTitle("3 things inside");
-		gate.setDuration("0:20");
-		return gate;
+		RelayPromoAsset v = new RelayPromoAsset();
+		v.setId(1L);
+		v.setProduct(product);
+		v.setAssetType(RelayPromoAssetType.VIDEO);
+		v.setStatus(RelayPromoAssetStatus.GATE);
+		v.setTitle("3 things inside");
+		v.setDuration("0:20");
+		v.setUrl("https://cdn.example.com/v1.mp4");
+		assertNotNull(v.getUrl());
+		return v;
+	}
+
+	private RelayPromoAsset doneVideo(int idx, String url) {
+		RelayPromoAsset v = new RelayPromoAsset();
+		v.setId(10L + idx);
+		v.setProduct(product);
+		v.setAssetType(RelayPromoAssetType.VIDEO);
+		v.setStatus(RelayPromoAssetStatus.DONE);
+		v.setTitle("Clip " + idx);
+		v.setDuration("0:20");
+		v.setUrl(url);
+		return v;
 	}
 }

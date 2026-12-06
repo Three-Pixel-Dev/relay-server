@@ -12,15 +12,14 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.common.logging.RelayTrace;
 import com.expnai.relay.common.persistence.AuditUserContext;
-import com.expnai.relay.domain.entity.RelayBrand;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayPromoAsset;
 import com.expnai.relay.domain.entity.RelayThreadMessage;
 import com.expnai.relay.domain.enums.RelayPromoAssetStatus;
 import com.expnai.relay.domain.enums.RelayThreadWho;
-import com.expnai.relay.domain.repository.RelayBrandRepository;
 import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
 import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
@@ -30,12 +29,14 @@ import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient.Credentials
 import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient.StatusResult;
 import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient.SubmitResult;
 import com.expnai.relay.features.promote.higgsfield.RelayHiggsfieldCredentialService;
+import com.expnai.relay.features.promote.service.PromoteMediaSelector;
+import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 
 import lombok.RequiredArgsConstructor;
 
 /**
- * Async Higgsfield render for one promo Short. First video → GATE; rest → DONE.
- * Spend is charged only on successful completion (estimate × duration).
+ * Async Higgsfield render for one grounded promo Short. First video -> GATE; rest -> DONE.
+ * Spend is charged only on successful completion (estimate x duration).
  */
 @Service
 @RequiredArgsConstructor
@@ -46,10 +47,10 @@ public class PromoteVideoWorker {
 
 	private final RelayProductRepository productRepository;
 	private final RelayPromoAssetRepository promoAssetRepository;
-	private final RelayBrandRepository brandRepository;
 	private final RelayThreadMessageRepository threadMessageRepository;
 	private final RelayHiggsfieldCredentialService credentialService;
 	private final HiggsfieldClient higgsfieldClient;
+	private final PromoteMediaSelector mediaSelector;
 	private final ProductSseHub productSseHub;
 	private final TransactionTemplate transactionTemplate;
 
@@ -63,25 +64,40 @@ public class PromoteVideoWorker {
 			if (ctx == null) {
 				return;
 			}
-			SubmitResult submit = higgsfieldClient.submitTextToVideo(
-					credentials, ctx.prompt(), HiggsfieldClient.DEFAULT_DURATION_SECONDS);
-			transactionTemplate.executeWithoutResult(status -> {
-				promoAssetRepository.findById(assetId).ifPresent(asset -> {
-					// Stash request id in URL until the real video URL lands.
-					asset.setUrl("higgsfield:" + submit.requestId());
-					promoAssetRepository.save(asset);
-				});
-			});
+
+			SubmitResult submit = higgsfieldClient.submitGroundedVideo(
+					credentials,
+					ctx.prompt(),
+					HiggsfieldClient.DEFAULT_DURATION_SECONDS,
+					ctx.media().coverPublicUrl(),
+					ctx.media().pagePublicUrls());
+
+			transactionTemplate.executeWithoutResult(status -> promoAssetRepository.findById(assetId).ifPresent(asset -> {
+				asset.setProviderRequestId(submit.requestId());
+				asset.setProviderStatus("queued");
+				asset.setSourceMediaJson(ctx.media().sourceMediaJson());
+				asset.setErrorMessage(null);
+				promoAssetRepository.save(asset);
+			}));
+
 			StatusResult done = higgsfieldClient.waitForCompletion(
-					credentials, submit.statusUrl(), GENERATION_TIMEOUT);
-			completeSuccess(productId, assetId, done.videoUrl(), firstVideoGate);
+					credentials,
+					submit.statusUrl(),
+					GENERATION_TIMEOUT,
+					providerStatus -> updateProviderStatusQuietly(assetId, providerStatus));
+
+			if (!HiggsfieldClient.isPlayableHttpsUrl(done.videoUrl())) {
+				throw new BusinessRuleException("Higgsfield completed without returning a playable HTTPS video URL.");
+			}
+			completeSuccess(productId, assetId, done.videoUrl(), ctx.media().summary(), firstVideoGate);
 			RelayTrace.step("promote-video done product={} asset={}", productId, assetId);
 		}
 		catch (Exception ex) {
 			log.error("Promote video failed product={} asset={}: {}", productId, assetId, ex.getMessage(), ex);
-			failAsset(productId, assetId, ex.getMessage() != null
+			String msg = ex.getMessage() != null && !ex.getMessage().isBlank()
 					? ex.getMessage()
-					: "Could not generate the promo video. Try again.");
+					: "Could not generate the promo video. Try again.";
+			failAsset(productId, assetId, inferFailureStatus(msg), msg);
 		}
 		finally {
 			AuditUserContext.clear();
@@ -95,43 +111,40 @@ public class PromoteVideoWorker {
 			if (product == null || asset == null || asset.getStatus() != RelayPromoAssetStatus.RUNNING) {
 				return null;
 			}
-			RelayBrand brand = brandRepository.findByProductId(productId).orElse(null);
-			String title = brand != null && brand.getTitle() != null && !brand.getTitle().isBlank()
-					? brand.getTitle().trim()
-					: (product.getName() != null && !product.getName().isBlank()
-							? product.getName().trim()
-							: "digital product");
+			GroundedMedia media = mediaSelector.selectForProduct(productId);
 			String clipTitle = asset.getTitle() != null ? asset.getTitle().trim() : "Product flip-through";
-			String prompt = buildPrompt(title, clipTitle, product.getInput());
-			return new PromptContext(prompt);
+			String prompt = PromoteMediaSelector.buildGroundedPrompt(media, clipTitle);
+			return new PromptContext(prompt, media);
 		});
 	}
 
-	public static String buildPrompt(String productTitle, String clipTitle, String productInput) {
-		String topic = productInput != null && !productInput.isBlank()
-				? productInput.trim()
-				: productTitle;
-		if (topic.length() > 280) {
-			topic = topic.substring(0, 280) + "…";
+	private void updateProviderStatusQuietly(Long assetId, String providerStatus) {
+		try {
+			transactionTemplate.executeWithoutResult(status -> promoAssetRepository.findById(assetId).ifPresent(asset -> {
+				asset.setProviderStatus(providerStatus);
+				promoAssetRepository.save(asset);
+			}));
 		}
-		return """
-				Vertical 9:16 short-form promo video, about 20 seconds, captions on.
-				Product title on screen: "%s".
-				Clip theme: "%s".
-				Show a clean flip-through of a digital product cover and three interior pages,
-				modern editorial look, soft motion, readable text overlays, no watermarks,
-				no logos of other brands. Topic: %s.
-				""".formatted(productTitle, clipTitle, topic).trim();
+		catch (RuntimeException ex) {
+			log.debug("Could not persist provider status {} for asset {}", providerStatus, assetId);
+		}
 	}
 
-	private void completeSuccess(Long productId, Long assetId, String videoUrl, boolean firstVideoGate) {
+	private void completeSuccess(
+			Long productId,
+			Long assetId,
+			String videoUrl,
+			String groundingSummary,
+			boolean firstVideoGate) {
 		transactionTemplate.executeWithoutResult(status -> {
 			RelayPromoAsset asset = promoAssetRepository.findById(assetId).orElse(null);
 			RelayProduct product = productRepository.findById(productId).orElse(null);
 			if (asset == null || product == null) {
 				return;
 			}
-			asset.setUrl(videoUrl);
+			asset.setUrl(videoUrl.trim());
+			asset.setProviderStatus("completed");
+			asset.setErrorMessage(null);
 			asset.setStatus(firstVideoGate ? RelayPromoAssetStatus.GATE : RelayPromoAssetStatus.DONE);
 			if (asset.getDuration() == null || asset.getDuration().isBlank()) {
 				asset.setDuration(formatDuration(HiggsfieldClient.DEFAULT_DURATION_SECONDS));
@@ -146,7 +159,7 @@ public class PromoteVideoWorker {
 			productRepository.save(product);
 
 			String note = firstVideoGate
-					? "First promo Short is ready for approval."
+					? "First promo Short is ready for approval (grounded in " + groundingSummary + ")."
 					: "Promo Short ready: " + (asset.getTitle() != null ? asset.getTitle() : "video");
 			saveThread(product, note);
 		});
@@ -155,9 +168,12 @@ public class PromoteVideoWorker {
 				"status", firstVideoGate ? "gate" : "done"), false);
 	}
 
-	private void failAsset(Long productId, Long assetId, String message) {
+	private void failAsset(Long productId, Long assetId, String providerStatus, String message) {
 		transactionTemplate.executeWithoutResult(status -> {
 			promoAssetRepository.findById(assetId).ifPresent(asset -> {
+				asset.setProviderStatus(providerStatus);
+				asset.setErrorMessage(truncate(message, 500));
+				asset.setUrl(null);
 				asset.delete();
 				promoAssetRepository.save(asset);
 			});
@@ -167,6 +183,20 @@ public class PromoteVideoWorker {
 				"assetId", String.valueOf(assetId),
 				"status", "failed",
 				"message", message), false);
+	}
+
+	private static String inferFailureStatus(String message) {
+		String lower = message == null ? "" : message.toLowerCase(Locale.ROOT);
+		if (lower.contains("nsfw") || lower.contains("content safety")) {
+			return "nsfw";
+		}
+		if (lower.contains("canceled") || lower.contains("cancelled")) {
+			return "canceled";
+		}
+		if (lower.contains("timed out") || lower.contains("timeout")) {
+			return "timeout";
+		}
+		return "failed";
 	}
 
 	private void saveThread(RelayProduct product, String text) {
@@ -183,7 +213,14 @@ public class PromoteVideoWorker {
 		return String.format(Locale.ROOT, "%d:%02d", m, s);
 	}
 
-	private record PromptContext(String prompt) {
+	private static String truncate(String value, int max) {
+		if (value == null) {
+			return "";
+		}
+		return value.length() <= max ? value : value.substring(0, max) + "…";
+	}
+
+	private record PromptContext(String prompt, GroundedMedia media) {
 	}
 
 	/** Kick several remaining videos after gate approve. */

@@ -1,5 +1,8 @@
 package com.expnai.relay.features.promote.controller;
 
+import org.springframework.core.io.Resource;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -22,13 +25,13 @@ public class RelayPromoteController {
 	private final RelayPromoteService promoteService;
 
 	@PostMapping("/start")
-	@Operation(summary = "Start first promo Short (spend estimate; requires Higgsfield; async render to GATE)")
+	@Operation(summary = "Start first grounded promo Short (spend estimate; requires Higgsfield; async render to GATE)")
 	public ApiResponse<RelayProductResponse> start(@PathVariable Long productId) {
 		return promoteService.start(productId);
 	}
 
 	@PostMapping("/approve")
-	@Operation(summary = "Approve first-video gate; create remaining 9 videos (stub)")
+	@Operation(summary = "Approve first-video gate; enqueue remaining 9 grounded Shorts via Higgsfield")
 	public ApiResponse<RelayProductResponse> approve(@PathVariable Long productId) {
 		return promoteService.approve(productId);
 	}
@@ -40,8 +43,20 @@ public class RelayPromoteController {
 	}
 
 	@PostMapping("/schedule")
-	@Operation(summary = "Schedule 10 Shorts one per day (requires reach account; nothing posts yet)")
+	@Operation(summary = "Schedule 10 completed Shorts one per day (requires reach account; nothing posts without this action)")
 	public ApiResponse<RelayProductResponse> schedule(@PathVariable Long productId) {
 		return promoteService.schedule(productId);
+	}
+
+	@PostMapping("/pins/generate")
+	@Operation(summary = "Generate Pinterest pin graphics from product pages (idempotent when already generated)")
+	public ApiResponse<RelayProductResponse> generatePins(@PathVariable Long productId) {
+		return promoteService.generatePins(productId);
+	}
+
+	@GetMapping("/pins/{assetId}")
+	@Operation(summary = "Stream a generated pin graphic image for an owned product")
+	public ResponseEntity<Resource> getPinImage(@PathVariable Long productId, @PathVariable Long assetId) {
+		return promoteService.getPinImage(productId, assetId);
 	}
 }

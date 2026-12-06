@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -40,6 +41,8 @@ import com.expnai.relay.features.distribute.seo.SeoTitleAbTestService;
 import com.expnai.relay.features.distribute.worker.DistributeOutboundWorker;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.service.RelayProductService;
+import com.expnai.relay.features.promote.worker.PromotePinWorker;
+import com.expnai.relay.features.promote.worker.PromotePinWorker;
 
 import lombok.RequiredArgsConstructor;
 
@@ -58,6 +61,9 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 	private final SeoTitleAbTestService seoTitleAbTestService;
 	private final DistributeOutboundWorker outboundWorker;
 	private final RelayProductService productService;
+
+	@Autowired(required = false)
+	private PromotePinWorker promotePinWorker;
 
 	@Override
 	@Transactional
@@ -95,6 +101,12 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		channelRepository.save(channel);
 		if ("seo".equalsIgnoreCase(def.id())) {
 			seoTitleAbTestService.startIfNeeded(channel);
+		}
+		if ("pinterest".equalsIgnoreCase(def.id()) && promotePinWorker != null
+				&& promotePinWorker.reserveGenerationSlot(product)) {
+			Long pid = product.getId();
+			Long uid = user.getId();
+			runAfterCommit(() -> promotePinWorker.generatePinsAsync(pid, uid));
 		}
 
 		return productService.getProduct(productId);

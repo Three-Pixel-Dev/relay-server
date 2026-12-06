@@ -1,6 +1,7 @@
 package com.expnai.relay.features.promote.serviceImpl;
 
-import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -8,6 +9,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.stream.Collectors;
 
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -39,8 +45,13 @@ import com.expnai.relay.features.distribute.catalog.DistributeChannelDef;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.service.RelayDistributePromoteReader;
 import com.expnai.relay.features.product.service.RelayProductService;
+import com.expnai.relay.features.product.storage.FileStorageService;
+import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient;
 import com.expnai.relay.features.promote.higgsfield.RelayHiggsfieldCredentialService;
+import com.expnai.relay.features.promote.service.PromoteMediaSelector;
+import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.service.RelayPromoteService;
+import com.expnai.relay.features.promote.worker.PromotePinWorker;
 import com.expnai.relay.features.promote.worker.PromoteVideoWorker;
 
 import lombok.RequiredArgsConstructor;
@@ -49,6 +60,7 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class RelayPromoteServiceImpl implements RelayPromoteService {
 
+	private static final int REQUIRED_SCHEDULE_VIDEOS = 10;
 	private static final List<String> REACH_SERVICES = List.of("youtube", "tiktok", "instagram");
 	private static final List<String> REST_TITLES = List.of(
 			"The one decision first",
@@ -69,7 +81,10 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 	private final RelayAuditEventRepository auditEventRepository;
 	private final RelayProductService productService;
 	private final RelayHiggsfieldCredentialService higgsfieldCredentialService;
+	private final PromoteMediaSelector mediaSelector;
 	private final PromoteVideoWorker promoteVideoWorker;
+	private final PromotePinWorker promotePinWorker;
+	private final FileStorageService fileStorageService;
 
 	@Override
 	@Transactional
@@ -83,15 +98,19 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 					"Promo already started. Approve, regenerate, or schedule from the current videos.");
 		}
 
+		// Validate grounded media upfront so missing cover/pages fail explicitly before enqueuing.
+		GroundedMedia media = mediaSelector.selectForProduct(productId);
+
 		RelayUser user = requireCurrentUser();
 		recordAudit(user, product, "PROMOTE_START",
-				"Start first promo video via Higgsfield (estimate $"
+				"Start first promo video via Higgsfield (" + media.summary() + "; estimate $"
 						+ RelayDistributePromoteReader.PROMOTE_FIRST_VIDEO_USD
 						+ " of ~$"
 						+ RelayDistributePromoteReader.PROMOTE_TOTAL_ESTIMATE_USD
 						+ ")");
 
-		RelayPromoAsset first = newVideo(product, "3 things inside", "0:20", RelayPromoAssetStatus.RUNNING);
+		RelayPromoAsset first = newVideo(
+				product, "3 things inside", "0:20", RelayPromoAssetStatus.RUNNING, media.sourceMediaJson());
 		promoAssetRepository.save(first);
 
 		Long uid = user.getId();
@@ -109,12 +128,12 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		List<RelayPromoAsset> existing = videos(productId);
 		RelayPromoAsset first = requireGateVideo(existing);
 		requireHiggsfield(product.getUser().getId());
+		GroundedMedia media = mediaSelector.selectForProduct(productId);
 
 		RelayUser user = requireCurrentUser();
 		recordAudit(user, product, "PROMOTE_APPROVE",
-				"Approved first promo video; enqueue remaining 9 via Higgsfield (estimate $"
-						+ RelayDistributePromoteReader.PROMOTE_REMAINING_USD
-						+ ")");
+				"Approved first promo video; enqueue remaining 9 via Higgsfield (" + media.summary()
+						+ "; estimate $" + RelayDistributePromoteReader.PROMOTE_REMAINING_USD + ")");
 
 		first.setStatus(RelayPromoAssetStatus.DONE);
 		promoAssetRepository.save(first);
@@ -127,7 +146,8 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 					product,
 					title,
 					"0:" + String.format(Locale.ROOT, "%02d", seconds),
-					RelayPromoAssetStatus.RUNNING);
+					RelayPromoAssetStatus.RUNNING,
+					media.sourceMediaJson());
 			promoAssetRepository.save(rest);
 			restIds.add(rest.getId());
 			i++;
@@ -151,16 +171,19 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		requireHiggsfield(product.getUser().getId());
 		List<RelayPromoAsset> existing = videos(productId);
 		requireGateVideo(existing);
+		GroundedMedia media = mediaSelector.selectForProduct(productId);
 
 		RelayUser user = requireCurrentUser();
-		recordAudit(user, product, "PROMOTE_REDO", "Regenerate first promo video via Higgsfield");
+		recordAudit(user, product, "PROMOTE_REDO",
+				"Regenerate first promo video via Higgsfield (" + media.summary() + ")");
 
 		for (RelayPromoAsset asset : existing) {
 			asset.delete();
 			promoAssetRepository.save(asset);
 		}
 
-		RelayPromoAsset first = newVideo(product, "3 things inside", "0:20", RelayPromoAssetStatus.RUNNING);
+		RelayPromoAsset first = newVideo(
+				product, "3 things inside", "0:20", RelayPromoAssetStatus.RUNNING, media.sourceMediaJson());
 		promoAssetRepository.save(first);
 
 		Long uid = user.getId();
@@ -179,14 +202,25 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		if (existing.isEmpty()) {
 			throw new BusinessRuleException("Make and approve the promo videos before scheduling.");
 		}
-		boolean scheduled = existing.stream().anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.SCHEDULED);
-		if (scheduled) {
+		boolean allScheduled = existing.size() == REQUIRED_SCHEDULE_VIDEOS
+				&& existing.stream().allMatch(a -> a.getStatus() == RelayPromoAssetStatus.SCHEDULED);
+		if (allScheduled) {
+			return productService.getProduct(productId);
+		}
+		boolean anyScheduled = existing.stream().anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.SCHEDULED);
+		if (anyScheduled) {
 			return productService.getProduct(productId);
 		}
 		boolean allDone = existing.stream().allMatch(a -> a.getStatus() == RelayPromoAssetStatus.DONE);
-		if (!allDone || existing.size() < 10) {
+		if (!allDone || existing.size() != REQUIRED_SCHEDULE_VIDEOS) {
 			throw new BusinessRuleException(
-					"Approve the first video and finish the set of 10 before scheduling.");
+					"Approve the first video and finish the full set of 10 before scheduling.");
+		}
+		for (RelayPromoAsset asset : existing) {
+			if (!HiggsfieldClient.isPlayableHttpsUrl(asset.getUrl())) {
+				throw new BusinessRuleException(
+						"Every Short needs a completed HTTPS video URL before scheduling. Wait for generation to finish.");
+			}
 		}
 		List<String> platforms = requireReachAccount(product.getUser().getId());
 
@@ -198,10 +232,6 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		Instant start = Instant.now().truncatedTo(ChronoUnit.DAYS);
 		int day = 0;
 		for (RelayPromoAsset asset : existing) {
-			if (asset.getUrl() == null || !(asset.getUrl().startsWith("http://") || asset.getUrl().startsWith("https://"))) {
-				throw new BusinessRuleException(
-						"Every Short needs a rendered video URL before scheduling. Wait for generation to finish.");
-			}
 			asset.setStatus(RelayPromoAssetStatus.SCHEDULED);
 			asset.setScheduledFor(start.plus(day, ChronoUnit.DAYS));
 			asset.setPostedAt(null);
@@ -211,6 +241,43 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		}
 
 		return productService.getProduct(productId);
+	}
+
+	@Override
+	@Transactional
+	public ApiResponse<RelayProductResponse> generatePins(Long productId) {
+		RelayProduct product = requirePromoteUnlocked(productId);
+		if (!promotePinWorker.reserveGenerationSlot(product)) {
+			return productService.getProduct(productId);
+		}
+		RelayUser user = requireCurrentUser();
+		recordAudit(user, product, "PROMOTE_PINS_GENERATE", "Generate Pinterest pin graphics from product pages");
+		Long uid = user.getId();
+		Long pid = product.getId();
+		runAfterCommit(() -> promotePinWorker.generatePinsAsync(pid, uid));
+		return productService.getProduct(productId);
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public ResponseEntity<Resource> getPinImage(Long productId, Long assetId) {
+		productRepository.findByIdAndUserId(productId, currentUserId())
+				.orElseThrow(() -> new ResourceNotFoundException("Product not found"));
+		RelayPromoAsset asset = promoAssetRepository.findById(assetId)
+				.filter(a -> a.getProduct() != null && productId.equals(a.getProduct().getId()))
+				.filter(a -> a.getAssetType() == RelayPromoAssetType.IMAGE)
+				.orElseThrow(() -> new ResourceNotFoundException("Pin graphic not found"));
+		if (asset.getUrl() == null || asset.getUrl().isBlank()) {
+			throw new ResourceNotFoundException("Pin graphic file not found");
+		}
+		Path path = fileStorageService.resolvePath(asset.getUrl());
+		if (!Files.exists(path) || !Files.isRegularFile(path)) {
+			throw new ResourceNotFoundException("Pin graphic file not found");
+		}
+		return ResponseEntity.ok()
+				.contentType(MediaType.IMAGE_PNG)
+				.header(HttpHeaders.CACHE_CONTROL, "private, max-age=3600")
+				.body(new FileSystemResource(path));
 	}
 
 	private void requireHiggsfield(Long userId) {
@@ -223,7 +290,6 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 						userId, "higgsfield", RelayServiceStatus.CONNECTED)
 				.isPresent();
 		if (!connected) {
-			// Allow env fallback used by credential service.
 			try {
 				higgsfieldCredentialService.requireCredentials(userId);
 			}
@@ -261,13 +327,13 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		if (existing.isEmpty()) {
 			throw new BusinessRuleException("Start the first promo video before approving or regenerating.");
 		}
+		if (existing.size() != 1) {
+			throw new BusinessRuleException("The rest of the videos are already queued. Nothing to approve.");
+		}
 		RelayPromoAsset first = existing.get(0);
 		if (first.getStatus() != RelayPromoAssetStatus.GATE && first.getStatus() != RelayPromoAssetStatus.REVIEW) {
 			throw new BusinessRuleException(
 					"The first video is not waiting for approval. Promote is past the gate.");
-		}
-		if (existing.size() > 1) {
-			throw new BusinessRuleException("The rest of the videos are already queued. Nothing to approve.");
 		}
 		return first;
 	}
@@ -276,7 +342,8 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 			RelayProduct product,
 			String title,
 			String duration,
-			RelayPromoAssetStatus status) {
+			RelayPromoAssetStatus status,
+			String sourceMediaJson) {
 		RelayPromoAsset asset = new RelayPromoAsset();
 		asset.setProduct(product);
 		asset.setAssetType(RelayPromoAssetType.VIDEO);
@@ -284,6 +351,7 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		asset.setDuration(duration);
 		asset.setStatus(status);
 		asset.setUrl(null);
+		asset.setSourceMediaJson(sourceMediaJson);
 		return asset;
 	}
 

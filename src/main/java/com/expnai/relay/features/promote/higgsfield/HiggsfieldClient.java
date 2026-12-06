@@ -6,25 +6,26 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.expnai.relay.common.exception.BusinessRuleException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import lombok.RequiredArgsConstructor;
-
 /**
- * Minimal Higgsfield REST client: submit Wan 3.0 text-to-video, poll until terminal.
+ * Higgsfield REST client: submit grounded Wan 3.0 video generation and poll until terminal.
  * Auth: {@code Authorization: Key KEY_ID:KEY_SECRET}.
  */
 @Component
-@RequiredArgsConstructor
 public class HiggsfieldClient {
 
 	private static final Logger log = LoggerFactory.getLogger(HiggsfieldClient.class);
@@ -39,10 +40,33 @@ public class HiggsfieldClient {
 	public static final String DEFAULT_ASPECT_RATIO = "9:16";
 
 	private final ObjectMapper objectMapper;
+	private final String submitUrl;
+	private final String statusUrlPrefix;
+	private final HttpClient http;
+	private final long initialPollSleepMs;
 
-	private final HttpClient http = HttpClient.newBuilder()
-			.connectTimeout(Duration.ofSeconds(15))
-			.build();
+	@Autowired
+	public HiggsfieldClient(ObjectMapper objectMapper) {
+		this(
+				objectMapper,
+				TEXT_TO_VIDEO_URL,
+				STATUS_URL_PREFIX,
+				HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build(),
+				2000L);
+	}
+
+	HiggsfieldClient(
+			ObjectMapper objectMapper,
+			String submitUrl,
+			String statusUrlPrefix,
+			HttpClient http,
+			long initialPollSleepMs) {
+		this.objectMapper = objectMapper;
+		this.submitUrl = submitUrl;
+		this.statusUrlPrefix = statusUrlPrefix;
+		this.http = http;
+		this.initialPollSleepMs = Math.max(1L, initialPollSleepMs);
+	}
 
 	public record Credentials(String keyId, String keySecret) {
 		public String authorizationHeader() {
@@ -54,15 +78,42 @@ public class HiggsfieldClient {
 	}
 
 	public record StatusResult(String status, String videoUrl, String error) {
+		public String normalizedStatus() {
+			if (status == null || status.isBlank()) {
+				return "unknown";
+			}
+			return status.trim().toLowerCase(Locale.ROOT);
+		}
+
 		public boolean terminal() {
-			return "completed".equalsIgnoreCase(status)
-					|| "failed".equalsIgnoreCase(status)
-					|| "nsfw".equalsIgnoreCase(status)
-					|| "canceled".equalsIgnoreCase(status);
+			String s = normalizedStatus();
+			return "completed".equals(s)
+					|| "failed".equals(s)
+					|| "nsfw".equals(s)
+					|| "canceled".equals(s)
+					|| "cancelled".equals(s)
+					|| "timeout".equals(s);
 		}
 
 		public boolean completed() {
-			return "completed".equalsIgnoreCase(status) && videoUrl != null && !videoUrl.isBlank();
+			return "completed".equals(normalizedStatus()) && isPlayableHttpsUrl(videoUrl);
+		}
+	}
+
+	public static boolean isPlayableHttpsUrl(String url) {
+		if (url == null || url.isBlank()) {
+			return false;
+		}
+		String trimmed = url.trim();
+		if (!trimmed.startsWith("https://")) {
+			return false;
+		}
+		try {
+			URI uri = URI.create(trimmed);
+			return uri.getHost() != null && !uri.getHost().isBlank();
+		}
+		catch (IllegalArgumentException ex) {
+			return false;
 		}
 	}
 
@@ -91,14 +142,14 @@ public class HiggsfieldClient {
 	public void probeAuth(Credentials credentials) {
 		try {
 			HttpRequest req = HttpRequest.newBuilder()
-					.uri(URI.create(STATUS_URL_PREFIX + "00000000-0000-0000-0000-000000000000/status"))
+					.uri(URI.create(statusUrlPrefix + "00000000-0000-0000-0000-000000000000/status"))
 					.timeout(Duration.ofSeconds(12))
 					.header("Authorization", credentials.authorizationHeader())
 					.header("Accept", "application/json")
 					.GET()
 					.build();
 			HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-			// 401 = bad credentials; 404 = auth OK but request missing (expected for probe UUID).
+			// 401/403 = bad credentials; 404 = auth OK but request missing (expected for probe UUID).
 			if (resp.statusCode() == 401 || resp.statusCode() == 403) {
 				throw new BusinessRuleException("This key is not valid");
 			}
@@ -117,6 +168,15 @@ public class HiggsfieldClient {
 	}
 
 	public SubmitResult submitTextToVideo(Credentials credentials, String prompt, int durationSeconds) {
+		return submitGroundedVideo(credentials, prompt, durationSeconds, null, List.of());
+	}
+
+	public SubmitResult submitGroundedVideo(
+			Credentials credentials,
+			String prompt,
+			int durationSeconds,
+			String coverImageUrl,
+			List<String> pageImageUrls) {
 		try {
 			Map<String, Object> body = new LinkedHashMap<>();
 			body.put("prompt", prompt);
@@ -124,10 +184,23 @@ public class HiggsfieldClient {
 			body.put("resolution", DEFAULT_RESOLUTION);
 			body.put("aspect_ratio", DEFAULT_ASPECT_RATIO);
 			body.put("generate_audio", true);
+			if (isPlayableHttpsUrl(coverImageUrl)) {
+				body.put("image_url", coverImageUrl.trim());
+			}
+			if (pageImageUrls != null && !pageImageUrls.isEmpty()) {
+				List<String> validPages = pageImageUrls.stream()
+						.filter(HiggsfieldClient::isPlayableHttpsUrl)
+						.map(String::trim)
+						.limit(3)
+						.toList();
+				if (!validPages.isEmpty()) {
+					body.put("reference_images", validPages);
+				}
+			}
 
 			String json = objectMapper.writeValueAsString(body);
 			HttpRequest req = HttpRequest.newBuilder()
-					.uri(URI.create(TEXT_TO_VIDEO_URL))
+					.uri(URI.create(submitUrl))
 					.timeout(Duration.ofSeconds(60))
 					.header("Authorization", credentials.authorizationHeader())
 					.header("Content-Type", "application/json")
@@ -147,7 +220,7 @@ public class HiggsfieldClient {
 				throw new BusinessRuleException("Higgsfield did not return a request id.");
 			}
 			if (statusUrl == null || statusUrl.isBlank()) {
-				statusUrl = STATUS_URL_PREFIX + requestId + "/status";
+				statusUrl = statusUrlPrefix + requestId + "/status";
 			}
 			return new SubmitResult(requestId, statusUrl);
 		}
@@ -193,21 +266,34 @@ public class HiggsfieldClient {
 		}
 	}
 
-	/**
-	 * Poll until terminal or timeout. Returns completed result or throws.
-	 */
 	public StatusResult waitForCompletion(Credentials credentials, String statusUrl, Duration timeout) {
+		return waitForCompletion(credentials, statusUrl, timeout, null);
+	}
+
+	/**
+	 * Poll until terminal or timeout. Returns completed result with valid HTTPS video URL or throws.
+	 */
+	public StatusResult waitForCompletion(
+			Credentials credentials,
+			String statusUrl,
+			Duration timeout,
+			Consumer<String> onStatusUpdate) {
 		long deadline = System.nanoTime() + timeout.toNanos();
-		long sleepMs = 2000L;
+		long sleepMs = initialPollSleepMs;
 		StatusResult last = null;
+		String lastReportedStatus = null;
 		while (System.nanoTime() < deadline) {
 			last = getStatus(credentials, statusUrl);
+			String normalized = last.normalizedStatus();
+			if (onStatusUpdate != null && !normalized.equals(lastReportedStatus)) {
+				lastReportedStatus = normalized;
+				onStatusUpdate.accept(normalized);
+			}
 			if (last.terminal()) {
 				if (last.completed()) {
 					return last;
 				}
-				String reason = last.error() != null ? last.error() : last.status();
-				throw new BusinessRuleException("Higgsfield generation ended: " + reason);
+				throw new BusinessRuleException(mapTerminalFailure(last));
 			}
 			try {
 				Thread.sleep(sleepMs);
@@ -218,18 +304,40 @@ public class HiggsfieldClient {
 			}
 			sleepMs = Math.min(10_000L, (long) (sleepMs * 1.4));
 		}
+		if (onStatusUpdate != null) {
+			onStatusUpdate.accept("timeout");
+		}
 		throw new BusinessRuleException(
 				"Higgsfield generation timed out"
-						+ (last != null ? " (last status: " + last.status() + ")" : "")
+						+ (last != null ? " (last status: " + last.normalizedStatus() + ")" : "")
 						+ ".");
+	}
+
+	public static String mapTerminalFailure(StatusResult result) {
+		String status = result.normalizedStatus();
+		if ("completed".equals(status) && !isPlayableHttpsUrl(result.videoUrl())) {
+			return "Higgsfield completed without returning a playable HTTPS video URL.";
+		}
+		return switch (status) {
+			case "nsfw" -> "Higgsfield blocked this video for content safety (NSFW). Regenerate with adjusted copy.";
+			case "canceled", "cancelled" -> "Higgsfield generation was canceled before completion.";
+			case "timeout" -> "Higgsfield generation timed out.";
+			default -> {
+				String reason = result.error() != null && !result.error().isBlank() ? result.error() : status;
+				yield "Higgsfield generation failed: " + reason;
+			}
+		};
 	}
 
 	private static String mapSubmitError(int status, String body) {
 		if (status == 401 || status == 403) {
 			return "Higgsfield rejected the API key. Re-save it in Connections.";
 		}
-		if (status == 402 || (body != null && body.toLowerCase().contains("balance"))) {
+		if (status == 402 || (body != null && body.toLowerCase(Locale.ROOT).contains("balance"))) {
 			return "Higgsfield account has insufficient balance.";
+		}
+		if (status == 429) {
+			return "Higgsfield rate limit reached. Wait a moment and try again.";
 		}
 		return "Higgsfield could not start the video (HTTP " + status + ").";
 	}

@@ -51,4 +51,24 @@ public class RelayPromoAsset extends MasterEntity {
 	/** Per-platform post ids / errors JSON, e.g. {"youtube":"abc","tiktok":"err:…"}. */
 	@Column(name = "post_results_json", columnDefinition = "text")
 	private String postResultsJson;
+
+	/** Upstream provider request id (e.g. Higgsfield request_id). */
+	@Column(name = "provider_request_id", length = 120)
+	private String providerRequestId;
+
+	/** Latest upstream provider status (queued, in_progress, completed, failed, nsfw, canceled, timeout). */
+	@Column(name = "provider_status", length = 60)
+	private String providerStatus;
+
+	/** Actionable error message when generation fails. */
+	@Column(name = "error_message", columnDefinition = "text")
+	private String errorMessage;
+
+	/** JSON summary of grounded product media (cover + representative interior pages) used to generate this asset. */
+	@Column(name = "source_media_json", columnDefinition = "text")
+	private String sourceMediaJson;
+
+	/** Optional caption metadata (used for pin graphics and social posts). */
+	@Column(name = "caption", columnDefinition = "text")
+	private String caption;
 }
