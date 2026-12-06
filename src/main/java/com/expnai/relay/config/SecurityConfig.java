@@ -85,6 +85,7 @@ public class SecurityConfig {
 			auth.requestMatchers(HttpMethod.POST, "/api/webhooks/whop/*").permitAll();
 			auth.requestMatchers(HttpMethod.GET, "/api/public/deliveries/**").permitAll();
 			auth.requestMatchers(HttpMethod.GET, "/api/public/promote/media/*").permitAll();
+			auth.requestMatchers(HttpMethod.GET, "/api/go/**").permitAll();
 			auth.requestMatchers("/actuator/**", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
 			if (permitAll) {
 				auth.anyRequest().permitAll();

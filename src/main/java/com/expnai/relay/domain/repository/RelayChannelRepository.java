@@ -3,6 +3,9 @@ package com.expnai.relay.domain.repository;
 import java.util.List;
 import java.util.Optional;
 
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import com.expnai.relay.common.persistence.BaseRepository;
@@ -18,4 +21,13 @@ public interface RelayChannelRepository extends BaseRepository<RelayChannel> {
 	List<RelayChannel> findByProductIdAndEnabledTrueOrderByIdAsc(Long productId);
 
 	List<RelayChannel> findByChannelTypeIgnoreCaseAndEnabledTrue(String channelType);
+
+	/** Atomically bump SEO/marketplace click counter; returns rows updated (0 if missing/disabled). */
+	@Modifying(clearAutomatically = true, flushAutomatically = true)
+	@Query("""
+			UPDATE RelayChannel c
+			SET c.clicks = COALESCE(c.clicks, 0) + 1
+			WHERE c.id = :id AND c.enabled = true
+			""")
+	int incrementClicks(@Param("id") Long id);
 }

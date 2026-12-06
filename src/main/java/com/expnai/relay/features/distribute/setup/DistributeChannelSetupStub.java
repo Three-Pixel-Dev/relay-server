@@ -25,6 +25,7 @@ import com.expnai.relay.domain.repository.RelayBrandRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.beehiiv.BeehiivClient;
+import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
 import com.expnai.relay.features.distribute.config.DistributeSeoProperties;
 import com.expnai.relay.features.pinterest.PinterestApiClient;
 import com.expnai.relay.features.pinterest.PinterestApiClient.AdAccount;
@@ -59,6 +60,7 @@ public class DistributeChannelSetupStub {
 	private final PinterestProperties pinterestProperties;
 	private final BeehiivClient beehiivClient;
 	private final DistributeSeoProperties seoProperties;
+	private final MarketplaceClickRedirectService marketplaceClickRedirectService;
 	private final ObjectMapper objectMapper;
 
 	public void setup(RelayProduct product, RelayChannel channel) {
@@ -68,7 +70,7 @@ public class DistributeChannelSetupStub {
 		Map<String, Object> settings = new LinkedHashMap<>();
 		settings.put("setupAt", Instant.now().toString());
 		switch (type) {
-			case "seo" -> setupSeo(product, settings);
+			case "seo" -> setupSeo(product, channel, settings);
 			case "relay" -> setupRelay(product, settings);
 			case "affiliates" -> setupAffiliates(product, settings);
 			case "pinterest" -> setupPinterest(product, settings);
@@ -95,11 +97,18 @@ public class DistributeChannelSetupStub {
 		payload.put("status", "queued");
 		payload.put("posted", false);
 		payload.put("utm", utm);
+		String seoClickUrl = marketplaceClickRedirectService.publicTrackUrl(channel.getId());
 		payload.put("actions", switch (type) {
-			case "seo" -> List.of(Map.of(
-					"type", "title_ab_test",
-					"status", "queued",
-					"note", "Start or continue title A/B for the configured test window"));
+			case "seo" -> {
+				Map<String, Object> seoAction = new LinkedHashMap<>();
+				seoAction.put("type", "title_ab_test");
+				seoAction.put("status", "queued");
+				seoAction.put("note", "Start or continue title A/B for the configured test window");
+				if (seoClickUrl != null) {
+					seoAction.put("clickUrl", seoClickUrl);
+				}
+				yield List.of(seoAction);
+			}
 			case "relay" -> List.of(Map.of(
 					"type", "discovery_feature",
 					"status", "queued",
@@ -146,7 +155,7 @@ public class DistributeChannelSetupStub {
 		return actions;
 	}
 
-	private void setupSeo(RelayProduct product, Map<String, Object> settings) {
+	private void setupSeo(RelayProduct product, RelayChannel channel, Map<String, Object> settings) {
 		String baseTitle = brandRepository.findByProductId(product.getId())
 				.map(RelayBrand::getTitle)
 				.filter(t -> t != null && !t.isBlank())
@@ -161,8 +170,13 @@ public class DistributeChannelSetupStub {
 				Map.of("id", "B", "title", variantB, "active", false)));
 		settings.put("window", window.toString());
 		settings.put("windowDays", Math.max(1, (int) Math.ceil(window.toHours() / 24.0)));
+		String clickUrl = marketplaceClickRedirectService.publicTrackUrl(channel.getId());
+		if (clickUrl != null) {
+			settings.put("clickUrl", clickUrl);
+		}
+		settings.put("clickPath", MarketplaceClickRedirectService.relativeTrackPath(channel.getId()));
 		settings.put("note", "Title A/B ready. Approve a week (or wait for auto-start) to run the "
-				+ humanWindow(window) + " test.");
+				+ humanWindow(window) + " test. Share clickUrl so Marketplace SEO clicks increment.");
 	}
 
 	private static String humanWindow(java.time.Duration window) {
