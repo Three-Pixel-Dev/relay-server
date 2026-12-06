@@ -26,6 +26,8 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.ResourceRegion;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -198,6 +200,11 @@ class CinematicPromoRenderTest {
 			assertTrue(Files.exists(workDir.resolve("storyboard.json")));
 			assertTrue(Files.exists(workDir.resolve("frames.txt")));
 			assertTrue(Files.exists(workDir.resolve("scene-0.png")));
+			assertTrue(cmd.contains("-profile:v") && cmd.contains("main"));
+			assertTrue(cmd.contains("-level") && cmd.contains("4.0"));
+			assertTrue(cmd.contains("-pix_fmt") && cmd.contains("yuv420p"));
+			assertTrue(cmd.contains("-movflags") && cmd.contains("+faststart"));
+			assertTrue(cmd.stream().anyMatch(arg -> arg.contains("fps=30,format=yuv420p")));
 			if (attempts.incrementAndGet() == 1) {
 				return new ProcessResult(1, "transient ffmpeg error");
 			}
@@ -226,15 +233,28 @@ class CinematicPromoRenderTest {
 			assertEquals(0L, remaining.count(), "Temp job workdir should be cleaned up");
 		}
 
-		// Public video endpoint streams MP4 for valid sig and rejects tampered sig
+		// Public video endpoint streams full MP4 (200) and byte ranges (206), rejects invalid ranges (416) & tampered sig (401)
 		String sig = out.videoUrl().substring(out.videoUrl().lastIndexOf('/') + 1);
 		RelayPromotePublicMediaController controller = new RelayPromotePublicMediaController(
 				tokenService, mock(RelayBrandRepository.class), storage, objectMapper);
-		ResponseEntity<Resource> ok = controller.fetchRenderedVideo(5L, 100L, sig);
+		ResponseEntity<?> ok = controller.fetchRenderedVideo(5L, 100L, sig, null);
 		assertEquals(HttpStatus.OK, ok.getStatusCode());
-		assertArrayEquals(fakeMp4, ok.getBody().getInputStream().readAllBytes());
+		assertEquals("bytes", ok.getHeaders().getFirst(HttpHeaders.ACCEPT_RANGES));
+		assertEquals((long) fakeMp4.length, ok.getHeaders().getContentLength());
+		assertArrayEquals(fakeMp4, ((Resource) ok.getBody()).getInputStream().readAllBytes());
 
-		assertEquals(HttpStatus.UNAUTHORIZED, controller.fetchRenderedVideo(5L, 100L, "tampered").getStatusCode());
+		ResponseEntity<?> partial = controller.fetchRenderedVideo(5L, 100L, sig, "bytes=0-5");
+		assertEquals(HttpStatus.PARTIAL_CONTENT, partial.getStatusCode());
+		assertEquals("bytes", partial.getHeaders().getFirst(HttpHeaders.ACCEPT_RANGES));
+		ResourceRegion region = (ResourceRegion) partial.getBody();
+		assertNotNull(region);
+		assertEquals(0L, region.getPosition());
+		assertEquals(6L, region.getCount());
+
+		ResponseEntity<?> unsatisfiable = controller.fetchRenderedVideo(5L, 100L, sig, "bytes=999-1000");
+		assertEquals(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE, unsatisfiable.getStatusCode());
+
+		assertEquals(HttpStatus.UNAUTHORIZED, controller.fetchRenderedVideo(5L, 100L, "tampered", null).getStatusCode());
 	}
 
 	@Test

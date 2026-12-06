@@ -9,14 +9,18 @@ import java.util.Map;
 import java.util.Optional;
 
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.ResourceRegion;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpRange;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -99,12 +103,16 @@ public class RelayPromotePublicMediaController {
 				.body(new ByteArrayResource(bytes));
 	}
 
+	private static final MediaType VIDEO_MP4 = MediaType.parseMediaType("video/mp4");
+	private static final long VIDEO_RANGE_CHUNK_BYTES = 1_048_576L;
+
 	@GetMapping("/videos/{productId}/{assetId}/{sig}")
 	@Operation(summary = "Stream a locally rendered cinematic promo MP4 verified by HMAC signature")
-	public ResponseEntity<Resource> fetchRenderedVideo(
+	public ResponseEntity<?> fetchRenderedVideo(
 			@PathVariable Long productId,
 			@PathVariable Long assetId,
-			@PathVariable String sig) {
+			@PathVariable String sig,
+			@RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader) {
 		if (productId == null || assetId == null
 				|| !tokenService.verifyVideoAccessSig(productId, assetId, sig)) {
 			return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
@@ -124,15 +132,52 @@ public class RelayPromotePublicMediaController {
 			return notFound();
 		}
 		try {
-			byte[] bytes = Files.readAllBytes(path);
-			if (bytes.length == 0) {
+			long contentLength = Files.size(path);
+			if (contentLength <= 0L) {
 				return notFound();
 			}
+			FileSystemResource resource = new FileSystemResource(path);
+			if (rangeHeader != null && !rangeHeader.isBlank()) {
+				List<HttpRange> ranges;
+				try {
+					ranges = HttpRange.parseRanges(rangeHeader);
+				}
+				catch (IllegalArgumentException ex) {
+					return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+							.header(HttpHeaders.CONTENT_RANGE, "bytes */" + contentLength)
+							.header(HttpHeaders.ACCEPT_RANGES, "bytes")
+							.header("X-Robots-Tag", "noindex")
+							.build();
+				}
+				if (!ranges.isEmpty()) {
+					HttpRange range = ranges.get(0);
+					long start = range.getRangeStart(contentLength);
+					long end = range.getRangeEnd(contentLength);
+					if (start < 0L || start >= contentLength || end < start) {
+						return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+								.header(HttpHeaders.CONTENT_RANGE, "bytes */" + contentLength)
+								.header(HttpHeaders.ACCEPT_RANGES, "bytes")
+								.header("X-Robots-Tag", "noindex")
+								.build();
+					}
+					long requestedLength = end - start + 1L;
+					long regionLength = Math.min(VIDEO_RANGE_CHUNK_BYTES, requestedLength);
+					ResourceRegion region = new ResourceRegion(resource, start, regionLength);
+					return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
+							.contentType(VIDEO_MP4)
+							.header(HttpHeaders.ACCEPT_RANGES, "bytes")
+							.header(HttpHeaders.CACHE_CONTROL, "private, max-age=3600")
+							.header("X-Robots-Tag", "noindex")
+							.body(region);
+				}
+			}
 			return ResponseEntity.ok()
-					.contentType(MediaType.parseMediaType("video/mp4"))
+					.contentType(VIDEO_MP4)
+					.contentLength(contentLength)
+					.header(HttpHeaders.ACCEPT_RANGES, "bytes")
 					.header(HttpHeaders.CACHE_CONTROL, "private, max-age=3600")
 					.header("X-Robots-Tag", "noindex")
-					.body(new ByteArrayResource(bytes));
+					.body(resource);
 		}
 		catch (IOException ex) {
 			return notFound();

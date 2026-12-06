@@ -260,11 +260,15 @@ public class LocalCinematicRenderer implements CinematicRenderer {
 
 		cmd.add("-vf");
 		cmd.add("scale=" + WIDTH + ":" + HEIGHT + ":force_original_aspect_ratio=decrease,pad="
-				+ WIDTH + ":" + HEIGHT + ":(ow-iw)/2:(oh-ih)/2,format=yuv420p");
-		cmd.add("-r");
-		cmd.add("30");
+				+ WIDTH + ":" + HEIGHT + ":(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p");
 		cmd.add("-c:v");
 		cmd.add("libx264");
+		cmd.add("-profile:v");
+		cmd.add("main");
+		cmd.add("-level");
+		cmd.add("4.0");
+		cmd.add("-pix_fmt");
+		cmd.add("yuv420p");
 		cmd.add("-preset");
 		cmd.add("veryfast");
 		cmd.add("-movflags");
@@ -272,6 +276,12 @@ public class LocalCinematicRenderer implements CinematicRenderer {
 		if (!audioPaths.isEmpty()) {
 			cmd.add("-c:a");
 			cmd.add("aac");
+			cmd.add("-b:a");
+			cmd.add("128k");
+			cmd.add("-ar");
+			cmd.add("44100");
+			cmd.add("-ac");
+			cmd.add("2");
 			cmd.add("-shortest");
 		}
 		else {
