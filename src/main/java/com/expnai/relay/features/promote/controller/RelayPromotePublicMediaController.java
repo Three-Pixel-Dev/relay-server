@@ -1,8 +1,11 @@
 package com.expnai.relay.features.promote.controller;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -11,7 +14,6 @@ import java.util.Optional;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
-import org.springframework.core.io.support.ResourceRegion;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpRange;
 import org.springframework.http.HttpStatus;
@@ -108,7 +110,7 @@ public class RelayPromotePublicMediaController {
 
 	@GetMapping("/videos/{productId}/{assetId}/{sig}")
 	@Operation(summary = "Stream a locally rendered cinematic promo MP4 verified by HMAC signature")
-	public ResponseEntity<?> fetchRenderedVideo(
+	public ResponseEntity<Resource> fetchRenderedVideo(
 			@PathVariable Long productId,
 			@PathVariable Long assetId,
 			@PathVariable String sig,
@@ -136,7 +138,6 @@ public class RelayPromotePublicMediaController {
 			if (contentLength <= 0L) {
 				return notFound();
 			}
-			FileSystemResource resource = new FileSystemResource(path);
 			if (rangeHeader != null && !rangeHeader.isBlank()) {
 				List<HttpRange> ranges;
 				try {
@@ -161,14 +162,17 @@ public class RelayPromotePublicMediaController {
 								.build();
 					}
 					long requestedLength = end - start + 1L;
-					long regionLength = Math.min(VIDEO_RANGE_CHUNK_BYTES, requestedLength);
-					ResourceRegion region = new ResourceRegion(resource, start, regionLength);
+					int regionLength = (int) Math.min(VIDEO_RANGE_CHUNK_BYTES, requestedLength);
+					long actualEnd = start + regionLength - 1L;
+					byte[] chunk = readFileSlice(path, start, regionLength);
 					return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
 							.contentType(VIDEO_MP4)
+							.contentLength(chunk.length)
 							.header(HttpHeaders.ACCEPT_RANGES, "bytes")
+							.header(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + actualEnd + "/" + contentLength)
 							.header(HttpHeaders.CACHE_CONTROL, "private, max-age=3600")
 							.header("X-Robots-Tag", "noindex")
-							.body(region);
+							.body(new ByteArrayResource(chunk));
 				}
 			}
 			return ResponseEntity.ok()
@@ -177,11 +181,26 @@ public class RelayPromotePublicMediaController {
 					.header(HttpHeaders.ACCEPT_RANGES, "bytes")
 					.header(HttpHeaders.CACHE_CONTROL, "private, max-age=3600")
 					.header("X-Robots-Tag", "noindex")
-					.body(resource);
+					.body(new FileSystemResource(path));
 		}
 		catch (IOException ex) {
 			return notFound();
 		}
+	}
+
+	private static byte[] readFileSlice(Path path, long start, int length) throws IOException {
+		byte[] buffer = new byte[length];
+		try (SeekableByteChannel channel = Files.newByteChannel(path, StandardOpenOption.READ)) {
+			channel.position(start);
+			ByteBuffer dst = ByteBuffer.wrap(buffer);
+			while (dst.hasRemaining()) {
+				int read = channel.read(dst);
+				if (read < 0) {
+					break;
+				}
+			}
+		}
+		return buffer;
 	}
 
 	private String resolveStorageKey(RelayBrand brand, MediaTokenPayload payload) {

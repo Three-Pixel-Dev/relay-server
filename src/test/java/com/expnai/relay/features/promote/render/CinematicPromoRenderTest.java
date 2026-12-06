@@ -17,6 +17,7 @@ import static org.mockito.Mockito.when;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -26,11 +27,14 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.core.io.Resource;
-import org.springframework.core.io.support.ResourceRegion;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -233,28 +237,37 @@ class CinematicPromoRenderTest {
 			assertEquals(0L, remaining.count(), "Temp job workdir should be cleaned up");
 		}
 
-		// Public video endpoint streams full MP4 (200) and byte ranges (206), rejects invalid ranges (416) & tampered sig (401)
+		// Public video endpoint streams full MP4 (200) and byte ranges (206) via real Spring MVC converters
 		String sig = out.videoUrl().substring(out.videoUrl().lastIndexOf('/') + 1);
 		RelayPromotePublicMediaController controller = new RelayPromotePublicMediaController(
 				tokenService, mock(RelayBrandRepository.class), storage, objectMapper);
-		ResponseEntity<?> ok = controller.fetchRenderedVideo(5L, 100L, sig, null);
-		assertEquals(HttpStatus.OK, ok.getStatusCode());
-		assertEquals("bytes", ok.getHeaders().getFirst(HttpHeaders.ACCEPT_RANGES));
-		assertEquals((long) fakeMp4.length, ok.getHeaders().getContentLength());
-		assertArrayEquals(fakeMp4, ((Resource) ok.getBody()).getInputStream().readAllBytes());
+		MockMvc mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
 
-		ResponseEntity<?> partial = controller.fetchRenderedVideo(5L, 100L, sig, "bytes=0-5");
-		assertEquals(HttpStatus.PARTIAL_CONTENT, partial.getStatusCode());
-		assertEquals("bytes", partial.getHeaders().getFirst(HttpHeaders.ACCEPT_RANGES));
-		ResourceRegion region = (ResourceRegion) partial.getBody();
-		assertNotNull(region);
-		assertEquals(0L, region.getPosition());
-		assertEquals(6L, region.getCount());
+		mockMvc.perform(MockMvcRequestBuilders.get("/api/public/promote/videos/5/100/" + sig))
+				.andExpect(MockMvcResultMatchers.status().isOk())
+				.andExpect(MockMvcResultMatchers.header().string(HttpHeaders.ACCEPT_RANGES, "bytes"))
+				.andExpect(MockMvcResultMatchers.header().string(HttpHeaders.CONTENT_TYPE, "video/mp4"))
+				.andExpect(MockMvcResultMatchers.content().bytes(fakeMp4));
 
-		ResponseEntity<?> unsatisfiable = controller.fetchRenderedVideo(5L, 100L, sig, "bytes=999-1000");
-		assertEquals(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE, unsatisfiable.getStatusCode());
+		mockMvc.perform(MockMvcRequestBuilders.get("/api/public/promote/videos/5/100/" + sig)
+						.header(HttpHeaders.RANGE, "bytes=0-5"))
+				.andExpect(MockMvcResultMatchers.status().isPartialContent())
+				.andExpect(MockMvcResultMatchers.header().string(HttpHeaders.ACCEPT_RANGES, "bytes"))
+				.andExpect(MockMvcResultMatchers.header().string(HttpHeaders.CONTENT_TYPE, "video/mp4"))
+				.andExpect(MockMvcResultMatchers.header().string(HttpHeaders.CONTENT_RANGE, "bytes 0-5/" + fakeMp4.length))
+				.andExpect(MockMvcResultMatchers.content().bytes(Arrays.copyOfRange(fakeMp4, 0, 6)));
 
-		assertEquals(HttpStatus.UNAUTHORIZED, controller.fetchRenderedVideo(5L, 100L, "tampered", null).getStatusCode());
+		mockMvc.perform(MockMvcRequestBuilders.head("/api/public/promote/videos/5/100/" + sig))
+				.andExpect(MockMvcResultMatchers.status().isOk())
+				.andExpect(MockMvcResultMatchers.header().string(HttpHeaders.ACCEPT_RANGES, "bytes"))
+				.andExpect(MockMvcResultMatchers.header().string(HttpHeaders.CONTENT_TYPE, "video/mp4"));
+
+		mockMvc.perform(MockMvcRequestBuilders.get("/api/public/promote/videos/5/100/" + sig)
+						.header(HttpHeaders.RANGE, "bytes=999-1000"))
+				.andExpect(MockMvcResultMatchers.status().isRequestedRangeNotSatisfiable());
+
+		mockMvc.perform(MockMvcRequestBuilders.get("/api/public/promote/videos/5/100/tampered"))
+				.andExpect(MockMvcResultMatchers.status().isUnauthorized());
 	}
 
 	@Test
