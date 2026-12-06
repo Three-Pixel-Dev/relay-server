@@ -1,0 +1,41 @@
+package com.expnai.relay.features.promote.render;
+
+import java.math.BigDecimal;
+import java.util.function.Consumer;
+
+import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
+
+/**
+ * Abstraction for promo Short video rendering backends (Higgsfield or Cinematic/Remotion).
+ */
+public interface PromoteRenderEngine {
+
+	String engineId();
+
+	record RenderRequest(
+			Long productId,
+			Long userId,
+			Long assetId,
+			String clipTitle,
+			GroundedMedia media,
+			boolean firstVideoGate
+	) {
+	}
+
+	record RenderProgress(
+			String providerRequestId,
+			String providerStatus
+	) {
+	}
+
+	record RenderResult(
+			String engineId,
+			String providerRequestId,
+			String videoUrl,
+			BigDecimal spendUsd,
+			String threadNote
+	) {
+	}
+
+	RenderResult render(RenderRequest request, Consumer<RenderProgress> onProgress);
+}

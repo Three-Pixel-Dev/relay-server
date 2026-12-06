@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.stream.Collectors;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
@@ -48,6 +49,8 @@ import com.expnai.relay.features.product.service.RelayProductService;
 import com.expnai.relay.features.product.storage.FileStorageService;
 import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient;
 import com.expnai.relay.features.promote.higgsfield.RelayHiggsfieldCredentialService;
+import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
+import com.expnai.relay.features.promote.render.PromoteRenderProperties;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.service.RelayPromoteService;
@@ -86,11 +89,17 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 	private final PromotePinWorker promotePinWorker;
 	private final FileStorageService fileStorageService;
 
+	@Autowired(required = false)
+	private PromoteRenderEngineSelector renderEngineSelector;
+
+	@Autowired(required = false)
+	private PromoteRenderProperties renderProperties;
+
 	@Override
 	@Transactional
 	public ApiResponse<RelayProductResponse> start(Long productId) {
 		RelayProduct product = requirePromoteUnlocked(productId);
-		requireHiggsfield(product.getUser().getId());
+		requireRenderEngineReady(product.getUser().getId(), true);
 
 		List<RelayPromoAsset> existing = videos(productId);
 		if (!existing.isEmpty()) {
@@ -127,7 +136,7 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		RelayProduct product = requirePromoteUnlocked(productId);
 		List<RelayPromoAsset> existing = videos(productId);
 		RelayPromoAsset first = requireGateVideo(existing);
-		requireHiggsfield(product.getUser().getId());
+		requireRenderEngineReady(product.getUser().getId(), false);
 		GroundedMedia media = mediaSelector.selectForProduct(productId);
 
 		RelayUser user = requireCurrentUser();
@@ -168,7 +177,7 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 	@Transactional
 	public ApiResponse<RelayProductResponse> redo(Long productId) {
 		RelayProduct product = requirePromoteUnlocked(productId);
-		requireHiggsfield(product.getUser().getId());
+		requireRenderEngineReady(product.getUser().getId(), true);
 		List<RelayPromoAsset> existing = videos(productId);
 		requireGateVideo(existing);
 		GroundedMedia media = mediaSelector.selectForProduct(productId);
@@ -278,6 +287,18 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 				.contentType(MediaType.IMAGE_PNG)
 				.header(HttpHeaders.CACHE_CONTROL, "private, max-age=3600")
 				.body(new FileSystemResource(path));
+	}
+
+	private void requireRenderEngineReady(Long userId, boolean firstVideoGate) {
+		if (renderEngineSelector != null && renderEngineSelector.usesCinematicFor(firstVideoGate)) {
+			if (renderProperties != null && !renderProperties.isCinematicWorkerConfigured()
+					&& !renderProperties.isFallbackToHiggsfield()) {
+				throw new BusinessRuleException(
+						"Cinematic promo renderer is not configured (RELAY_PROMOTE_CINEMATIC_WORKER_URL is missing).");
+			}
+			return;
+		}
+		requireHiggsfield(userId);
 	}
 
 	private void requireHiggsfield(Long userId) {
