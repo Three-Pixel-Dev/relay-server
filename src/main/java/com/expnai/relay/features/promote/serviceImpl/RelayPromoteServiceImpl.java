@@ -291,11 +291,7 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 
 	private void requireRenderEngineReady(Long userId, boolean firstVideoGate) {
 		if (renderEngineSelector != null && renderEngineSelector.usesCinematicFor(firstVideoGate)) {
-			if (renderProperties != null && !renderProperties.isCinematicWorkerConfigured()
-					&& !renderProperties.isFallbackToHiggsfield()) {
-				throw new BusinessRuleException(
-						"Cinematic promo renderer is not configured (RELAY_PROMOTE_CINEMATIC_WORKER_URL is missing).");
-			}
+			// Local in-process cinematic renderer runs inside relay-server (no external worker URL required).
 			return;
 		}
 		requireHiggsfield(userId);

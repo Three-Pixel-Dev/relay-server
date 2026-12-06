@@ -11,7 +11,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-import com.expnai.relay.features.promote.render.CinematicRenderClient.WorkerRenderResponse;
+import com.expnai.relay.features.promote.render.CinematicRenderer.RenderOutput;
 import com.expnai.relay.features.promote.render.CinematicScenePlanner.PromoScene;
 import com.expnai.relay.features.promote.render.CinematicScenePlanner.StoryboardPlan;
 import com.expnai.relay.features.promote.render.ElevenLabsTtsClient.SynthesizedVoice;
@@ -34,7 +34,7 @@ public class CinematicRenderEngine implements PromoteRenderEngine {
 	private final PromoteRenderProperties properties;
 	private final RelayElevenLabsCredentialService elevenLabsCredentialService;
 	private final ElevenLabsTtsClient elevenLabsTtsClient;
-	private final CinematicRenderClient cinematicRenderClient;
+	private final CinematicRenderer cinematicRenderer;
 
 	@Override
 	public String engineId() {
@@ -54,7 +54,7 @@ public class CinematicRenderEngine implements PromoteRenderEngine {
 		if (onProgress != null) {
 			onProgress.accept(new RenderProgress(null, "rendering"));
 		}
-		WorkerRenderResponse rendered = cinematicRenderClient.renderComposition(
+		RenderOutput rendered = cinematicRenderer.renderComposition(
 				request.productId(),
 				request.assetId(),
 				request.media().productTitle(),

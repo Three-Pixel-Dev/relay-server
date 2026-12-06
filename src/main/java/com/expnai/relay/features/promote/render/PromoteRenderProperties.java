@@ -8,8 +8,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * Feature-flag and operational configuration for Promote video render engines
- * (Higgsfield vs Cinematic Remotion pilot/full rollout + ElevenLabs TTS).
+ * Feature-flag and local runtime configuration for Promote video render engines
+ * (Higgsfield vs in-process Cinematic renderer + per-user ElevenLabs TTS).
  */
 @Component
 public class PromoteRenderProperties {
@@ -26,7 +26,7 @@ public class PromoteRenderProperties {
 			String normalized = raw.trim().toLowerCase(Locale.ROOT).replace('-', '_');
 			return switch (normalized) {
 				case "cinematic_pilot", "pilot" -> CINEMATIC_PILOT;
-				case "cinematic", "remotion" -> CINEMATIC;
+				case "cinematic", "remotion", "local" -> CINEMATIC;
 				default -> HIGGSFIELD;
 			};
 		}
@@ -38,17 +38,20 @@ public class PromoteRenderProperties {
 	@Value("${relay.promote.cinematic.fallback-to-higgsfield:false}")
 	private boolean fallbackToHiggsfield = false;
 
-	@Value("${relay.promote.cinematic.worker-url:}")
-	private String cinematicWorkerUrl = "";
+	@Value("${relay.promote.cinematic.work-dir:${java.io.tmpdir}/relay-promo-render}")
+	private String cinematicWorkDir = System.getProperty("java.io.tmpdir") + "/relay-promo-render";
 
-	@Value("${relay.promote.cinematic.worker-secret:}")
-	private String cinematicWorkerSecret = "";
+	@Value("${relay.promote.cinematic.ffmpeg-bin:ffmpeg}")
+	private String ffmpegBin = "ffmpeg";
 
 	@Value("${relay.promote.cinematic.timeout-seconds:180}")
 	private int cinematicTimeoutSeconds = 180;
 
 	@Value("${relay.promote.cinematic.max-attempts:2}")
 	private int cinematicMaxAttempts = 2;
+
+	@Value("${relay.promote.cinematic.max-concurrency:1}")
+	private int cinematicMaxConcurrency = 1;
 
 	@Value("${relay.promote.cinematic.stock-broll-urls:}")
 	private String stockBrollUrls = "";
@@ -81,28 +84,46 @@ public class PromoteRenderProperties {
 		this.fallbackToHiggsfield = fallbackToHiggsfield;
 	}
 
-	public String getCinematicWorkerUrl() {
-		return cinematicWorkerUrl == null ? "" : cinematicWorkerUrl.trim();
+	public String getCinematicWorkDir() {
+		return cinematicWorkDir == null || cinematicWorkDir.isBlank()
+				? System.getProperty("java.io.tmpdir") + "/relay-promo-render"
+				: cinematicWorkDir.trim();
 	}
 
-	public void setCinematicWorkerUrl(String cinematicWorkerUrl) {
-		this.cinematicWorkerUrl = cinematicWorkerUrl;
+	public void setCinematicWorkDir(String cinematicWorkDir) {
+		this.cinematicWorkDir = cinematicWorkDir;
 	}
 
-	public String getCinematicWorkerSecret() {
-		return cinematicWorkerSecret == null ? "" : cinematicWorkerSecret.trim();
+	public String getFfmpegBin() {
+		return ffmpegBin == null || ffmpegBin.isBlank() ? "ffmpeg" : ffmpegBin.trim();
 	}
 
-	public void setCinematicWorkerSecret(String cinematicWorkerSecret) {
-		this.cinematicWorkerSecret = cinematicWorkerSecret;
+	public void setFfmpegBin(String ffmpegBin) {
+		this.ffmpegBin = ffmpegBin;
 	}
 
 	public int getCinematicTimeoutSeconds() {
 		return Math.max(15, cinematicTimeoutSeconds);
 	}
 
+	public void setCinematicTimeoutSeconds(int cinematicTimeoutSeconds) {
+		this.cinematicTimeoutSeconds = cinematicTimeoutSeconds;
+	}
+
 	public int getCinematicMaxAttempts() {
 		return Math.max(1, Math.min(3, cinematicMaxAttempts));
+	}
+
+	public void setCinematicMaxAttempts(int cinematicMaxAttempts) {
+		this.cinematicMaxAttempts = cinematicMaxAttempts;
+	}
+
+	public int getCinematicMaxConcurrency() {
+		return Math.max(1, Math.min(4, cinematicMaxConcurrency));
+	}
+
+	public void setCinematicMaxConcurrency(int cinematicMaxConcurrency) {
+		this.cinematicMaxConcurrency = cinematicMaxConcurrency;
 	}
 
 	public List<String> getStockBrollUrlList() {
@@ -139,10 +160,5 @@ public class PromoteRenderProperties {
 
 	public int getElevenLabsTimeoutSeconds() {
 		return Math.max(5, elevenLabsTimeoutSeconds);
-	}
-
-	public boolean isCinematicWorkerConfigured() {
-		String url = getCinematicWorkerUrl();
-		return url.startsWith("http://") || url.startsWith("https://");
 	}
 }

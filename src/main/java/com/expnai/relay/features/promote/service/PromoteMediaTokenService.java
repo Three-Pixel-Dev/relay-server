@@ -81,6 +81,32 @@ public class PromoteMediaTokenService {
 	}
 
 	/**
+	 * Produces a stable, unguessable HMAC signature for a locally rendered promo MP4 so Reach
+	 * platforms and the browser player can stream it across the 10-day schedule without enumerating IDs.
+	 */
+	public String signVideoAccessSig(long productId, long assetId) {
+		if (productId <= 0 || assetId <= 0) {
+			throw new IllegalArgumentException("Invalid promo video signature parameters.");
+		}
+		return Base64.getUrlEncoder().withoutPadding()
+				.encodeToString(hmac("video:" + productId + ":" + assetId));
+	}
+
+	public boolean verifyVideoAccessSig(long productId, long assetId, String providedSig) {
+		if (productId <= 0 || assetId <= 0 || providedSig == null || providedSig.isBlank()) {
+			return false;
+		}
+		try {
+			byte[] expected = hmac("video:" + productId + ":" + assetId);
+			byte[] actual = Base64.getUrlDecoder().decode(providedSig.trim());
+			return MessageDigest.isEqual(expected, actual);
+		}
+		catch (IllegalArgumentException ex) {
+			return false;
+		}
+	}
+
+	/**
 	 * Verifies HMAC signature, payload shape, and strict expiry against the current clock.
 	 */
 	public Optional<MediaTokenPayload> verify(String token) {

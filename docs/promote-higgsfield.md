@@ -44,18 +44,20 @@
 1. **Generation fails immediately on `start`:** Verify Higgsfield key (`KEY_ID:KEY_SECRET`) in Connections and confirm the product has a readable cover image in Build → Brand and at least one finished section.
 2. **Higgsfield ends with `nsfw` / `canceled` / `timeout` / HTTP 402:** Check the thread note or `promote.lastError`; verify Higgsfield account balance (`402`) or click **Regenerate** at the gate.
 
-## Cinematic Render Engine (Remotion + ElevenLabs) — Pilot & Rollout
+## Cinematic Render Engine (In-Process `relay-server` + ElevenLabs) — Pilot & Rollout
 
-Relay supports a feature-flagged cinematic promo render path (`relay-promo-renderer` Remotion project) alongside Higgsfield while preserving all Promote API endpoints, first-video gate, and Reach scheduling invariants:
+Relay runs cinematic promo rendering **in-process inside `relay-server`** (single-project deployment — no separate renderer service or `RELAY_PROMOTE_CINEMATIC_WORKER_URL` required) while preserving all Promote endpoints, first-video gate, and Reach scheduling invariants:
 
 - **Engine rollout toggle (`RELAY_PROMOTE_RENDER_ENGINE`):**
   - `higgsfield` *(default — hard rollback path)*: all 10 videos render via Higgsfield.
-  - `cinematic_pilot`: video 1 (first-video gate) renders via Remotion (`CinematicRenderEngine`); the remaining 9 videos render via Higgsfield.
-  - `cinematic`: all 10 videos render via Remotion.
-- **Explicit fallback (`RELAY_PROMOTE_CINEMATIC_FALLBACK`):** Defaults to `false` so render failures surface explicitly rather than silently downgrading. Set `true` only if you want automatic fallback to Higgsfield when the Remotion worker is unavailable.
-- **Remotion worker env vars:** `RELAY_PROMOTE_CINEMATIC_WORKER_URL` (e.g. `http://127.0.0.1:8092/render`), `RELAY_PROMOTE_CINEMATIC_WORKER_SECRET`, `RELAY_PROMOTE_CINEMATIC_TIMEOUT_SECONDS` (default `180`), `RELAY_PROMOTE_CINEMATIC_MAX_ATTEMPTS` (default `2`), and optional comma-separated licensed stock B-roll HTTPS URLs in `RELAY_PROMOTE_CINEMATIC_STOCK_BROLL_URLS`.
+  - `cinematic_pilot`: video 1 (first-video gate) renders via the local in-process `LocalCinematicRenderer`; the remaining 9 videos render via Higgsfield.
+  - `cinematic`: all 10 videos render via `LocalCinematicRenderer`.
+- **Explicit fallback (`RELAY_PROMOTE_CINEMATIC_FALLBACK`):** Defaults to `false` so render failures surface explicitly rather than silently downgrading. Set `true` only if you want automatic fallback to Higgsfield when a local render fails.
+- **Local runtime controls & prerequisites:**
+  - Requires `ffmpeg` on the `relay-server` host (`RELAY_PROMOTE_CINEMATIC_FFMPEG_BIN=ffmpeg`) and `RELAY_PUBLIC_API_URL` configured with an `https://` base URL (rendered MP4s are served via HMAC-signed `GET /api/public/promote/videos/{productId}/{assetId}/{sig}`).
+  - `RELAY_PROMOTE_CINEMATIC_WORK_DIR` (temp staging dir, cleaned deterministically on finish/failure plus a 2-hour stale-dir sweeper), `RELAY_PROMOTE_CINEMATIC_TIMEOUT_SECONDS` (default `180`), `RELAY_PROMOTE_CINEMATIC_MAX_ATTEMPTS` (default `2`), `RELAY_PROMOTE_CINEMATIC_MAX_CONCURRENCY` (default `1` to protect API responsiveness), and optional comma-separated licensed stock B-roll HTTPS URLs in `RELAY_PROMOTE_CINEMATIC_STOCK_BROLL_URLS`.
 - **Per-user ElevenLabs voice-over:** Keys are stored per-user in `relay_service_connection` (`service_id = "elevenlabs"`) and decrypted server-side only (never exposed to the frontend). If a user has no ElevenLabs key or synthesis fails (`401`/`402`/`429`/timeout), Relay logs a warning, **continues rendering without voice-over**, and surfaces an explicit note on the completed video.
-- **Rollback runbook:** Set `RELAY_PROMOTE_RENDER_ENGINE=higgsfield` and restart `relay-server` to immediately route all new renders back to Higgsfield without schema or frontend changes.
+- **Single-server rollback runbook:** Deploy only `relay-server`. To roll back immediately, set `RELAY_PROMOTE_RENDER_ENGINE=higgsfield` and restart `relay-server`.
 3. **Cannot click Schedule:** Confirm all 10 videos are `done` with playable `https://` URLs and at least one of YouTube, TikTok, or Instagram is connected.
 4. **Partial platform posting:** Check `relay_promo_asset.post_results_json` for `err:...` entries; reconnect expired OAuth tokens if needed—successful platforms will not be re-posted when the failed platform retries.
 

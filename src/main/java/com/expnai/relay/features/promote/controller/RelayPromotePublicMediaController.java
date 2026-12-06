@@ -37,7 +37,7 @@ import lombok.RequiredArgsConstructor;
  * Validates short-lived (10-minute) HMAC tokens without weakening owner-authenticated endpoints.
  */
 @RestController
-@RequestMapping("/api/public/promote/media")
+@RequestMapping("/api/public/promote")
 @RequiredArgsConstructor
 @Tag(name = "Promote")
 public class RelayPromotePublicMediaController {
@@ -47,7 +47,7 @@ public class RelayPromotePublicMediaController {
 	private final FileStorageService fileStorageService;
 	private final ObjectMapper objectMapper;
 
-	@GetMapping("/{token}")
+	@GetMapping("/media/{token}")
 	@Transactional(readOnly = true)
 	@Operation(summary = "Fetch a short-lived signed cover or interior page graphic for provider video grounding")
 	public ResponseEntity<Resource> fetchSignedMedia(@PathVariable String token) {
@@ -97,6 +97,46 @@ public class RelayPromotePublicMediaController {
 				.header(HttpHeaders.CACHE_CONTROL, "private, no-store")
 				.header("X-Robots-Tag", "noindex")
 				.body(new ByteArrayResource(bytes));
+	}
+
+	@GetMapping("/videos/{productId}/{assetId}/{sig}")
+	@Operation(summary = "Stream a locally rendered cinematic promo MP4 verified by HMAC signature")
+	public ResponseEntity<Resource> fetchRenderedVideo(
+			@PathVariable Long productId,
+			@PathVariable Long assetId,
+			@PathVariable String sig) {
+		if (productId == null || assetId == null
+				|| !tokenService.verifyVideoAccessSig(productId, assetId, sig)) {
+			return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+					.header(HttpHeaders.CACHE_CONTROL, "no-store")
+					.header("X-Robots-Tag", "noindex")
+					.build();
+		}
+		String storageKey = "products/" + productId + "/exports/promo-" + assetId + ".mp4";
+		Path path;
+		try {
+			path = fileStorageService.resolvePath(storageKey);
+		}
+		catch (RuntimeException ex) {
+			return notFound();
+		}
+		if (path == null || !Files.exists(path) || !Files.isRegularFile(path)) {
+			return notFound();
+		}
+		try {
+			byte[] bytes = Files.readAllBytes(path);
+			if (bytes.length == 0) {
+				return notFound();
+			}
+			return ResponseEntity.ok()
+					.contentType(MediaType.parseMediaType("video/mp4"))
+					.header(HttpHeaders.CACHE_CONTROL, "private, max-age=3600")
+					.header("X-Robots-Tag", "noindex")
+					.body(new ByteArrayResource(bytes));
+		}
+		catch (IOException ex) {
+			return notFound();
+		}
 	}
 
 	private String resolveStorageKey(RelayBrand brand, MediaTokenPayload payload) {

@@ -1,5 +1,6 @@
 package com.expnai.relay.features.promote.render;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -10,26 +11,24 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpHeaders;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
-
-import javax.net.ssl.SSLSession;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.core.io.Resource;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -39,18 +38,25 @@ import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayPromoAsset;
 import com.expnai.relay.domain.enums.RelayPromoAssetStatus;
 import com.expnai.relay.domain.enums.RelayPromoAssetType;
+import com.expnai.relay.domain.repository.RelayBrandRepository;
 import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
 import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
 import com.expnai.relay.features.product.sse.ProductSseHub;
-import com.expnai.relay.features.promote.render.CinematicRenderClient.WorkerRenderResponse;
+import com.expnai.relay.features.product.storage.FileStorageService;
+import com.expnai.relay.features.promote.controller.RelayPromotePublicMediaController;
+import com.expnai.relay.features.promote.render.CinematicRenderer.RenderOutput;
 import com.expnai.relay.features.promote.render.CinematicScenePlanner.StoryboardPlan;
 import com.expnai.relay.features.promote.render.ElevenLabsTtsClient.SynthesizedVoice;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderRequest;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderResult;
+import com.expnai.relay.features.promote.render.runtime.LocalCinematicRenderer;
+import com.expnai.relay.features.promote.render.runtime.LocalRenderProcessExecutor;
+import com.expnai.relay.features.promote.render.runtime.LocalRenderProcessExecutor.ProcessResult;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.PageMedia;
+import com.expnai.relay.features.promote.service.PromoteMediaTokenService;
 import com.expnai.relay.features.promote.worker.PromoteVideoWorker;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -58,6 +64,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 class CinematicPromoRenderTest {
 
 	private final ObjectMapper objectMapper = new ObjectMapper();
+
+	@TempDir
+	Path tempDir;
 
 	private GroundedMedia sampleMedia() {
 		return new GroundedMedia(
@@ -102,7 +111,7 @@ class CinematicPromoRenderTest {
 
 		// No silent downgrade when fallbackToHiggsfield=false
 		RenderRequest req = new RenderRequest(5L, 7L, 100L, "3 things inside", sampleMedia(), true);
-		when(cinematic.render(eq(req), any())).thenThrow(new BusinessRuleException("Remotion worker down"));
+		when(cinematic.render(eq(req), any())).thenThrow(new BusinessRuleException("Local ffmpeg failed"));
 		props.setFallbackToHiggsfield(false);
 		assertThrows(BusinessRuleException.class, () -> selector.execute(req, null));
 
@@ -128,7 +137,6 @@ class CinematicPromoRenderTest {
 		assertTrue(plan.totalDurationSec() >= 15.0 && plan.totalDurationSec() <= 25.0);
 		assertFalse(plan.captions().isEmpty());
 
-		// Captions are monotonic and within totalDurationSec
 		double prevEnd = 0.0;
 		for (CinematicScenePlanner.CaptionCue cue : plan.captions()) {
 			assertTrue(cue.startSec() >= prevEnd - 0.01);
@@ -143,65 +151,121 @@ class CinematicPromoRenderTest {
 		PromoteRenderProperties props = new PromoteRenderProperties();
 		RelayElevenLabsCredentialService creds = mock(RelayElevenLabsCredentialService.class);
 		ElevenLabsTtsClient tts = mock(ElevenLabsTtsClient.class);
-		CinematicRenderClient renderClient = mock(CinematicRenderClient.class);
+		CinematicRenderer localRenderer = mock(CinematicRenderer.class);
 
-		CinematicRenderEngine engine = new CinematicRenderEngine(props, creds, tts, renderClient);
+		CinematicRenderEngine engine = new CinematicRenderEngine(props, creds, tts, localRenderer);
 		RenderRequest req = new RenderRequest(5L, 7L, 100L, "3 things inside", sampleMedia(), true);
 
 		// Case 1: ElevenLabs succeeds -> voice attached
 		when(creds.findApiKey(7L)).thenReturn(Optional.of("el_user_key_123"));
 		when(tts.synthesize(eq("el_user_key_123"), anyString()))
 				.thenReturn(new SynthesizedVoice(new byte[] { 1, 2, 3 }, 3.8));
-		when(renderClient.renderComposition(eq(5L), eq(100L), anyString(), anyString(), any(), eq("attached")))
-				.thenReturn(new WorkerRenderResponse("remotion-job-1", "https://render.example.com/rendered/job-1.mp4"));
+		when(localRenderer.renderComposition(eq(5L), eq(100L), anyString(), anyString(), any(), eq("attached")))
+				.thenReturn(new RenderOutput("local-job-1", "https://api.example.com/api/public/promote/videos/5/100/sig1"));
 
 		RenderResult withVoice = engine.render(req, null);
 		assertEquals("cinematic", withVoice.engineId());
-		assertEquals("remotion-job-1", withVoice.providerRequestId());
+		assertEquals("local-job-1", withVoice.providerRequestId());
 		assertTrue(withVoice.threadNote().contains("ElevenLabs voice-over"));
 
 		// Case 2: ElevenLabs fails -> continues rendering without voice-over with explicit warning note
 		when(tts.synthesize(eq("el_user_key_123"), anyString()))
 				.thenThrow(new BusinessRuleException("ElevenLabs quota or rate limit reached."));
-		when(renderClient.renderComposition(eq(5L), eq(100L), anyString(), anyString(), any(), eq("fallback_no_voice")))
-				.thenReturn(new WorkerRenderResponse("remotion-job-2", "https://render.example.com/rendered/job-2.mp4"));
+		when(localRenderer.renderComposition(eq(5L), eq(100L), anyString(), anyString(), any(), eq("fallback_no_voice")))
+				.thenReturn(new RenderOutput("local-job-2", "https://api.example.com/api/public/promote/videos/5/100/sig2"));
 
 		RenderResult withoutVoice = engine.render(req, null);
-		assertEquals("https://render.example.com/rendered/job-2.mp4", withoutVoice.videoUrl());
+		assertEquals("https://api.example.com/api/public/promote/videos/5/100/sig2", withoutVoice.videoUrl());
 		assertTrue(withoutVoice.threadNote().contains("rendered without voice-over"));
 		assertTrue(withoutVoice.threadNote().contains("quota"));
 	}
 
 	@Test
-	void cinematicRenderClientRetriesTransient5xxAndRejectsNonHttpsUrls() throws Exception {
+	void localRendererStagesRetriesStoresMp4CleansWorkDirAndStreamsViaSignedEndpoint() throws Exception {
+		Path workRoot = tempDir.resolve("work");
+		Path storageRoot = tempDir.resolve("storage");
 		PromoteRenderProperties props = new PromoteRenderProperties();
-		props.setCinematicWorkerUrl("http://127.0.0.1:8092/render");
-		props.setCinematicWorkerSecret("worker-secret-xyz");
+		props.setCinematicWorkDir(workRoot.toString());
+		props.setCinematicMaxAttempts(2);
+		props.setCinematicMaxConcurrency(1);
 
-		HttpClient http = mock(HttpClient.class);
-		AtomicInteger calls = new AtomicInteger(0);
-		when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenAnswer(inv -> {
-			if (calls.incrementAndGet() == 1) {
-				return stubResponse(503, "{\"error\":\"busy\"}");
+		FileStorageService storage = new FileStorageService(storageRoot.toString());
+		PromoteMediaTokenService tokenService = new PromoteMediaTokenService(objectMapper, "test-secret-12345");
+		byte[] fakeMp4 = new byte[] { 0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2' };
+
+		AtomicInteger attempts = new AtomicInteger(0);
+		LocalRenderProcessExecutor executor = (cmd, workDir, timeout) -> {
+			assertTrue(Files.exists(workDir.resolve("storyboard.json")));
+			assertTrue(Files.exists(workDir.resolve("frames.txt")));
+			assertTrue(Files.exists(workDir.resolve("scene-0.png")));
+			if (attempts.incrementAndGet() == 1) {
+				return new ProcessResult(1, "transient ffmpeg error");
 			}
-			return stubResponse(200, "{\"jobId\":\"remotion-5-100\",\"videoUrl\":\"https://render.example.com/rendered/out.mp4\"}");
-		});
+			try {
+				Files.write(workDir.resolve("output.mp4"), fakeMp4);
+			}
+			catch (Exception ex) {
+				throw new RuntimeException(ex);
+			}
+			return new ProcessResult(0, "");
+		};
 
-		CinematicRenderClient client = new CinematicRenderClient(objectMapper, props, http);
+		LocalCinematicRenderer renderer = new LocalCinematicRenderer(
+				objectMapper, props, executor, storage, tokenService);
+		ReflectionTestUtils.setField(renderer, "publicApiUrl", "https://api.example.com");
+
 		StoryboardPlan plan = CinematicScenePlanner.buildInitialPlan(sampleMedia(), "3 things inside", List.of());
+		RenderOutput out = renderer.renderComposition(5L, 100L, "Calm Walk Guide", "3 things inside", plan, "skipped_missing_key");
 
-		WorkerRenderResponse resp = client.renderComposition(5L, 100L, "Calm Walk Guide", "3 things inside", plan, "attached");
-		assertEquals("remotion-5-100", resp.jobId());
-		assertEquals("https://render.example.com/rendered/out.mp4", resp.videoUrl());
-		assertEquals(2, calls.get());
+		assertEquals(2, attempts.get());
+		assertTrue(out.jobId().startsWith("local-5-100-"));
+		assertTrue(out.videoUrl().startsWith("https://api.example.com/api/public/promote/videos/5/100/"));
 
-		ArgumentCaptor<HttpRequest> cap = ArgumentCaptor.forClass(HttpRequest.class);
-		verify(http, times(2)).send(cap.capture(), any(HttpResponse.BodyHandler.class));
-		assertEquals("Bearer worker-secret-xyz", cap.getValue().headers().firstValue("Authorization").orElse(""));
+		// Temp job directory must be cleaned up after render
+		try (Stream<Path> remaining = Files.list(workRoot)) {
+			assertEquals(0L, remaining.count(), "Temp job workdir should be cleaned up");
+		}
+
+		// Public video endpoint streams MP4 for valid sig and rejects tampered sig
+		String sig = out.videoUrl().substring(out.videoUrl().lastIndexOf('/') + 1);
+		RelayPromotePublicMediaController controller = new RelayPromotePublicMediaController(
+				tokenService, mock(RelayBrandRepository.class), storage, objectMapper);
+		ResponseEntity<Resource> ok = controller.fetchRenderedVideo(5L, 100L, sig);
+		assertEquals(HttpStatus.OK, ok.getStatusCode());
+		assertArrayEquals(fakeMp4, ok.getBody().getInputStream().readAllBytes());
+
+		assertEquals(HttpStatus.UNAUTHORIZED, controller.fetchRenderedVideo(5L, 100L, "tampered").getStatusCode());
 	}
 
 	@Test
-	void promoteVideoWorkerCompletesGateAssetThroughCinematicEngine() {
+	void localRendererCleansUpWorkDirOnTimeoutOrFailure() throws Exception {
+		Path workRoot = tempDir.resolve("work-fail");
+		PromoteRenderProperties props = new PromoteRenderProperties();
+		props.setCinematicWorkDir(workRoot.toString());
+		props.setCinematicMaxAttempts(1);
+
+		FileStorageService storage = new FileStorageService(tempDir.resolve("storage-fail").toString());
+		PromoteMediaTokenService tokenService = new PromoteMediaTokenService(objectMapper, "test-secret-12345");
+		LocalRenderProcessExecutor failingExecutor = (cmd, workDir, timeout) -> {
+			throw new BusinessRuleException("Local cinematic render timed out after 180s.");
+		};
+
+		LocalCinematicRenderer renderer = new LocalCinematicRenderer(
+				objectMapper, props, failingExecutor, storage, tokenService);
+		ReflectionTestUtils.setField(renderer, "publicApiUrl", "https://api.example.com");
+
+		StoryboardPlan plan = CinematicScenePlanner.buildInitialPlan(sampleMedia(), "3 things inside", List.of());
+		BusinessRuleException ex = assertThrows(BusinessRuleException.class,
+				() -> renderer.renderComposition(5L, 101L, "Calm Walk Guide", "3 things inside", plan, "skipped_missing_key"));
+		assertTrue(ex.getMessage().contains("timed out"));
+
+		try (Stream<Path> remaining = Files.list(workRoot)) {
+			assertEquals(0L, remaining.count(), "Temp job workdir should be cleaned up on failure");
+		}
+	}
+
+	@Test
+	void promoteVideoWorkerCompletesGateAssetThroughLocalCinematicEngine() {
 		RelayProductRepository products = mock(RelayProductRepository.class);
 		RelayPromoAssetRepository assets = mock(RelayPromoAssetRepository.class);
 		RelayThreadMessageRepository threads = mock(RelayThreadMessageRepository.class);
@@ -230,7 +294,7 @@ class CinematicPromoRenderTest {
 		when(assets.save(any())).thenAnswer(inv -> inv.getArgument(0));
 		when(selector.selectForProduct(5L)).thenReturn(sampleMedia());
 		when(engineSelector.execute(any(), any())).thenReturn(new RenderResult(
-				"cinematic", "remotion-5-100", "https://render.example.com/rendered/v1.mp4",
+				"cinematic", "local-5-100", "https://api.example.com/api/public/promote/videos/5/100/sig",
 				BigDecimal.ZERO, "First cinematic promo Short is ready for approval."));
 
 		PromoteVideoWorker worker = new PromoteVideoWorker(
@@ -238,54 +302,10 @@ class CinematicPromoRenderTest {
 		worker.generateSync(5L, 7L, 100L, true);
 
 		assertEquals(RelayPromoAssetStatus.GATE, asset.getStatus());
-		assertEquals("https://render.example.com/rendered/v1.mp4", asset.getUrl());
-		assertEquals("remotion-5-100", asset.getProviderRequestId());
+		assertEquals("https://api.example.com/api/public/promote/videos/5/100/sig", asset.getUrl());
+		assertEquals("local-5-100", asset.getProviderRequestId());
 		assertEquals("completed", asset.getProviderStatus());
 		assertNotNull(asset.getSourceMediaJson());
 		verify(threads).save(any());
-	}
-
-	private static HttpResponse<String> stubResponse(int statusCode, String body) {
-		return new HttpResponse<>() {
-			@Override
-			public int statusCode() {
-				return statusCode;
-			}
-
-			@Override
-			public HttpRequest request() {
-				return null;
-			}
-
-			@Override
-			public Optional<HttpResponse<String>> previousResponse() {
-				return Optional.empty();
-			}
-
-			@Override
-			public HttpHeaders headers() {
-				return HttpHeaders.of(Map.of(), (a, b) -> true);
-			}
-
-			@Override
-			public String body() {
-				return body;
-			}
-
-			@Override
-			public Optional<SSLSession> sslSession() {
-				return Optional.empty();
-			}
-
-			@Override
-			public URI uri() {
-				return URI.create("http://127.0.0.1:8092/render");
-			}
-
-			@Override
-			public HttpClient.Version version() {
-				return HttpClient.Version.HTTP_1_1;
-			}
-		};
 	}
 }
