@@ -68,6 +68,8 @@ public class SecurityConfig {
 			auth.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll();
 			auth.requestMatchers(
 					"/api/auth/signup",
+					"/api/auth/signup/request-otp",
+					"/api/auth/signup/verify-otp",
 					"/api/auth/login",
 					"/api/auth/google",
 					"/api/auth/refresh-token",
