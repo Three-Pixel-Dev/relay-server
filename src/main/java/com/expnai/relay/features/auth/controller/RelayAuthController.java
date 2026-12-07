@@ -20,6 +20,8 @@ import com.expnai.relay.features.auth.dto.request.RelayRefreshTokenRequest;
 import com.expnai.relay.features.auth.dto.request.RelayResetPasswordRequest;
 import com.expnai.relay.features.auth.dto.request.RelaySetPasswordRequest;
 import com.expnai.relay.features.auth.dto.request.RelaySignupRequest;
+import com.expnai.relay.features.auth.dto.request.RelaySignupRequestOtpRequest;
+import com.expnai.relay.features.auth.dto.request.RelaySignupVerifyOtpRequest;
 import com.expnai.relay.features.auth.dto.request.RelayUpdateProfileRequest;
 import com.expnai.relay.features.auth.dto.response.RelayAuthMessageResponse;
 import com.expnai.relay.features.auth.dto.response.RelayLoginResponse;
@@ -41,8 +43,22 @@ public class RelayAuthController {
 
 	private final RelayAuthService authService;
 
+	@PostMapping("/signup/request-otp")
+	@Operation(summary = "Email a signup OTP (generic success; no account enumeration)")
+	public ApiResponse<RelayAuthMessageResponse> requestSignupOtp(
+			@Valid @RequestBody RelaySignupRequestOtpRequest request) {
+		return authService.requestSignupOtp(request);
+	}
+
+	@PostMapping("/signup/verify-otp")
+	@Operation(summary = "Check a signup OTP without creating the account")
+	public ApiResponse<RelayAuthMessageResponse> verifySignupOtp(
+			@Valid @RequestBody RelaySignupVerifyOtpRequest request) {
+		return authService.verifySignupOtp(request);
+	}
+
 	@PostMapping("/signup")
-	@Operation(summary = "Create account and return JWT (no trial)")
+	@Operation(summary = "Create account with verified email OTP and return JWT (no trial)")
 	public ApiResponse<RelayLoginResponse> signup(
 			@Valid @RequestBody RelaySignupRequest request,
 			HttpServletRequest httpRequest) {

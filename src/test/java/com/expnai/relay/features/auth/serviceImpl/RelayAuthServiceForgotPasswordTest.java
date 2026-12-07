@@ -29,6 +29,7 @@ import com.expnai.relay.domain.entity.RelayPasswordResetToken;
 import com.expnai.relay.domain.entity.RelayUser;
 import com.expnai.relay.domain.enums.RelayUserRole;
 import com.expnai.relay.domain.repository.RelayPasswordResetTokenRepository;
+import com.expnai.relay.domain.repository.RelaySignupOtpRepository;
 import com.expnai.relay.domain.repository.RelaySubscriptionRepository;
 import com.expnai.relay.domain.repository.RelayUserRepository;
 import com.expnai.relay.domain.repository.RelayUserSessionRepository;
@@ -58,6 +59,7 @@ class RelayAuthServiceForgotPasswordTest {
 				sessionRepository,
 				subscriptionRepository,
 				passwordResetTokenRepository,
+				mock(RelaySignupOtpRepository.class),
 				passwordEncoder,
 				mock(AuthenticationManager.class),
 				mock(UserDetailsService.class),

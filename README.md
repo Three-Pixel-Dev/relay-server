@@ -173,7 +173,9 @@ Each entity has a matching empty `*Repository` interface under `domain.repositor
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| POST | `/api/auth/signup` | public | Create account + JWT (no trial) |
+| POST | `/api/auth/signup/request-otp` | public | Email signup OTP (generic success; no enumeration) |
+| POST | `/api/auth/signup/verify-otp` | public | Check signup OTP before password step |
+| POST | `/api/auth/signup` | public | Create account with OTP + JWT (no trial) |
 | POST | `/api/auth/login` | public | Login |
 | POST | `/api/auth/google` | public | Google Sign-In (ID token) |
 | POST | `/api/auth/refresh-token` | public | Refresh tokens |

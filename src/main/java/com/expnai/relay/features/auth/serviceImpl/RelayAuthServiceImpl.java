@@ -32,12 +32,14 @@ import com.expnai.relay.common.exception.ResourceNotFoundException;
 import com.expnai.relay.common.security.RelayJwtService;
 import com.expnai.relay.common.web.ApiResponse;
 import com.expnai.relay.domain.entity.RelayPasswordResetToken;
+import com.expnai.relay.domain.entity.RelaySignupOtp;
 import com.expnai.relay.domain.entity.RelaySubscription;
 import com.expnai.relay.domain.entity.RelayUser;
 import com.expnai.relay.domain.entity.RelayUserSession;
 import com.expnai.relay.domain.enums.RelaySubscriptionStatus;
 import com.expnai.relay.domain.enums.RelayUserRole;
 import com.expnai.relay.domain.repository.RelayPasswordResetTokenRepository;
+import com.expnai.relay.domain.repository.RelaySignupOtpRepository;
 import com.expnai.relay.domain.repository.RelaySubscriptionRepository;
 import com.expnai.relay.domain.repository.RelayUserRepository;
 import com.expnai.relay.domain.repository.RelayUserSessionRepository;
@@ -49,6 +51,8 @@ import com.expnai.relay.features.auth.dto.request.RelayRefreshTokenRequest;
 import com.expnai.relay.features.auth.dto.request.RelayResetPasswordRequest;
 import com.expnai.relay.features.auth.dto.request.RelaySetPasswordRequest;
 import com.expnai.relay.features.auth.dto.request.RelaySignupRequest;
+import com.expnai.relay.features.auth.dto.request.RelaySignupRequestOtpRequest;
+import com.expnai.relay.features.auth.dto.request.RelaySignupVerifyOtpRequest;
 import com.expnai.relay.features.auth.dto.request.RelayUpdateProfileRequest;
 import com.expnai.relay.features.auth.dto.response.RelayAuthMessageResponse;
 import com.expnai.relay.features.auth.dto.response.RelayLoginResponse;
@@ -74,10 +78,17 @@ public class RelayAuthServiceImpl implements RelayAuthService {
 	private static final String FORGOT_PASSWORD_GENERIC_MESSAGE =
 			"If an account exists for that email, we sent password reset instructions.";
 
+	private static final String SIGNUP_OTP_GENERIC_MESSAGE =
+			"If that email can be used for a new account, we sent a verification code.";
+
+	private static final String SIGNUP_OTP_INVALID_MESSAGE =
+			"That verification code is invalid or has expired. Request a new one.";
+
 	private final RelayUserRepository userRepository;
 	private final RelayUserSessionRepository sessionRepository;
 	private final RelaySubscriptionRepository subscriptionRepository;
 	private final RelayPasswordResetTokenRepository passwordResetTokenRepository;
+	private final RelaySignupOtpRepository signupOtpRepository;
 	private final PasswordEncoder passwordEncoder;
 	private final AuthenticationManager authenticationManager;
 	private final UserDetailsService userDetailsService;
@@ -93,20 +104,83 @@ public class RelayAuthServiceImpl implements RelayAuthService {
 	@Value("${relay.auth.password-reset-ttl-minutes:60}")
 	private long passwordResetTtlMinutes;
 
+	@Value("${relay.auth.signup-otp-ttl-minutes:10}")
+	private long signupOtpTtlMinutes;
+
+	@Value("${relay.auth.signup-otp-resend-cooldown-seconds:60}")
+	private long signupOtpResendCooldownSeconds;
+
+	@Value("${relay.auth.signup-otp-max-attempts:5}")
+	private int signupOtpMaxAttempts;
+
+	@Override
+	@Transactional
+	public ApiResponse<RelayAuthMessageResponse> requestSignupOtp(RelaySignupRequestOtpRequest request) {
+		String email = normalizeEmail(request.getEmail());
+		if (!userRepository.existsByEmailIgnoreCase(email)) {
+			Optional<RelaySignupOtp> latestUnused =
+					signupOtpRepository.findFirstByEmailIgnoreCaseAndUsedAtIsNullOrderByCreatedAtDesc(email);
+			if (latestUnused.isPresent()) {
+				RelaySignupOtp existing = latestUnused.get();
+				Instant cooldownUntil = existing.getLastSentAt().plus(signupOtpResendCooldownSeconds, ChronoUnit.SECONDS);
+				if (cooldownUntil.isAfter(Instant.now())) {
+					throw new BusinessRuleException(
+							"Please wait a moment before requesting another verification code.");
+				}
+			}
+
+			invalidateUnusedSignupOtps(email);
+			String rawOtp = generateNumericOtp(6);
+			Instant now = Instant.now();
+			RelaySignupOtp otp = new RelaySignupOtp();
+			otp.setEmail(email);
+			otp.setCodeHash(sha256(rawOtp));
+			otp.setExpiresAt(now.plus(signupOtpTtlMinutes, ChronoUnit.MINUTES));
+			otp.setAttemptCount(0);
+			otp.setLastSentAt(now);
+			signupOtpRepository.save(otp);
+			authMailService.sendSignupOtp(email, rawOtp, signupOtpTtlMinutes);
+		}
+		return ApiResponse.ok(
+				SIGNUP_OTP_GENERIC_MESSAGE,
+				new RelayAuthMessageResponse(SIGNUP_OTP_GENERIC_MESSAGE));
+	}
+
+	@Override
+	@Transactional
+	public ApiResponse<RelayAuthMessageResponse> verifySignupOtp(RelaySignupVerifyOtpRequest request) {
+		String email = normalizeEmail(request.getEmail());
+		requireValidSignupOtp(email, request.getOtp(), false);
+		String message = "Email verified. Choose a password to finish signup.";
+		return ApiResponse.ok(message, new RelayAuthMessageResponse(message));
+	}
+
 	@Override
 	@Transactional
 	public ApiResponse<RelayLoginResponse> signup(RelaySignupRequest request, RelayClientInfo clientInfo) {
 		String email = normalizeEmail(request.getEmail());
 		if (userRepository.existsByEmailIgnoreCase(email)) {
-			throw new ResourceConflictException("An account with this email already exists");
+			// Same message style as invalid OTP so callers can't probe for registered emails via signup.
+			throw new BusinessRuleException(SIGNUP_OTP_INVALID_MESSAGE);
 		}
+
+		RelaySignupOtp otp = requireValidSignupOtp(email, request.getOtp(), false);
 
 		RelayUser user = new RelayUser();
 		user.setEmail(email);
 		user.setName(request.getName().trim());
 		user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
 		user.setRole(RelayUserRole.USER);
-		userRepository.save(user);
+		try {
+			userRepository.save(user);
+		}
+		catch (DataIntegrityViolationException ex) {
+			throw new BusinessRuleException(SIGNUP_OTP_INVALID_MESSAGE);
+		}
+
+		otp.setUsedAt(Instant.now());
+		signupOtpRepository.save(otp);
+		invalidateUnusedSignupOtps(email);
 
 		RelayUserSession session = createSession(user, clientInfo);
 		return ApiResponse.created("Account created", issueTokens(user, user.getTokenVersion(), session));
@@ -499,10 +573,62 @@ public class RelayAuthServiceImpl implements RelayAuthService {
 		}
 	}
 
+	private void invalidateUnusedSignupOtps(String email) {
+		Instant now = Instant.now();
+		for (RelaySignupOtp existing : signupOtpRepository.findByEmailIgnoreCaseAndUsedAtIsNull(email)) {
+			existing.setUsedAt(now);
+			signupOtpRepository.save(existing);
+		}
+	}
+
+	/**
+	 * Validates a signup OTP. When {@code consume} is true the row is marked used on success.
+	 * Failed attempts increment {@code attemptCount}; too many failures invalidate the code.
+	 */
+	private RelaySignupOtp requireValidSignupOtp(String email, String rawOtp, boolean consume) {
+		RelaySignupOtp otp = signupOtpRepository
+				.findFirstByEmailIgnoreCaseAndUsedAtIsNullOrderByCreatedAtDesc(email)
+				.orElseThrow(() -> new BusinessRuleException(SIGNUP_OTP_INVALID_MESSAGE));
+
+		if (otp.getExpiresAt().isBefore(Instant.now())) {
+			otp.setUsedAt(Instant.now());
+			signupOtpRepository.save(otp);
+			throw new BusinessRuleException(SIGNUP_OTP_INVALID_MESSAGE);
+		}
+
+		if (otp.getAttemptCount() >= signupOtpMaxAttempts) {
+			otp.setUsedAt(Instant.now());
+			signupOtpRepository.save(otp);
+			throw new BusinessRuleException(SIGNUP_OTP_INVALID_MESSAGE);
+		}
+
+		String submitted = rawOtp == null ? "" : rawOtp.trim();
+		if (!otp.getCodeHash().equals(sha256(submitted))) {
+			otp.setAttemptCount(otp.getAttemptCount() + 1);
+			if (otp.getAttemptCount() >= signupOtpMaxAttempts) {
+				otp.setUsedAt(Instant.now());
+			}
+			signupOtpRepository.save(otp);
+			throw new BusinessRuleException(SIGNUP_OTP_INVALID_MESSAGE);
+		}
+
+		if (consume) {
+			otp.setUsedAt(Instant.now());
+			signupOtpRepository.save(otp);
+		}
+		return otp;
+	}
+
 	private String generateResetToken() {
 		byte[] bytes = new byte[32];
 		secureRandom.nextBytes(bytes);
 		return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+	}
+
+	private String generateNumericOtp(int digits) {
+		int bound = (int) Math.pow(10, digits);
+		int value = secureRandom.nextInt(bound);
+		return String.format("%0" + digits + "d", value);
 	}
 
 	private String trimTrailingSlash(String value) {

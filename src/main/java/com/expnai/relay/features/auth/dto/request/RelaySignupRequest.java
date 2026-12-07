@@ -15,6 +15,10 @@ public class RelaySignupRequest {
 	private String email;
 
 	@NotBlank
+	@Size(min = 4, max = 12)
+	private String otp;
+
+	@NotBlank
 	@Size(min = 8, max = 100)
 	private String password;
 

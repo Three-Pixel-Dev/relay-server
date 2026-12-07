@@ -11,6 +11,8 @@ import com.expnai.relay.features.auth.dto.request.RelayRefreshTokenRequest;
 import com.expnai.relay.features.auth.dto.request.RelayResetPasswordRequest;
 import com.expnai.relay.features.auth.dto.request.RelaySetPasswordRequest;
 import com.expnai.relay.features.auth.dto.request.RelaySignupRequest;
+import com.expnai.relay.features.auth.dto.request.RelaySignupRequestOtpRequest;
+import com.expnai.relay.features.auth.dto.request.RelaySignupVerifyOtpRequest;
 import com.expnai.relay.features.auth.dto.request.RelayUpdateProfileRequest;
 import com.expnai.relay.features.auth.dto.response.RelayAuthMessageResponse;
 import com.expnai.relay.features.auth.dto.response.RelayLoginResponse;
@@ -18,6 +20,10 @@ import com.expnai.relay.features.auth.dto.response.RelayMeResponse;
 import com.expnai.relay.features.auth.dto.response.RelaySessionResponse;
 
 public interface RelayAuthService {
+
+	ApiResponse<RelayAuthMessageResponse> requestSignupOtp(RelaySignupRequestOtpRequest request);
+
+	ApiResponse<RelayAuthMessageResponse> verifySignupOtp(RelaySignupVerifyOtpRequest request);
 
 	ApiResponse<RelayLoginResponse> signup(RelaySignupRequest request, RelayClientInfo clientInfo);
 

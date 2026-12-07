@@ -45,6 +45,23 @@ public class RelayAuthMailService {
 
 	/** Sends a password-reset email (no Partners unsubscribe footer). */
 	public void sendPasswordReset(String to, String resetUrl) {
+		sendPlain(
+				to,
+				"Reset your Relay password",
+				buildPasswordResetBody(resetUrl),
+				"Password reset email");
+	}
+
+	/** Sends a signup verification OTP (same SMTP path as password reset). */
+	public void sendSignupOtp(String to, String otp, long ttlMinutes) {
+		sendPlain(
+				to,
+				"Your Relay signup code",
+				buildSignupOtpBody(otp, ttlMinutes),
+				"Signup OTP email");
+	}
+
+	private void sendPlain(String to, String subject, String body, String logLabel) {
 		if (!isConfigured()) {
 			throw new BusinessRuleException(
 					"Mailbox SMTP is not configured. Set SPRING_MAIL_USERNAME and SPRING_MAIL_PASSWORD.");
@@ -58,18 +75,18 @@ public class RelayAuthMailService {
 			MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
 			helper.setFrom(from);
 			helper.setTo(to);
-			helper.setSubject("Reset your Relay password");
-			helper.setText(buildBody(resetUrl), false);
+			helper.setSubject(subject);
+			helper.setText(body, false);
 			mailSender.send(message);
-			log.info("Password reset email sent to recipient domain={}", domainOf(to));
+			log.info("{} sent to recipient domain={}", logLabel, domainOf(to));
 		}
 		catch (MailException | jakarta.mail.MessagingException ex) {
-			log.warn("Password reset email failed for domain={}: {}", domainOf(to), ex.getClass().getSimpleName());
-			throw new BadGatewayException("Failed to send password reset email.");
+			log.warn("{} failed for domain={}: {}", logLabel, domainOf(to), ex.getClass().getSimpleName());
+			throw new BadGatewayException("Failed to send " + logLabel.toLowerCase() + ".");
 		}
 	}
 
-	private static String buildBody(String resetUrl) {
+	private static String buildPasswordResetBody(String resetUrl) {
 		return """
 				Reset your Relay password
 
@@ -80,6 +97,18 @@ public class RelayAuthMailService {
 
 				If you did not request this, you can ignore this email.
 				""".formatted(resetUrl).stripTrailing() + "\n";
+	}
+
+	private static String buildSignupOtpBody(String otp, long ttlMinutes) {
+		return """
+				Your Relay signup code
+
+				Use this code to finish creating your Relay account:
+
+				%s
+
+				This code expires in %d minutes. If you did not request it, you can ignore this email.
+				""".formatted(otp, ttlMinutes).stripTrailing() + "\n";
 	}
 
 	private static String domainOf(String email) {
