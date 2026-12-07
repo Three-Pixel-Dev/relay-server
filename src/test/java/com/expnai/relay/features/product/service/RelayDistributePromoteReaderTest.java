@@ -72,11 +72,16 @@ class RelayDistributePromoteReaderTest {
 		seo.setEnabled(true);
 		seo.setWeekNumber(2);
 		seo.setClicks(38);
+		seo.setSettingsJson("""
+				{"note":"Title A/B stored","searchInterest":64,"searchInterestDirection":"rising","searchInterestError":"ignored while a score exists"}
+				""");
 
 		RelayChannel pins = new RelayChannel();
 		pins.setChannelType("pinterest");
 		pins.setEnabled(false);
-		pins.setSettingsJson("{\"setting\":true}");
+		pins.setSettingsJson("""
+				{"setting":true,"searchInterest":99,"searchInterestDirection":"rising","searchInterestError":"nope"}
+				""");
 
 		RelayPromoAsset gate = new RelayPromoAsset();
 		gate.setAssetType(RelayPromoAssetType.VIDEO);
@@ -103,8 +108,15 @@ class RelayDistributePromoteReaderTest {
 		assertEquals(true, distribute.get("seo").on());
 		assertEquals(2, distribute.get("seo").week());
 		assertEquals(38, distribute.get("seo").clicks());
+		assertEquals(64, distribute.get("seo").searchInterest());
+		assertEquals("rising", distribute.get("seo").searchInterestDirection());
+		assertEquals(null, distribute.get("seo").searchInterestError());
+		assertEquals("Title A/B stored", distribute.get("seo").note());
 		assertEquals(false, distribute.get("pinterest").on());
 		assertEquals(true, distribute.get("pinterest").setting());
+		assertEquals(null, distribute.get("pinterest").searchInterest());
+		assertEquals(null, distribute.get("pinterest").searchInterestDirection());
+		assertEquals(null, distribute.get("pinterest").searchInterestError());
 
 		PromoteStateDto promote = out.promote();
 		assertEquals("gate", promote.status());
@@ -118,6 +130,22 @@ class RelayDistributePromoteReaderTest {
 		assertEquals(9.0, out.metrics().revenue());
 		assertEquals(15, out.metrics().leads());
 		assertEquals(100, out.metrics().visits());
+	}
+
+	@Test
+	void enrichMapsTrendsErrorOnlyWhenSeoHasNoScore() {
+		RelayChannel seo = new RelayChannel();
+		seo.setChannelType("seo");
+		seo.setEnabled(true);
+		seo.setSettingsJson("{\"searchInterestError\":\"Apify Google Trends request timed out\"}");
+		when(channels.findByProductIdOrderByIdAsc(9L)).thenReturn(List.of(seo));
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(9L, RelayPromoAssetType.VIDEO)).thenReturn(List.of());
+		when(metrics.findByProductId(9L)).thenReturn(List.of());
+
+		RelayProductResponse out = reader.enrich(baseResponse(0, 0), 9L);
+
+		assertEquals(null, out.distribute().get("seo").searchInterest());
+		assertEquals("Apify Google Trends request timed out", out.distribute().get("seo").searchInterestError());
 	}
 
 	private static RelayProductResponse baseResponse(int sales, double revenue) {
