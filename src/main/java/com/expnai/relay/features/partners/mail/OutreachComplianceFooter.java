@@ -14,7 +14,7 @@ public final class OutreachComplianceFooter {
 		String from = StringUtils.hasText(fromAddress) ? fromAddress.trim() : "the sender";
 		String base = body != null ? body : "";
 		return base
-				+ "\n\n—\nReply STOP to unsubscribe. Sent by Relay on behalf of "
+				+ "\n\n—\nReply STOP to unsubscribe. Sent by RelayGuy on behalf of "
 				+ from
 				+ ".";
 	}

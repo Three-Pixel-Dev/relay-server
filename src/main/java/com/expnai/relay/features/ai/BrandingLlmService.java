@@ -137,7 +137,7 @@ public class BrandingLlmService {
 			List<RelaySection> sections) {
 		StringBuilder sb = new StringBuilder();
 		sb.append("""
-				You are Relay, a digital product brand & cover art director.
+				You are RelayGuy, a digital product brand & cover art director.
 				Invent a cohesive, subject-specific brand system for this digital product:
 				- A crisp, marketable cover title (3–7 words).
 				- A custom 5-color palette tailored to the niche and buyer mood (NOT generic defaults):
@@ -148,7 +148,7 @@ public class BrandingLlmService {
 				  cols[4]: muted secondary ink hex (#rrggbb)
 				- A font pair chosen ONLY from this allowlist:
 				  Merriweather, Fraunces, Sora, Playfair Display, Libre Baskerville, Source Serif 4, Open Sans, Inter, DM Sans, Space Grotesk, IBM Plex Sans
-				- Three distinct, specific cover art directions (composition, mood, visual motif — each genuinely different from the others so the user has three strong cover options to pick from).
+				- Three distinct, specific cover art directions (composition, mood, visual motif — each genuinely different from the others so the user has three strong cover options to pick from). Each direction MUST use typography, geometric/abstract shapes, icons, objects, or clean editorial illustration — NEVER photorealistic human faces, portraits, or real-looking people.
 				- preferredCover: index 0, 1, or 2 of the direction you recommend most.
 
 				Return ONLY valid JSON matching this exact schema:

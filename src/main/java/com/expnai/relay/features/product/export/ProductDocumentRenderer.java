@@ -180,99 +180,119 @@ public class ProductDocumentRenderer {
 				}
 			}
 
-			// Section pages
-			int sectionNum = 0;
-			for (RelaySection section : sections) {
-				sectionNum++;
-				PDPage page = new PDPage(pageSize);
-				doc.addPage(page);
-				PDPageContentStream cs = new PDPageContentStream(doc, page);
+			// Section content — flow sections continuously across pages to avoid half-empty or blank pages
+			if (sections != null && !sections.isEmpty()) {
+				PDPage firstContentPage = new PDPage(pageSize);
+				doc.addPage(firstContentPage);
+				PdfCursor cursor = new PdfCursor(
+						doc,
+						pageSize,
+						new PDPageContentStream(doc, firstContentPage),
+						pageH - margin,
+						margin,
+						contentW,
+						fonts,
+						palette);
 				try {
-					float y = pageH - margin;
+					int sectionNum = 0;
+					for (RelaySection section : sections) {
+						sectionNum++;
+						String secTitle = section.getTitle() != null
+								? ManuscriptMarkdown.stripInlineMarkdown(section.getTitle())
+								: ("Section " + sectionNum);
+						List<String> titleLines = wrapText(toPdfSafeText(secTitle), fontBold, 20f, contentW);
+						String cleanMoment = (section.getMoment() != null && !section.getMoment().isBlank())
+								? ManuscriptMarkdown.stripInlineMarkdown(section.getMoment())
+								: "";
+						List<String> momentLines = !cleanMoment.isBlank()
+								? wrapText(toPdfSafeText(cleanMoment), fontOblique, 11f, contentW)
+								: List.of();
 
-					// Section eyebrow
-					cs.beginText();
-					cs.setFont(fontBold, 10f);
-					cs.setNonStrokingColor(accent);
-					cs.newLineAtOffset(margin, y);
-					cs.showText(toPdfSafeText("SECTION " + sectionNum));
-					cs.endText();
-					y -= 24f;
+						float headerHeight = 24f + titleLines.size() * 26f
+								+ (momentLines.isEmpty() ? 0f : (2f + momentLines.size() * 15f))
+								+ 26f;
 
-					// Section title
-					String secTitle = section.getTitle() != null
-							? ManuscriptMarkdown.stripInlineMarkdown(section.getTitle())
-							: ("Section " + sectionNum);
-					for (String line : wrapText(toPdfSafeText(secTitle), fontBold, 20f, contentW)) {
-						cs.beginText();
-						cs.setFont(fontBold, 20f);
-						cs.setNonStrokingColor(ink);
-						cs.newLineAtOffset(margin, y);
-						cs.showText(line);
-						cs.endText();
-						y -= 26f;
-					}
-
-					// Moment subtitle
-					if (section.getMoment() != null && !section.getMoment().isBlank()) {
-						y -= 2f;
-						String cleanMoment = ManuscriptMarkdown.stripInlineMarkdown(section.getMoment());
-						for (String line : wrapText(toPdfSafeText(cleanMoment), fontOblique, 11f, contentW)) {
-							cs.beginText();
-							cs.setFont(fontOblique, 11f);
-							cs.setNonStrokingColor(muted);
-							cs.newLineAtOffset(margin, y);
-							cs.showText(line);
-							cs.endText();
-							y -= 15f;
+						if (sectionNum > 1) {
+							if (cursor.y < cursor.topY - 1f) {
+								cursor.y -= 24f;
+							}
+							// Keep section heading together with the opening lines of its body
+							cursor.ensureSpace(headerHeight + 60f);
 						}
-					}
 
-					// Divider
-					y -= 8f;
-					cs.setNonStrokingColor(soft);
-					cs.addRect(margin, y, contentW, 1.5f);
-					cs.fill();
-					y -= 18f;
+						// Section eyebrow
+						cursor.cs.beginText();
+						cursor.cs.setFont(fontBold, 10f);
+						cursor.cs.setNonStrokingColor(accent);
+						cursor.cs.newLineAtOffset(margin, cursor.y);
+						cursor.cs.showText(toPdfSafeText("SECTION " + sectionNum));
+						cursor.cs.endText();
+						cursor.y -= 24f;
 
-					// Optional section spot graphic (fixed max height under heading)
-					byte[] secImgBytes = section.getId() != null ? safeGraphics.get(section.getId()) : null;
-					if (secImgBytes != null && secImgBytes.length > 0) {
-						try {
-							PDImageXObject secImg = PDImageXObject.createFromByteArray(
-									doc, secImgBytes, "section-" + sectionNum);
-							float imgW = secImg.getWidth();
-							float imgH = secImg.getHeight();
-							if (imgW > 0 && imgH > 0) {
-								float maxH = 165f;
-								float scale = Math.min(contentW / imgW, maxH / imgH);
-								float drawW = imgW * scale;
-								float drawH = imgH * scale;
-								float drawX = margin + (contentW - drawW) / 2f;
-								if (y - drawH > margin + 40f) {
-									cs.drawImage(secImg, drawX, y - drawH, drawW, drawH);
-									y -= (drawH + 18f);
-								}
+						// Section title
+						for (String line : titleLines) {
+							cursor.cs.beginText();
+							cursor.cs.setFont(fontBold, 20f);
+							cursor.cs.setNonStrokingColor(ink);
+							cursor.cs.newLineAtOffset(margin, cursor.y);
+							cursor.cs.showText(line);
+							cursor.cs.endText();
+							cursor.y -= 26f;
+						}
+
+						// Moment subtitle
+						if (!momentLines.isEmpty()) {
+							cursor.y -= 2f;
+							for (String line : momentLines) {
+								cursor.cs.beginText();
+								cursor.cs.setFont(fontOblique, 11f);
+								cursor.cs.setNonStrokingColor(muted);
+								cursor.cs.newLineAtOffset(margin, cursor.y);
+								cursor.cs.showText(line);
+								cursor.cs.endText();
+								cursor.y -= 15f;
 							}
 						}
-						catch (Exception ignored) {
-						}
-					}
 
-					// Styled Markdown body blocks
-					PdfCursor cursor = new PdfCursor(doc, pageSize, cs, y, margin, contentW, fonts, palette);
-					try {
+						// Divider
+						cursor.y -= 8f;
+						cursor.cs.setNonStrokingColor(soft);
+						cursor.cs.addRect(margin, cursor.y, contentW, 1.5f);
+						cursor.cs.fill();
+						cursor.y -= 18f;
+
+						// Optional section spot graphic (fixed max height under heading)
+						byte[] secImgBytes = section.getId() != null ? safeGraphics.get(section.getId()) : null;
+						if (secImgBytes != null && secImgBytes.length > 0) {
+							try {
+								PDImageXObject secImg = PDImageXObject.createFromByteArray(
+										doc, secImgBytes, "section-" + sectionNum);
+								float imgW = secImg.getWidth();
+								float imgH = secImg.getHeight();
+								if (imgW > 0 && imgH > 0) {
+									float maxH = 165f;
+									float scale = Math.min(contentW / imgW, maxH / imgH);
+									float drawW = imgW * scale;
+									float drawH = imgH * scale;
+									float drawX = margin + (contentW - drawW) / 2f;
+									cursor.ensureSpace(drawH + 24f);
+									cursor.cs.drawImage(secImg, drawX, cursor.y - drawH, drawW, drawH);
+									cursor.y -= (drawH + 18f);
+								}
+							}
+							catch (Exception ignored) {
+							}
+						}
+
+						// Styled Markdown body blocks
 						List<MdBlock> blocks = manuscriptMarkdown.toPdfBlocks(section.getText());
 						for (MdBlock block : blocks) {
 							renderPdfBlock(cursor, block, margin, contentW, false);
 						}
 					}
-					finally {
-						cs = cursor.cs;
-					}
 				}
 				finally {
-					cs.close();
+					cursor.cs.close();
 				}
 			}
 
@@ -311,6 +331,7 @@ public class ProductDocumentRenderer {
 		PDPageContentStream cs;
 		float y;
 		final float margin;
+		final float topY;
 		final float contentW;
 		final PdfFonts fonts;
 		final PdfPalette palette;
@@ -329,18 +350,23 @@ public class ProductDocumentRenderer {
 			this.cs = cs;
 			this.y = y;
 			this.margin = margin;
+			this.topY = pageSize.getHeight() - margin;
 			this.contentW = contentW;
 			this.fonts = fonts;
 			this.palette = palette;
 		}
 
 		void ensureSpace(float needed) throws IOException {
+			// Never create a blank page if we are already at the top of a fresh page
+			if (y >= topY - 1f) {
+				return;
+			}
 			if (y - needed < margin + 12f) {
 				cs.close();
 				PDPage next = new PDPage(pageSize);
 				doc.addPage(next);
 				cs = new PDPageContentStream(doc, next);
-				y = pageSize.getHeight() - margin;
+				y = topY;
 			}
 		}
 	}
@@ -529,7 +555,7 @@ public class ProductDocumentRenderer {
 		cursor.y -= 6f;
 		float usablePageH = cursor.pageSize.getHeight() - cursor.margin * 2f - 16f;
 		// Page-break before table if the full table fits on one page but not in remaining space
-		if (totalTableH <= usablePageH && (cursor.y - totalTableH < cursor.margin + 12f)) {
+		if (cursor.y < cursor.topY - 1f && totalTableH <= usablePageH && (cursor.y - totalTableH < cursor.margin + 12f)) {
 			cursor.ensureSpace(totalTableH + 4f);
 		}
 		else {

@@ -55,8 +55,16 @@ public class GeminiAudioTranscribeClient {
 				.candidateCount(1)
 				.build();
 
-		GenerateContentResponse response = client.models.generateContent(MODEL_ID, content, config);
-		String rawText = response.text();
+		GenerateContentResponse response;
+		String rawText;
+		try {
+			response = client.models.generateContent(MODEL_ID, content, config);
+			rawText = response.text();
+		}
+		catch (Exception ex) {
+			log.warn("Gemini transcription failed for {} (product={}): {}", sourceName, productId, ex.getMessage());
+			throw new IllegalArgumentException(toFriendlyTranscribeError(ex), ex);
+		}
 		aiUsageMeter.recordGeminiChat(
 				productId,
 				0,
@@ -71,6 +79,21 @@ public class GeminiAudioTranscribeClient {
 			return "";
 		}
 		return stripOuterCodeFences(rawText);
+	}
+
+	public static String toFriendlyTranscribeError(Throwable ex) {
+		String raw = ex != null && ex.getMessage() != null ? ex.getMessage() : "";
+		String upper = raw.toUpperCase();
+		if (upper.contains("SAFETY") || upper.contains("PROHIBITED_CONTENT") || upper.contains("BLOCKLIST")) {
+			return "This video or audio couldn't be transcribed because it triggered AI safety filters. Try uploading a text transcript (.txt or .srt) instead.";
+		}
+		if (upper.contains("RECITATION")) {
+			return "This video or audio couldn't be transcribed due to copyright or recitation filters. Try uploading a text transcript (.txt or .srt) instead.";
+		}
+		if (upper.contains("429") || upper.contains("RESOURCE_EXHAUSTED") || upper.contains("QUOTA")) {
+			return "AI transcription is temporarily rate-limited. Wait a minute and try again.";
+		}
+		return "We couldn't transcribe this audio automatically. Try uploading a text transcript (.txt or .srt) instead.";
 	}
 
 	private String stripOuterCodeFences(String text) {
