@@ -81,7 +81,7 @@ public class RelayDiscoveryService {
 	private RelayDiscoveryDigest composeAndSendDigest(String weekKey) {
 		List<RelayDiscoveryFeature> features = featureRepository.findByWeekKeyOrderByPositionAscIdAsc(weekKey);
 		StringBuilder html = new StringBuilder();
-		html.append("<h1>New on Relay — ").append(weekKey).append("</h1>");
+		html.append("<h1>New on RelayGuy — ").append(weekKey).append("</h1>");
 		html.append("<p>This week's featured products:</p><ol>");
 		for (RelayDiscoveryFeature feature : features) {
 			html.append("<li><strong>")
@@ -102,7 +102,7 @@ public class RelayDiscoveryService {
 
 		RelayDiscoveryDigest digest = digestRepository.findByWeekKey(weekKey).orElseGet(RelayDiscoveryDigest::new);
 		digest.setWeekKey(weekKey);
-		digest.setSubject("Relay discovery — new products (" + weekKey + ")");
+		digest.setSubject("RelayGuy discovery — new products (" + weekKey + ")");
 		digest.setBodyHtml(html.toString());
 		digest.setFeatureCount(features.size());
 		digest.setStatus("sent");

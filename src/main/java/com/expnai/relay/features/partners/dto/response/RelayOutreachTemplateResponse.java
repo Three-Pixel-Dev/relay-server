@@ -6,6 +6,10 @@ public record RelayOutreachTemplateResponse(
 		String f1,
 		String f2,
 		int split,
-		int cap
+		int cap,
+		String postalAddress
 ) {
+	public RelayOutreachTemplateResponse(String subject, String body, String f1, String f2, int split, int cap) {
+		this(subject, body, f1, f2, split, cap, "");
+	}
 }

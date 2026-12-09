@@ -96,7 +96,7 @@ public class SourceSummaryLlmService {
 	private String buildPrompt(RelayProduct product, List<RetrievedPassage> passages, int totalPassages) {
 		StringBuilder sb = new StringBuilder();
 		sb.append("""
-				You are Relay, a digital product strategist and editorial analyst.
+				You are RelayGuy, a digital product strategist and editorial analyst.
 				Read the retrieved source passages below and produce a structured JSON summary of what the sources teach.
 				IMPORTANT RULES:
 				1. Uploaded documents ([UPLOADED DOCUMENT]) take strict priority over what is inferred from public links ([YOUTUBE], [WEB]).
@@ -195,7 +195,7 @@ public class SourceSummaryLlmService {
 			payload.put("model", OPENAI_SUMMARY_MODEL);
 			payload.put("response_format", Map.of("type", "json_object"));
 			payload.put("messages", List.of(
-					Map.of("role", "system", "content", "You are Relay. Respond only with valid JSON."),
+					Map.of("role", "system", "content", "You are RelayGuy. Respond only with valid JSON."),
 					Map.of("role", "user", "content", prompt)));
 
 			HttpRequest request = HttpRequest.newBuilder()

@@ -207,8 +207,9 @@ public class ApifyGoogleMarketClient {
 		}
 	}
 
-	GoogleSearchResult parseSearchDataset(String keyword, JsonNode dataset) {
+	public GoogleSearchResult parseSearchDataset(String keyword, JsonNode dataset) {
 		long totalResults = 0L;
+		int organicCount = 0;
 		Set<String> seenTitles = new LinkedHashSet<>();
 		List<String> topTitles = new ArrayList<>();
 		Set<String> seenRelated = new LinkedHashSet<>();
@@ -226,16 +227,16 @@ public class ApifyGoogleMarketClient {
 			JsonNode organic = page.path("organicResults");
 			if (organic.isArray()) {
 				for (JsonNode item : organic) {
-					if (topTitles.size() >= MAX_TITLES) {
-						break;
-					}
 					String title = item != null ? item.path("title").asText("").trim() : "";
 					if (!title.isEmpty()) {
-						String truncated = title.length() > MAX_TITLE_CHARS
-								? title.substring(0, MAX_TITLE_CHARS) + "…"
-								: title;
-						if (seenTitles.add(truncated.toLowerCase(Locale.ROOT))) {
-							topTitles.add(truncated);
+						organicCount++;
+						if (topTitles.size() < MAX_TITLES) {
+							String truncated = title.length() > MAX_TITLE_CHARS
+									? title.substring(0, MAX_TITLE_CHARS) + "…"
+									: title;
+							if (seenTitles.add(truncated.toLowerCase(Locale.ROOT))) {
+								topTitles.add(truncated);
+							}
 						}
 					}
 				}
@@ -274,10 +275,11 @@ public class ApifyGoogleMarketClient {
 				totalResults,
 				List.copyOf(topTitles),
 				List.copyOf(relatedQueries),
-				queriedAt);
+				queriedAt,
+				organicCount);
 	}
 
-	GoogleTrendsResult parseTrendsDataset(String keyword, JsonNode dataset) {
+	public GoogleTrendsResult parseTrendsDataset(String keyword, JsonNode dataset) {
 		JsonNode timeline = null;
 		for (JsonNode item : dataset) {
 			if (item == null || !item.isObject()) {
@@ -335,6 +337,23 @@ public class ApifyGoogleMarketClient {
 			throw new IllegalStateException("Apify Google Trends returned no numeric timeline points for \"" + keyword + "\"");
 		}
 
+		String dateRange = (!firstDate.isEmpty() && !lastDate.isEmpty())
+				? firstDate + " – " + lastDate
+				: "past 12 months";
+		String queriedAt = LocalDate.now(ZoneOffset.UTC).toString();
+
+		if (values.size() < 6) {
+			return new GoogleTrendsResult(
+					keyword,
+					0,
+					0,
+					0,
+					"insufficient",
+					dateRange,
+					queriedAt,
+					true);
+		}
+
 		int sum = 0;
 		int peak = 0;
 		for (int v : values) {
@@ -346,11 +365,7 @@ public class ApifyGoogleMarketClient {
 		int avg = Math.round((float) sum / values.size());
 		int latest = values.get(values.size() - 1);
 		String direction = computeDirection(values);
-		String dateRange = (!firstDate.isEmpty() && !lastDate.isEmpty())
-				? firstDate + " – " + lastDate
-				: "past 12 months";
 
-		String queriedAt = LocalDate.now(ZoneOffset.UTC).toString();
 		return new GoogleTrendsResult(
 				keyword,
 				avg,
@@ -358,7 +373,8 @@ public class ApifyGoogleMarketClient {
 				peak,
 				direction,
 				dateRange,
-				queriedAt);
+				queriedAt,
+				false);
 	}
 
 	private static Integer extractTrendValue(JsonNode point) {

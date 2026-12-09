@@ -19,7 +19,7 @@ public record DistributeChannelDef(
 			new DistributeChannelDef("seo", "Marketplace search", List.of(), List.of()),
 			new DistributeChannelDef("pinterest", "Pinterest", List.of(), List.of("pinterest")),
 			new DistributeChannelDef("leads", "Lead magnet + email list", List.of(), List.of("beehiiv")),
-			new DistributeChannelDef("relay", "Relay discovery", List.of(), List.of()),
+			new DistributeChannelDef("relay", "RelayGuy discovery", List.of(), List.of()),
 			new DistributeChannelDef("affiliates", "Affiliates", List.of("whop", "gumroad"), List.of()),
 			new DistributeChannelDef("paid", "Small paid test", List.of(), List.of("pinterest")));
 

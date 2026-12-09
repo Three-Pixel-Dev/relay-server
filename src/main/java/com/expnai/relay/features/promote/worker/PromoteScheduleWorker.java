@@ -82,7 +82,7 @@ public class PromoteScheduleWorker {
 		}
 
 		Map<String, Object> results = readResults(asset.getPostResultsJson());
-		String title = asset.getTitle() != null ? asset.getTitle() : "Relay Short";
+		String title = asset.getTitle() != null ? asset.getTitle() : "RelayGuy Short";
 		String caption = title + "\n\nutm_source=relay&utm_medium=promote&utm_campaign=schedule";
 
 		int connectedCount = 0;

@@ -149,7 +149,8 @@ class YoutubeExtractAndParseTest {
 		assertEquals(1, result.youtubeCoverage().videosWithText());
 		assertEquals(0, result.youtubeCoverage().captionedVideos());
 		assertEquals(1, result.youtubeCoverage().transcribedVideos());
-		assertTrue(progress.isEmpty(), "YouTube parsing should keep UI progress high-level without sub-step clutter");
+		assertTrue(progress.stream().anyMatch(p -> p.contains(": video 1 / 1 (transcribing audio)")),
+				"YouTube parsing should emit per-video transcription progress");
 		assertFalse(Files.exists(mp3File), "Temp MP3 should be cleaned up after transcription");
 	}
 
@@ -258,7 +259,10 @@ class YoutubeExtractAndParseTest {
 		assertTrue(result.chunks().stream().noneMatch(c -> c.text().contains("Desc 3")));
 		assertTrue(result.chunks().stream().anyMatch(c -> YoutubeSourceCoverage.ORIGIN_YOUTUBE_CAPTIONS.equals(c.contentOrigin())));
 		assertTrue(result.chunks().stream().anyMatch(c -> YoutubeSourceCoverage.ORIGIN_AUDIO_TRANSCRIPT.equals(c.contentOrigin())));
-		assertTrue(progress.isEmpty(), "YouTube channel parsing should keep UI progress high-level");
+		assertTrue(progress.stream().anyMatch(p -> p.contains(": video 1 / 3 (captions)")),
+				"Channel parsing should emit video i / N captions progress");
+		assertTrue(progress.stream().anyMatch(p -> p.contains(": video 2 / 3 (transcribing audio)")),
+				"Channel parsing should emit video i / N audio transcription progress");
 	}
 
 	@Test

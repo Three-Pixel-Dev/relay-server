@@ -137,14 +137,19 @@ public class ManuscriptGenerationWorker {
 			markSectionLive(sec.getId());
 			publishLiveProduct(productId);
 
-			List<RetrievedPassage> passages = retrieveSectionPassages(
+			PassageSelection selection = retrieveSectionPassagesWithStatus(
 					productId, ctx, sec, embedApiKey, usedPassageIds);
+			List<RetrievedPassage> passages = selection.passages();
 
 			if (isProductCancelled(productId)) {
 				return;
 			}
 
-			List<String> previousSummaries = buildPreviousSectionSummaries(sections, sec.getId());
+			List<String> previousSummaries = new ArrayList<>(buildPreviousSectionSummaries(sections, sec.getId()));
+			if (selection.allPassagesReused()) {
+				previousSummaries.add(
+						"IMPORTANT: All source passages have already been used in earlier sections. Go deeper on concepts, frameworks, and practical application rather than retelling earlier stories or examples.");
+			}
 			String body = manuscriptLlmService.writeSection(
 					chatApiKey,
 					ctx.product(),
@@ -239,12 +244,17 @@ public class ManuscriptGenerationWorker {
 		publishLiveProduct(productId);
 
 		Set<Long> otherUsedPassageIds = loadUsedPassageIdsExcluding(sections, target.getId());
-		List<RetrievedPassage> passages = retrieveSectionPassages(productId, ctx, target, embedApiKey, otherUsedPassageIds);
+		PassageSelection selection = retrieveSectionPassagesWithStatus(productId, ctx, target, embedApiKey, otherUsedPassageIds);
+		List<RetrievedPassage> passages = selection.passages();
 		if (isProductCancelled(productId)) {
 			return;
 		}
 
-		List<String> previousSummaries = buildPreviousSectionSummaries(sections, target.getId());
+		List<String> previousSummaries = new ArrayList<>(buildPreviousSectionSummaries(sections, target.getId()));
+		if (selection.allPassagesReused()) {
+			previousSummaries.add(
+					"IMPORTANT: All source passages have already been used in earlier sections. Go deeper on concepts, frameworks, and practical application rather than retelling earlier stories or examples.");
+		}
 		String body = manuscriptLlmService.writeSection(
 				chatApiKey,
 				ctx.product(),
@@ -339,13 +349,42 @@ public class ManuscriptGenerationWorker {
 			if (s.getStatus() != RelaySectionStatus.DONE || s.getText() == null || s.getText().isBlank()) {
 				continue;
 			}
-			String compact = s.getText().replaceAll("\\s+", " ").trim();
-			if (compact.length() > 120) {
-				compact = compact.substring(0, 120) + "…";
-			}
-			summaries.add((s.getTitle() != null ? s.getTitle() : "Section") + ": " + compact);
+			String summary = summarizeSectionExamples(s.getText());
+			summaries.add((s.getTitle() != null ? s.getTitle() : "Section") + ": " + summary);
 		}
 		return summaries;
+	}
+
+	static String summarizeSectionExamples(String text) {
+		if (text == null || text.isBlank()) {
+			return "";
+		}
+		String compact = text.replaceAll("(?m)^#{1,6}\\s+", "").replaceAll("\\s+", " ").trim();
+		if (compact.length() <= 320) {
+			return compact;
+		}
+		// Keep opening (~160 chars) plus any concrete story/example sentence so later sections do not repeat it.
+		StringBuilder sb = new StringBuilder();
+		sb.append(compact, 0, 160).append("…");
+		String remainder = compact.substring(160);
+		String[] sentences = remainder.split("(?<=[.!?])\\s+");
+		for (String sentence : sentences) {
+			String lower = sentence.toLowerCase(Locale.ROOT);
+			if (lower.contains("example") || lower.contains("story") || lower.contains("client")
+					|| lower.contains("for instance") || lower.contains("case ") || lower.contains("when i ")
+					|| lower.contains("remember ") || sentence.matches(".*\\$\\d+.*")) {
+				String trimmed = sentence.trim();
+				if (sb.length() + trimmed.length() + 12 <= 340) {
+					sb.append(" [Used: ").append(trimmed).append("]");
+				}
+				else if (sb.length() < 300) {
+					int avail = 330 - sb.length();
+					sb.append(" [Used: ").append(trimmed, 0, Math.min(trimmed.length(), avail)).append("…]");
+					break;
+				}
+			}
+		}
+		return sb.toString();
 	}
 
 	private record ManuscriptContext(
@@ -359,14 +398,17 @@ public class ManuscriptGenerationWorker {
 	) {
 	}
 
-	private List<RetrievedPassage> retrieveSectionPassages(
+	private record PassageSelection(List<RetrievedPassage> passages, boolean allPassagesReused) {
+	}
+
+	private PassageSelection retrieveSectionPassagesWithStatus(
 			Long productId,
 			ManuscriptContext ctx,
 			RelaySection section,
 			String embedApiKey,
 			Set<Long> usedPassageIds) {
 		if (ctx.passageCount() <= 0 || embedApiKey == null || embedApiKey.isBlank()) {
-			return List.of();
+			return new PassageSelection(List.of(), false);
 		}
 		try {
 			StringBuilder q = new StringBuilder();
@@ -381,13 +423,24 @@ public class ManuscriptGenerationWorker {
 			}
 			List<RetrievedPassage> candidates = passageRetrievalService.retrieveWithApiKey(
 					productId, q.toString().trim(), 16, embedApiKey, 4);
-			return filterUnusedPassages(candidates, usedPassageIds, 8);
+			boolean allReused = !candidates.isEmpty() && usedPassageIds != null && !usedPassageIds.isEmpty()
+					&& candidates.stream().allMatch(p -> p != null && p.passageId() != null && usedPassageIds.contains(p.passageId()));
+			return new PassageSelection(filterUnusedPassages(candidates, usedPassageIds, 8), allReused);
 		}
 		catch (Exception ex) {
 			log.warn("RAG retrieval skipped for section {} on product {}: {}",
 					section.getId(), productId, ex.getMessage());
-			return List.of();
+			return new PassageSelection(List.of(), false);
 		}
+	}
+
+	private List<RetrievedPassage> retrieveSectionPassages(
+			Long productId,
+			ManuscriptContext ctx,
+			RelaySection section,
+			String embedApiKey,
+			Set<Long> usedPassageIds) {
+		return retrieveSectionPassagesWithStatus(productId, ctx, section, embedApiKey, usedPassageIds).passages();
 	}
 
 	static List<RetrievedPassage> filterUnusedPassages(

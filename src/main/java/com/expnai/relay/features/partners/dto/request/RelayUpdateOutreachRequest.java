@@ -29,4 +29,7 @@ public class RelayUpdateOutreachRequest {
 	@Min(1)
 	@Max(100)
 	private Integer cap;
+
+	@Size(max = 500)
+	private String postalAddress;
 }

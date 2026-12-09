@@ -364,7 +364,7 @@ public class BrandingLlmService {
 			payload.put("model", OPENAI_MODEL);
 			payload.put("response_format", Map.of("type", "json_object"));
 			payload.put("messages", List.of(
-					Map.of("role", "system", "content", "You are Relay. Respond only with valid JSON."),
+					Map.of("role", "system", "content", "You are RelayGuy. Respond only with valid JSON."),
 					Map.of("role", "user", "content", prompt)));
 
 			HttpRequest request = HttpRequest.newBuilder()

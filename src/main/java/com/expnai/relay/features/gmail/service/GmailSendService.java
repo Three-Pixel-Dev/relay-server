@@ -3,22 +3,27 @@ package com.expnai.relay.features.gmail.service;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.domain.entity.RelayGmailMailbox;
 import com.expnai.relay.domain.entity.RelayOutreachMessage;
+import com.expnai.relay.domain.entity.RelayOutreachTemplate;
 import com.expnai.relay.domain.entity.RelayProspect;
 import com.expnai.relay.domain.enums.RelayGmailMailboxStatus;
 import com.expnai.relay.domain.repository.RelayOutreachMessageRepository;
+import com.expnai.relay.domain.repository.RelayOutreachTemplateRepository;
 import com.expnai.relay.domain.repository.RelaySuppressionRepository;
 import com.expnai.relay.features.gmail.client.GmailApiClient;
 import com.expnai.relay.features.gmail.client.GmailSendResult;
 import com.expnai.relay.features.gmail.client.GoogleGmailApiClient;
 import com.expnai.relay.features.gmail.followup.GmailFollowUpService;
 import com.expnai.relay.features.partners.mail.OutreachComplianceFooter;
+import com.expnai.relay.features.partners.mail.OutreachUnsubscribeTokenService;
 
 import lombok.RequiredArgsConstructor;
 
@@ -32,6 +37,20 @@ public class GmailSendService {
 	private final RelaySuppressionRepository suppressionRepository;
 	private final GmailFollowUpService followUpService;
 
+	@Autowired(required = false)
+	private RelayOutreachTemplateRepository outreachTemplateRepository;
+
+	@Autowired(required = false)
+	private OutreachUnsubscribeTokenService unsubscribeTokenService;
+
+	private String listUnsubscribeFor(String from, RelayProspect prospect) {
+		String oneClick = null;
+		if (unsubscribeTokenService != null && prospect != null && prospect.getUser() != null) {
+			oneClick = unsubscribeTokenService.oneClickUrl(prospect.getUser().getId(), prospect.getEmail());
+		}
+		return OutreachComplianceFooter.listUnsubscribeHeader(from, oneClick);
+	}
+
 	@Transactional
 	public RelayOutreachMessage sendInitial(
 			RelayGmailMailbox mailbox,
@@ -39,6 +58,17 @@ public class GmailSendService {
 			String subject,
 			String body,
 			String idempotencyKey) {
+		return sendInitial(mailbox, prospect, subject, body, idempotencyKey, null);
+	}
+
+	@Transactional
+	public RelayOutreachMessage sendInitial(
+			RelayGmailMailbox mailbox,
+			RelayProspect prospect,
+			String subject,
+			String body,
+			String idempotencyKey,
+			String postalAddress) {
 		if (mailbox.getStatus() != RelayGmailMailboxStatus.CONNECTED) {
 			throw new BusinessRuleException("Gmail mailbox is not connected.");
 		}
@@ -56,7 +86,7 @@ public class GmailSendService {
 		try {
 			String access = tokenService.requireAccessToken(mailbox);
 			String from = mailbox.getEmail();
-			String bodyWithUnsub = OutreachComplianceFooter.append(body, from);
+			String bodyWithUnsub = OutreachComplianceFooter.append(body, from, postalAddress);
 			String raw = GoogleGmailApiClient.buildRfc822(
 					from,
 					prospect.getEmail(),
@@ -64,7 +94,7 @@ public class GmailSendService {
 					bodyWithUnsub,
 					null,
 					null,
-					OutreachComplianceFooter.listUnsubscribeHeader(from));
+					listUnsubscribeFor(from, prospect));
 			GmailSendResult sent = gmailApiClient.send(access, raw);
 
 			RelayOutreachMessage message = new RelayOutreachMessage();
@@ -96,7 +126,19 @@ public class GmailSendService {
 		createPending(prospect, mailbox, 3, f2, now.plus(7, ChronoUnit.DAYS));
 	}
 
-	@Transactional
+	@Transactional(propagation = Propagation.REQUIRES_NEW)
+	public void processDueFollowUp(Long messageId) {
+		if (messageId == null) {
+			return;
+		}
+		RelayOutreachMessage message = outreachMessageRepository.findById(messageId).orElse(null);
+		if (message == null || !"PENDING".equals(message.getSendStatus())) {
+			return;
+		}
+		sendPendingFollowUp(message);
+	}
+
+	@Transactional(propagation = Propagation.REQUIRES_NEW)
 	public void sendPendingFollowUp(RelayOutreachMessage message) {
 		if (!followUpService.canSendFollowUp(message)) {
 			message.setSendStatus("CANCELLED");
@@ -115,7 +157,15 @@ public class GmailSendService {
 			String access = tokenService.requireAccessToken(mailbox);
 			RelayProspect prospect = message.getProspect();
 			String from = mailbox.getEmail();
-			String bodyWithUnsub = OutreachComplianceFooter.append(message.getBody(), from);
+			String postalAddress = resolvePostalAddress(prospect);
+			if (!StringUtils.hasText(postalAddress)) {
+				message.setSendStatus("CANCELLED");
+				message.setCancelledAt(Instant.now());
+				message.setCancelReason("MISSING_POSTAL_ADDRESS");
+				outreachMessageRepository.save(message);
+				return;
+			}
+			String bodyWithUnsub = OutreachComplianceFooter.append(message.getBody(), from, postalAddress);
 			String raw = GoogleGmailApiClient.buildRfc822(
 					from,
 					prospect.getEmail(),
@@ -123,7 +173,7 @@ public class GmailSendService {
 					bodyWithUnsub,
 					message.getGmailThreadId(),
 					null,
-					OutreachComplianceFooter.listUnsubscribeHeader(from));
+					listUnsubscribeFor(from, prospect));
 			GmailSendResult sent = gmailApiClient.send(access, raw);
 			message.setGmailMessageId(sent.messageId());
 			if (StringUtils.hasText(sent.threadId())) {
@@ -137,7 +187,6 @@ public class GmailSendService {
 		catch (Exception ex) {
 			message.setSendStatus("FAILED");
 			outreachMessageRepository.save(message);
-			throw new BusinessRuleException("Follow-up Gmail send failed.");
 		}
 	}
 
@@ -162,5 +211,14 @@ public class GmailSendService {
 		pending.setIdempotencyKey(key);
 		pending.setProviderId("gmail");
 		outreachMessageRepository.save(pending);
+	}
+
+	private String resolvePostalAddress(RelayProspect prospect) {
+		if (outreachTemplateRepository == null || prospect == null || prospect.getUser() == null) {
+			return null;
+		}
+		return outreachTemplateRepository.findFirstByUserIdOrderByCreatedAtAsc(prospect.getUser().getId())
+				.map(RelayOutreachTemplate::getPostalAddress)
+				.orElse(null);
 	}
 }

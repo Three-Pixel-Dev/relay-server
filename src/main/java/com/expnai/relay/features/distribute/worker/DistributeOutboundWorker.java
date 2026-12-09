@@ -213,7 +213,7 @@ public class DistributeOutboundWorker {
 		payload.put("actions", updated);
 		payload.put("posted", true);
 		payload.put("discovery", featured);
-		payload.put("note", "Relay discovery featured + weekly digest composed/sent.");
+		payload.put("note", "RelayGuy discovery featured + weekly digest composed/sent.");
 		batch.setPostedAt(Instant.now());
 		batch.setItemsJson(writeJson(payload));
 		batchRepository.save(batch);
@@ -419,7 +419,7 @@ public class DistributeOutboundWorker {
 			try {
 				String title = productLabel(product) + " — pin " + (posted + 1);
 				var pin = pinterestApiClient.createPin(
-						access, boardId, title, "From Relay · " + title, link, imageUrl);
+						access, boardId, title, "From RelayGuy · " + title, link, imageUrl);
 				next.put("status", "posted");
 				next.put("pinId", pin.id());
 				next.put("postedAt", Instant.now().toString());

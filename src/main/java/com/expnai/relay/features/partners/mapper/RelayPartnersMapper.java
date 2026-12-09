@@ -41,7 +41,8 @@ public class RelayPartnersMapper {
 				template.getFollowUp1() != null ? template.getFollowUp1() : DEFAULT_F1,
 				template.getFollowUp2() != null ? template.getFollowUp2() : DEFAULT_F2,
 				template.getSplitPercent() != null ? template.getSplitPercent() : DEFAULT_SPLIT,
-				template.getDailyCap() != null ? template.getDailyCap() : DEFAULT_CAP);
+				template.getDailyCap() != null ? template.getDailyCap() : DEFAULT_CAP,
+				template.getPostalAddress() != null ? template.getPostalAddress() : "");
 	}
 
 	public RelayPartnerResponse toPartnerResponse(

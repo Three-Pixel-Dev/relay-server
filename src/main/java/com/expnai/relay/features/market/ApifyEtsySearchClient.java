@@ -164,10 +164,11 @@ public class ApifyEtsySearchClient {
 				}
 			}
 
-			int finalCount = totalResults > 0 ? totalResults : listingCount;
+			boolean sampled = totalResults <= 0;
+			Integer finalCount = sampled ? null : totalResults;
 			String queriedAt = LocalDate.now(ZoneOffset.UTC).toString();
-			RelayTrace.scrape("apify etsy done keyword='{}' listings={} sampled={} medianPrice={} {}",
-					cleanKeyword, finalCount, listingCount, medianPrice, currency);
+			RelayTrace.scrape("apify etsy done keyword='{}' listings={} sampled={} sampleSize={} medianPrice={} {}",
+					cleanKeyword, finalCount, sampled, listingCount, medianPrice, currency);
 			return new EtsyKeywordResult(
 					cleanKeyword,
 					finalCount,
@@ -177,7 +178,9 @@ public class ApifyEtsySearchClient {
 					currency,
 					List.copyOf(sampleTitles),
 					queriedAt,
-					"apify");
+					"apify",
+					sampled,
+					listingCount);
 		}
 		catch (IllegalStateException ex) {
 			throw ex;

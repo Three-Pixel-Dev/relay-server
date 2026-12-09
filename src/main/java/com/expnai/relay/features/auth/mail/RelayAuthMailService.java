@@ -47,7 +47,7 @@ public class RelayAuthMailService {
 	public void sendPasswordReset(String to, String resetUrl) {
 		sendPlain(
 				to,
-				"Reset your Relay password",
+				"Reset your RelayGuy password",
 				buildPasswordResetBody(resetUrl),
 				"Password reset email");
 	}
@@ -56,7 +56,7 @@ public class RelayAuthMailService {
 	public void sendSignupOtp(String to, String otp, long ttlMinutes) {
 		sendPlain(
 				to,
-				"Your Relay signup code",
+				"Your RelayGuy signup code",
 				buildSignupOtpBody(otp, ttlMinutes),
 				"Signup OTP email");
 	}
@@ -88,9 +88,9 @@ public class RelayAuthMailService {
 
 	private static String buildPasswordResetBody(String resetUrl) {
 		return """
-				Reset your Relay password
+				Reset your RelayGuy password
 
-				We received a request to reset the password for your Relay account.
+				We received a request to reset the password for your RelayGuy account.
 				Open this link to choose a new password (expires in 1 hour):
 
 				%s
@@ -101,9 +101,9 @@ public class RelayAuthMailService {
 
 	private static String buildSignupOtpBody(String otp, long ttlMinutes) {
 		return """
-				Your Relay signup code
+				Your RelayGuy signup code
 
-				Use this code to finish creating your Relay account:
+				Use this code to finish creating your RelayGuy account:
 
 				%s
 

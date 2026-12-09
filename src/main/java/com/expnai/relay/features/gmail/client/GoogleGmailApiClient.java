@@ -141,6 +141,10 @@ public class GoogleGmailApiClient implements GmailApiClient {
 		mime.setText(body, StandardCharsets.UTF_8.name());
 		if (listUnsubscribe != null && !listUnsubscribe.isBlank()) {
 			mime.setHeader("List-Unsubscribe", listUnsubscribe);
+			if (com.expnai.relay.features.partners.mail.OutreachComplianceFooter.hasOneClickUrl(listUnsubscribe)) {
+				mime.setHeader("List-Unsubscribe-Post",
+						com.expnai.relay.features.partners.mail.OutreachComplianceFooter.LIST_UNSUBSCRIBE_POST);
+			}
 		}
 		if (inReplyTo != null && !inReplyTo.isBlank()) {
 			mime.setHeader("In-Reply-To", inReplyTo);

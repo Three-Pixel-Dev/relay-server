@@ -8,7 +8,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 import com.expnai.relay.domain.entity.RelayOutreachMessage;
 import com.expnai.relay.domain.repository.RelayOutreachMessageRepository;
@@ -28,19 +27,16 @@ public class GmailFollowUpScheduler {
 	private final GmailSendService gmailSendService;
 
 	@Scheduled(fixedDelayString = "${relay.gmail.followup-interval-ms:60000}")
-	@Transactional
 	public void tick() {
-		List<RelayOutreachMessage> due = outreachMessageRepository.findDueFollowUps(Instant.now());
-		for (RelayOutreachMessage message : due) {
+		List<Long> dueIds = outreachMessageRepository.findDueFollowUps(Instant.now()).stream()
+				.map(RelayOutreachMessage::getId)
+				.toList();
+		for (Long messageId : dueIds) {
 			try {
-				if (!followUpService.canSendFollowUp(message)) {
-					followUpService.cancelPendingForProspect(message.getProspect().getId(), "STATUS_BLOCKED");
-					continue;
-				}
-				gmailSendService.sendPendingFollowUp(message);
+				gmailSendService.processDueFollowUp(messageId);
 			}
 			catch (Exception ex) {
-				log.warn("Follow-up send failed messageId={}: {}", message.getId(), ex.getClass().getSimpleName());
+				log.warn("Follow-up send failed messageId={}: {}", messageId, ex.getClass().getSimpleName());
 			}
 		}
 	}

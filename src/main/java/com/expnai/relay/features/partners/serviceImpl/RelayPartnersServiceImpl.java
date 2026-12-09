@@ -269,6 +269,14 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 		if (request.getCap() != null) {
 			template.setDailyCap(request.getCap());
 		}
+		if (request.getPostalAddress() != null) {
+			String trimmedAddr = request.getPostalAddress().trim();
+			if (trimmedAddr.isEmpty() && outreachMessageRepository.countPendingFollowUpsForUser(user.getId()) > 0) {
+				throw new BusinessRuleException(
+						"Cannot clear your physical postal address while outreach follow-ups are still pending.");
+			}
+			template.setPostalAddress(trimmedAddr);
+		}
 		outreachTemplateRepository.save(template);
 		return ApiResponse.ok("Outreach updated", buildOverview(user));
 	}
@@ -286,6 +294,11 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 		}
 
 		RelayOutreachTemplate template = requireTemplate(user);
+		if (!StringUtils.hasText(template.getPostalAddress())) {
+			throw new BusinessRuleException(
+					"Add your physical postal address in Step 2 before sending outreach (required for email compliance).");
+		}
+		String postalAddress = template.getPostalAddress().trim();
 		RelayOutreachTemplateResponse outreach = partnersMapper.toOutreachResponse(template);
 		int cap = outreach.cap();
 		Instant dayStart = LocalDate.now(ZoneOffset.UTC).atStartOfDay().toInstant(ZoneOffset.UTC);
@@ -333,7 +346,7 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 			String idem = "init-" + prospect.getId() + "-1";
 			if (useGmail) {
 				RelayOutreachMessage message = gmailSendService.sendInitial(
-						gmailMailbox, prospect, subject, body, idem);
+						gmailMailbox, prospect, subject, body, idem, postalAddress);
 				gmailSendService.scheduleFollowUps(
 						prospect,
 						gmailMailbox,
@@ -344,7 +357,7 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 				}
 			}
 			else {
-				String smtpMessageId = mailService.send(email, subject, body);
+				String smtpMessageId = mailService.send(email, subject, body, postalAddress, user.getId());
 				RelayOutreachMessage message = new RelayOutreachMessage();
 				message.setProspect(prospect);
 				message.setStep(1);

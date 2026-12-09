@@ -33,6 +33,9 @@ public class RelayWhopProduct extends MasterEntity {
 	@Column(name = "checkout_url", length = 2000)
 	private String checkoutUrl;
 
+	@Column(name = "product_route", length = 255)
+	private String productRoute;
+
 	@Column(name = "affiliate_rate", precision = 5, scale = 2)
 	private BigDecimal affiliateRate;
 

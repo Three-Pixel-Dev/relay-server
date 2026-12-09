@@ -3,12 +3,15 @@ package com.expnai.relay.features.partners.mail;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -17,6 +20,7 @@ import com.expnai.relay.domain.entity.RelayOutreachMessage;
 import com.expnai.relay.domain.entity.RelayProspect;
 import com.expnai.relay.domain.enums.RelayProspectStatus;
 import com.expnai.relay.domain.repository.RelayOutreachMessageRepository;
+import com.expnai.relay.domain.repository.RelaySuppressionRepository;
 import com.expnai.relay.features.gmail.client.GmailMessageView;
 import com.expnai.relay.features.gmail.reply.GmailReplyClassifier;
 import com.expnai.relay.features.gmail.reply.GmailReplyProcessor;
@@ -44,6 +48,9 @@ public class SmtpReplySyncService {
 	private final GmailReplyClassifier classifier;
 	private final GmailReplyProcessor replyProcessor;
 
+	@Autowired(required = false)
+	private RelaySuppressionRepository suppressionRepository;
+
 	@Value("${relay.mail.reply-sync-max-messages:200}")
 	private int maxMessages = 200;
 
@@ -53,27 +60,29 @@ public class SmtpReplySyncService {
 			return 0;
 		}
 		List<RelayOutreachMessage> awaiting = outreachMessageRepository.findSmtpAwaitingReply();
-		if (awaiting.isEmpty()) {
+		Instant floor = Instant.now().minus(MAX_LOOKBACK);
+		// Prospects who already replied are not "awaiting", but a later unsubscribe from them must still count.
+		List<RelayOutreachMessage> contacted = outreachMessageRepository.findSmtpContactedSince(floor);
+		if (awaiting.isEmpty() && (contacted == null || contacted.isEmpty())) {
 			return 0;
 		}
-		Instant earliest = awaiting.stream()
-				.map(RelayOutreachMessage::getSentAt)
-				.min(Instant::compareTo)
-				.orElse(Instant.now());
-		Instant floor = Instant.now().minus(MAX_LOOKBACK);
-		Instant since = earliest.minus(CLOCK_SKEW).isBefore(floor) ? floor : earliest.minus(CLOCK_SKEW);
+		Instant since = awaiting.isEmpty()
+				? floor
+				: awaiting.stream()
+						.map(RelayOutreachMessage::getSentAt)
+						.min(Instant::compareTo)
+						.map(earliest -> earliest.minus(CLOCK_SKEW).isBefore(floor) ? floor : earliest.minus(CLOCK_SKEW))
+						.orElse(floor);
 
 		List<InboundMail> inbox = inboxReader.fetchSince(since, maxMessages);
 		int applied = 0;
 		for (InboundMail mail : inbox) {
 			Optional<RelayOutreachMessage> seed = match(mail, awaiting);
-			if (seed.isEmpty()) {
+			if (seed.isEmpty() || seed.get().getProspect().getStatus() != RelayProspectStatus.SENT) {
+				applied += honourLateUnsubscribe(mail, contacted);
 				continue;
 			}
 			RelayProspect prospect = seed.get().getProspect();
-			if (prospect.getStatus() != RelayProspectStatus.SENT) {
-				continue;
-			}
 			ReplyClassification classification = classifier.classify(
 					toView(mail),
 					normalize(prospect.getEmail()),
@@ -84,6 +93,41 @@ public class SmtpReplySyncService {
 				applied++;
 				log.info("Applied SMTP mailbox message prospectId={} outcome={}", prospect.getId(), outcome);
 			}
+		}
+		return applied;
+	}
+
+	/** Suppresses a prospect who already replied (so is no longer awaiting) and then asks to unsubscribe. */
+	private int honourLateUnsubscribe(InboundMail mail, List<RelayOutreachMessage> contacted) {
+		if (contacted == null || contacted.isEmpty()) {
+			return 0;
+		}
+		String sender = GmailReplyClassifier.extractEmail(mail.from());
+		if (!StringUtils.hasText(sender) || sender.equalsIgnoreCase(normalize(mailService.fromAddress()))) {
+			return 0;
+		}
+		Map<Long, RelayProspect> prospects = new LinkedHashMap<>();
+		for (RelayOutreachMessage m : contacted) {
+			RelayProspect p = m.getProspect();
+			if (p != null && p.getId() != null && sender.equals(normalize(p.getEmail()))
+					&& p.getStatus() != RelayProspectStatus.SENT) {
+				prospects.putIfAbsent(p.getId(), p);
+			}
+		}
+		int applied = 0;
+		for (RelayProspect prospect : prospects.values()) {
+			if (suppressionRepository != null && prospect.getUser() != null
+					&& suppressionRepository.existsByUserIdAndEmailIgnoreCase(prospect.getUser().getId(), sender)) {
+				continue;
+			}
+			ReplyClassification classification = classifier.classify(
+					toView(mail), normalize(prospect.getEmail()), mailService.fromAddress(), true);
+			if (classification != ReplyClassification.UNSUBSCRIBE) {
+				continue;
+			}
+			replyProcessor.applyClassification(prospect, toView(mail), classification);
+			applied++;
+			log.info("Applied late SMTP unsubscribe prospectId={}", prospect.getId());
 		}
 		return applied;
 	}

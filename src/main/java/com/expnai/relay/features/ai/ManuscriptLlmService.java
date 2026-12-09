@@ -102,7 +102,7 @@ public class ManuscriptLlmService {
 
 		StringBuilder sb = new StringBuilder();
 		sb.append("""
-				You are Relay, writing a high-craft, publishable digital product section for a real buyer.
+				You are RelayGuy, writing a high-craft, publishable digital product section for a real buyer.
 				Write ONLY the Markdown body for the requested section (do NOT repeat the section number/title as an H1 at the very top; use clear subheadings `##` / `###`, short paragraphs, bullet/numbered lists, callout blockquotes `>`, and practical exercises/fill-in prompts where appropriate).
 
 				STRICT RULES:
@@ -242,7 +242,7 @@ public class ManuscriptLlmService {
 			Map<String, Object> payload = new LinkedHashMap<>();
 			payload.put("model", OPENAI_MODEL);
 			payload.put("messages", List.of(
-					Map.of("role", "system", "content", "You are Relay, a skilled digital product writer. Respond with clean Markdown prose only."),
+					Map.of("role", "system", "content", "You are RelayGuy, a skilled digital product writer. Respond with clean Markdown prose only."),
 					Map.of("role", "user", "content", prompt)));
 
 			HttpRequest request = HttpRequest.newBuilder()

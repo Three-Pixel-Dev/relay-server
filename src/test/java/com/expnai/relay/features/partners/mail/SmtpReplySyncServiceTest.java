@@ -104,4 +104,19 @@ class SmtpReplySyncServiceTest {
 		when(mailService.isConfigured()).thenReturn(false);
 		assertEquals(0, service.sync());
 	}
+
+	@Test
+	void honoursAnUnsubscribeFromAProspectWhoAlreadyReplied() {
+		prospect.setId(5L);
+		prospect.setStatus(RelayProspectStatus.REPLIED);
+		when(outreachRepo.findSmtpAwaitingReply()).thenReturn(List.of());
+		when(outreachRepo.findSmtpContactedSince(any())).thenReturn(List.of(outreach("smtp")));
+		when(inboxReader.fetchSince(any(), anyInt())).thenReturn(List.of(
+				mail("creator@gmail.com", "Please unsubscribe me", List.of(), sentAt.plusSeconds(86400)),
+				mail("creator@gmail.com", "Thanks again!", List.of(), sentAt.plusSeconds(90000))));
+
+		assertEquals(1, service.sync());
+		verify(replyProcessor).applyClassification(eq(prospect), any(), eq(ReplyClassification.UNSUBSCRIBE));
+		verify(replyProcessor, never()).applyClassification(eq(prospect), any(), eq(ReplyClassification.HUMAN_OTHER));
+	}
 }

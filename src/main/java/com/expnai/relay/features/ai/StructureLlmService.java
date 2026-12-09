@@ -92,7 +92,7 @@ public class StructureLlmService {
 
 		StringBuilder sb = new StringBuilder();
 		sb.append("""
-				You are Relay, a digital product editorial architect.
+				You are RelayGuy, a digital product editorial architect.
 				Design a clear, practical table of contents (list of sections) for this digital product.
 				Each section MUST own one concrete, real-world moment the reader actually faces (not vague textbook chapter names).
 
@@ -267,7 +267,7 @@ public class StructureLlmService {
 			payload.put("model", OPENAI_MODEL);
 			payload.put("response_format", Map.of("type", "json_object"));
 			payload.put("messages", List.of(
-					Map.of("role", "system", "content", "You are Relay. Respond only with valid JSON."),
+					Map.of("role", "system", "content", "You are RelayGuy. Respond only with valid JSON."),
 					Map.of("role", "user", "content", prompt)));
 
 			HttpRequest request = HttpRequest.newBuilder()

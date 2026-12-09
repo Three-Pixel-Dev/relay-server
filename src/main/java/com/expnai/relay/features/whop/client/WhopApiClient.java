@@ -180,6 +180,18 @@ public class WhopApiClient {
 		call("PATCH", "/products/" + encodeSegment(productId), apiKey, fields);
 	}
 
+	public java.util.Optional<WhopProduct> findProductById(String apiKey, String productId) {
+		if (productId == null || productId.isBlank()) {
+			return java.util.Optional.empty();
+		}
+		JsonNode node = call("GET", "/products/" + encodeSegment(productId.trim()), apiKey, null);
+		String id = text(node, "id");
+		if (id == null) {
+			return java.util.Optional.empty();
+		}
+		return java.util.Optional.of(new WhopProduct(id, text(node, "route"), null));
+	}
+
 	/**
 	 * Looks up an existing Whop product matching Relay's unique per-product {@code redirect_purchase_url}
 	 * so a retry after a crash between {@code POST /products} and local DB save adopts the existing
@@ -190,20 +202,33 @@ public class WhopApiClient {
 			return java.util.Optional.empty();
 		}
 		String target = redirectPurchaseUrl.trim();
-		JsonNode node = call("GET", "/products", apiKey, null);
-		JsonNode data = node.isArray() ? node : node.path("data");
-		if (!data.isArray()) {
-			return java.util.Optional.empty();
-		}
-		for (JsonNode item : data) {
-			if (item == null || !item.isObject()) {
-				continue;
+		String cursor = null;
+		for (int page = 0; page < 10; page++) {
+			String path = (cursor == null || cursor.isBlank())
+					? "/products?limit=50"
+					: "/products?limit=50&after=" + encodeSegment(cursor);
+			JsonNode node = call("GET", path, apiKey, null);
+			JsonNode data = node.isArray() ? node : node.path("data");
+			if (!data.isArray() || data.isEmpty()) {
+				return java.util.Optional.empty();
 			}
-			String id = text(item, "id");
-			String redirect = text(item, "redirect_purchase_url");
-			if (id != null && target.equals(redirect)) {
-				return java.util.Optional.of(new WhopProduct(id, text(item, "route"), null));
+			for (JsonNode item : data) {
+				if (item == null || !item.isObject()) {
+					continue;
+				}
+				String id = text(item, "id");
+				String redirect = text(item, "redirect_purchase_url");
+				if (id != null && target.equals(redirect)) {
+					return java.util.Optional.of(new WhopProduct(id, text(item, "route"), null));
+				}
 			}
+			JsonNode pageInfo = node.path("page_info");
+			boolean hasNext = pageInfo.path("has_next_page").asBoolean(false);
+			String nextCursor = text(pageInfo, "end_cursor");
+			if (!hasNext || nextCursor == null || nextCursor.equals(cursor)) {
+				break;
+			}
+			cursor = nextCursor;
 		}
 		return java.util.Optional.empty();
 	}

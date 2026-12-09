@@ -182,9 +182,14 @@ public class PocketEvidenceAssembler {
 		if (date != null && !date.isBlank()) {
 			sb.append(" (").append(date).append(")");
 		}
-		sb.append(": \"").append(r.keyword()).append("\" — ")
-				.append(String.format(Locale.US, "%,d", r.activeListingsCount()))
-				.append(" active listings");
+		sb.append(": \"").append(r.keyword()).append("\" — ");
+		if (r.hasRealCount()) {
+			sb.append(String.format(Locale.US, "%,d", r.activeListingsCount()))
+					.append(" active listings");
+		}
+		else {
+			sb.append("sample of ").append(r.effectiveSampledCount()).append(" listings (total unavailable)");
+		}
 		if (r.medianPrice() != null) {
 			sb.append(", median ").append(MarketResearchPack.formatPrice(r.medianPrice(), r.currency()));
 			if (r.minPrice() != null && r.maxPrice() != null) {
@@ -208,8 +213,8 @@ public class PocketEvidenceAssembler {
 		if (r.totalResults() > 0) {
 			sb.append("~").append(String.format(Locale.US, "%,d", r.totalResults())).append(" results");
 		}
-		else if (r.topTitles() != null && !r.topTitles().isEmpty()) {
-			sb.append("organic results found");
+		else if (r.effectiveOrganicCount() > 0) {
+			sb.append(r.effectiveOrganicCount()).append(" organic results on page 1");
 		}
 		else {
 			sb.append("related searches found");
@@ -227,7 +232,12 @@ public class PocketEvidenceAssembler {
 		if (date != null && !date.isBlank()) {
 			sb.append(" (").append(date).append(")");
 		}
-		sb.append(": \"").append(r.keyword()).append("\" — avg ")
+		sb.append(": \"").append(r.keyword()).append("\" — ");
+		if (r.insufficientData()) {
+			sb.append("not enough search volume");
+			return sb.toString();
+		}
+		sb.append("avg ")
 				.append(r.avgInterest()).append("/100, latest ")
 				.append(r.latestInterest()).append("/100, peak ")
 				.append(r.peakInterest()).append("/100");

@@ -68,6 +68,9 @@ public class RelayWhopWebhookService {
 	private void recordPayment(RelayServiceConnection connection, JsonNode payment) {
 		String paymentId = text(payment, "id");
 		String externalProductId = text(payment, "product_id");
+		if (externalProductId == null) {
+			externalProductId = text(payment.path("product"), "id");
+		}
 		if (paymentId == null || externalProductId == null) {
 			return;
 		}

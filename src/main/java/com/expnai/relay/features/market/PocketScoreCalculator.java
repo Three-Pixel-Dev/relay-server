@@ -53,6 +53,10 @@ public class PocketScoreCalculator {
 		int[] worse = new int[n];
 		int[] power = new int[n];
 		int[] speed = new int[n];
+		boolean[] painDataDriven = new boolean[n];
+		boolean[] worseDataDriven = new boolean[n];
+		boolean[] powerDataDriven = new boolean[n];
+		boolean[] speedDataDriven = new boolean[n];
 		String[] painWhy = new String[n];
 		String[] worseWhy = new String[n];
 		String[] powerWhy = new String[n];
@@ -67,22 +71,29 @@ public class PocketScoreCalculator {
 			EtsyKeywordResult etsy = pickEtsyForPocket(safePack.etsyResults(), pocketText, i);
 			GoogleSearchResult google = pickGoogleForPocket(safePack.googleResults(), pocketText, i);
 			GoogleTrendsResult trends = pickTrendsForPocket(safePack.trendsResults(), pocketText, i);
+			boolean etsyHasRealCount = etsy != null && etsy.hasRealCount();
+			boolean trendsUsable = trends != null && !trends.insufficientData();
 
 			// 1. Pain (buyer urgency & active search demand)
 			int rawPain = 46;
-			if (etsy != null) {
+			if (etsyHasRealCount) {
 				int listings = Math.max(0, etsy.activeListingsCount());
 				// log10(1)=0 -> +0, log10(10)=1 -> +10, log10(100)=2 -> +20, log10(1000)=3 -> +30, log10(10000)=4 -> +40
 				rawPain = 38 + (int) Math.round(Math.log10(listings + 1.0) * 10.5);
 				if (google != null && google.totalResults() > 100_000) {
 					rawPain += 5;
 				}
+				painDataDriven[i] = true;
 				painWhy[i] = String.format(Locale.US, "%,d", listings)
 						+ " active Etsy listings for \"" + etsy.keyword() + "\" indicate active buyer demand.";
 			}
 			else if (google != null) {
 				rawPain = 54 + (google.totalResults() > 500_000 ? 12 : 4);
 				painWhy[i] = "Google Search demand for \"" + google.keyword() + "\" supports active problem searches.";
+			}
+			else if (etsy != null) {
+				painWhy[i] = "Estimated from your sources — Etsy sample of " + etsy.effectiveSampledCount()
+						+ " listings has no total listing count.";
 			}
 			else {
 				painWhy[i] = "Estimated from your sources — Etsy and Google demand data unavailable.";
@@ -95,24 +106,29 @@ public class PocketScoreCalculator {
 
 			// 2. Worse (cost of inaction / momentum)
 			int rawWorse;
-			if (trends != null) {
+			if (trendsUsable) {
 				String dir = trends.trendDirection() != null ? trends.trendDirection().toLowerCase(Locale.ROOT) : "";
 				int base = dir.contains("rising") ? 76 : (dir.contains("declining") ? 42 : 58);
 				int delta = (trends.latestInterest() - trends.avgInterest()) / 4;
 				rawWorse = base + delta;
+				worseDataDriven[i] = true;
 				worseWhy[i] = "Google Trends for \"" + trends.keyword() + "\" is "
 						+ (dir.isBlank() ? "steady" : dir) + " (latest " + trends.latestInterest()
 						+ "/100 vs avg " + trends.avgInterest() + "/100).";
 			}
-			else if (etsy != null) {
+			else if (etsyHasRealCount) {
 				int listings = Math.max(0, etsy.activeListingsCount());
 				rawWorse = 42 + (int) Math.round(Math.log10(listings + 1.0) * 6.0) + (urgencySignal(pocket.prob()) / 2);
 				rawWorse = Math.min(rawWorse, 68);
-				worseWhy[i] = "Trends data unavailable — score uses Etsy competition and your sources only.";
+				worseWhy[i] = (trends != null && trends.insufficientData())
+						? "Google Trends: not enough search volume — score uses Etsy competition and your sources only."
+						: "Trends data unavailable — score uses Etsy competition and your sources only.";
 			}
 			else {
 				rawWorse = Math.min(58, 44 + urgencySignal(pocket.prob()));
-				worseWhy[i] = "Trends data unavailable — estimated from your sources only.";
+				worseWhy[i] = (trends != null && trends.insufficientData())
+						? "Google Trends: not enough search volume — estimated from your sources only."
+						: "Trends data unavailable — estimated from your sources only.";
 			}
 			worse[i] = clamp(rawWorse);
 
@@ -120,16 +136,21 @@ public class PocketScoreCalculator {
 			int rawPower;
 			if (etsy != null && etsy.medianPrice() != null) {
 				double median = etsy.medianPrice().doubleValue();
-				// $5 -> ~45, $12 -> ~59, $20 -> ~70, $30 -> ~80, $45+ -> ~88
+				// $5 -> ~50, $12 -> ~60, $20 -> ~69, $30 -> ~78, $45+ -> ~88
 				rawPower = 30 + (int) Math.round(Math.min(58.0, Math.sqrt(Math.max(0.0, median)) * 8.8));
+				boolean spreadBonusApplied = false;
 				if (etsy.maxPrice() != null && etsy.minPrice() != null) {
 					BigDecimal spread = etsy.maxPrice().subtract(etsy.minPrice());
 					if (spread.doubleValue() >= 25.0) {
 						rawPower += 4;
+						spreadBonusApplied = true;
 					}
 				}
+				powerDataDriven[i] = true;
 				powerWhy[i] = "Etsy median price " + MarketResearchPack.formatPrice(etsy.medianPrice(), etsy.currency())
-						+ " for \"" + etsy.keyword() + "\" shows buyers already pay in this niche.";
+						+ " for \"" + etsy.keyword() + "\""
+						+ (spreadBonusApplied ? " (+4 wide price spread)" : "")
+						+ " shows buyers already pay in this niche.";
 			}
 			else {
 				rawPower = pocket.grounded() ? 54 : 46;
@@ -139,7 +160,7 @@ public class PocketScoreCalculator {
 
 			// 4. Speed (how quickly buyers see a tangible win & creator can break in)
 			int rawSpeed = pocket.grounded() ? 64 : 52;
-			if (etsy != null) {
+			if (etsyHasRealCount) {
 				int listings = Math.max(0, etsy.activeListingsCount());
 				if (listings < 300) {
 					rawSpeed += 12;
@@ -150,25 +171,29 @@ public class PocketScoreCalculator {
 				else if (listings > 10_000) {
 					rawSpeed -= 8;
 				}
+				speedDataDriven[i] = true;
 			}
-			if (trends != null && trends.trendDirection() != null
+			if (trendsUsable && trends.trendDirection() != null
 					&& trends.trendDirection().toLowerCase(Locale.ROOT).contains("rising")) {
 				rawSpeed += 8;
+				speedDataDriven[i] = true;
 			}
 			if (missingGoogleAndTrends) {
 				rawSpeed = Math.min(rawSpeed, 74);
-				speedWhy[i] = hasEtsy
+				speedWhy[i] = etsyHasRealCount
 						? "Etsy + your sources only — lower competition and source grounding speed up delivery."
 						: "Estimated from your sources only (Google Search and Trends unavailable).";
 			}
 			else {
 				speedWhy[i] = (pocket.grounded() ? "Grounded in your sources" : "New angle")
-						+ (etsy != null ? " with " + String.format(Locale.US, "%,d", etsy.activeListingsCount()) + " competing Etsy listings." : ".");
+						+ (etsyHasRealCount
+								? " with " + String.format(Locale.US, "%,d", etsy.activeListingsCount()) + " competing Etsy listings."
+								: (etsy != null ? " (Etsy listing total unavailable)." : "."));
 			}
 			speed[i] = clamp(rawSpeed);
 		}
 
-		// Enforce meaningful spread across pockets so they do not cluster in a flat 76-90 band
+		// Enforce meaningful spread across pockets on model-judged dimensions only (never distort direct data scores like Power)
 		if (n >= 2) {
 			List<Integer> order = new ArrayList<>(n);
 			for (int i = 0; i < n; i++) {
@@ -188,10 +213,18 @@ public class PocketScoreCalculator {
 				for (int rank = 0; rank < n; rank++) {
 					int idx = order.get(rank);
 					int offset = rankOffsets[rank];
-					pain[idx] = clamp(pain[idx] + offset);
-					worse[idx] = clamp(missingGoogleAndTrends ? Math.min(68, worse[idx] + offset) : worse[idx] + offset);
-					power[idx] = clamp(power[idx] + offset);
-					speed[idx] = clamp(missingGoogleAndTrends ? Math.min(74, speed[idx] + offset) : speed[idx] + offset);
+					if (!painDataDriven[idx]) {
+						pain[idx] = clamp(pain[idx] + offset);
+					}
+					if (!worseDataDriven[idx]) {
+						worse[idx] = clamp(missingGoogleAndTrends ? Math.min(68, worse[idx] + offset) : worse[idx] + offset);
+					}
+					if (!powerDataDriven[idx]) {
+						power[idx] = clamp(power[idx] + offset);
+					}
+					if (!speedDataDriven[idx]) {
+						speed[idx] = clamp(missingGoogleAndTrends ? Math.min(74, speed[idx] + offset) : speed[idx] + offset);
+					}
 				}
 			}
 		}

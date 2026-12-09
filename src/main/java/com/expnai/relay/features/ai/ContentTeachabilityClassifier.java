@@ -84,7 +84,7 @@ public class ContentTeachabilityClassifier {
 			List<RelayPassage> passages) {
 		StringBuilder sb = new StringBuilder();
 		sb.append("""
-				You are a source content gate classifier for Relay, a platform that turns a creator's real content (stories, fiction, graded readers, sermons, transcripts, guides, notes, or domain knowledge) into a paid digital product.
+				You are a source content gate classifier for RelayGuy, a platform that turns a creator's real content (stories, fiction, graded readers, sermons, transcripts, guides, notes, or domain knowledge) into a paid digital product.
 				Set "teachable" to false ONLY for non-content administrative or transactional records: invoices, receipts, CVs/resumes, billing/bank/tax statements, purchase orders, raw logs, or empty boilerplate.
 				Set "teachable" to true and "contentType" to "content" for ALL real prose or creative/teaching material — including stories, fiction, beginner/graded readers, sermons, speeches, transcripts, guides, workbooks, and entertainment with real prose.
 				Return ONLY valid JSON matching this exact schema:

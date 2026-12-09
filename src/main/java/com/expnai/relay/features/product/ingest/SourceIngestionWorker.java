@@ -909,6 +909,16 @@ public class SourceIngestionWorker {
 			int nextOf = next.indexOf(" of ");
 			return prevOf > 0 && nextOf > 0 && previous.substring(prevOf).equals(next.substring(nextOf));
 		}
+		boolean prevVideo = previous.contains(": video ") || previous.startsWith("Transcribing audio from ");
+		boolean nextVideo = next.contains(": video ") || next.startsWith("Transcribing audio from ");
+		if (prevVideo && nextVideo) {
+			if (previous.contains(": video ") && next.contains(": video ")) {
+				int prevColon = previous.indexOf(": video ");
+				int nextColon = next.indexOf(": video ");
+				return previous.substring(0, prevColon).equals(next.substring(0, nextColon));
+			}
+			return true;
+		}
 		if (previous.contains(": transcribing audio for video ") && next.contains(": transcribing audio for video ")) {
 			int prevColon = previous.indexOf(": transcribing audio for video ");
 			int nextColon = next.indexOf(": transcribing audio for video ");

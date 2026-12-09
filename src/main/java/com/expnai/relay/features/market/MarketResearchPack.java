@@ -20,15 +20,42 @@ public record MarketResearchPack(
 ) {
 	public record EtsyKeywordResult(
 			String keyword,
-			int activeListingsCount,
+			Integer activeListingsCount,
 			BigDecimal medianPrice,
 			BigDecimal minPrice,
 			BigDecimal maxPrice,
 			String currency,
 			List<String> sampleTitles,
 			String queriedAt,
-			String source
+			String source,
+			boolean sampled,
+			int sampledCount
 	) {
+		public EtsyKeywordResult(
+				String keyword,
+				int activeListingsCount,
+				BigDecimal medianPrice,
+				BigDecimal minPrice,
+				BigDecimal maxPrice,
+				String currency,
+				List<String> sampleTitles,
+				String queriedAt,
+				String source) {
+			this(keyword, activeListingsCount, medianPrice, minPrice, maxPrice, currency, sampleTitles, queriedAt, source,
+					false, 0);
+		}
+
+		public boolean hasRealCount() {
+			return !sampled && activeListingsCount != null && activeListingsCount >= 0;
+		}
+
+		public int effectiveSampledCount() {
+			if (sampledCount > 0) {
+				return sampledCount;
+			}
+			return sampleTitles != null && !sampleTitles.isEmpty() ? sampleTitles.size() : 0;
+		}
+
 		public String sourceLabel() {
 			return "Etsy";
 		}
@@ -39,8 +66,22 @@ public record MarketResearchPack(
 			long totalResults,
 			List<String> topTitles,
 			List<String> relatedQueries,
-			String queriedAt
+			String queriedAt,
+			int organicCount
 	) {
+		public GoogleSearchResult(
+				String keyword,
+				long totalResults,
+				List<String> topTitles,
+				List<String> relatedQueries,
+				String queriedAt) {
+			this(keyword, totalResults, topTitles, relatedQueries, queriedAt,
+					topTitles != null ? topTitles.size() : 0);
+		}
+
+		public int effectiveOrganicCount() {
+			return organicCount > 0 ? organicCount : (topTitles != null ? topTitles.size() : 0);
+		}
 	}
 
 	public record GoogleTrendsResult(
@@ -50,8 +91,19 @@ public record MarketResearchPack(
 			int peakInterest,
 			String trendDirection,
 			String dateRange,
-			String queriedAt
+			String queriedAt,
+			boolean insufficientData
 	) {
+		public GoogleTrendsResult(
+				String keyword,
+				int avgInterest,
+				int latestInterest,
+				int peakInterest,
+				String trendDirection,
+				String dateRange,
+				String queriedAt) {
+			this(keyword, avgInterest, latestInterest, peakInterest, trendDirection, dateRange, queriedAt, false);
+		}
 	}
 
 	public boolean hasEtsy() {
@@ -146,8 +198,13 @@ public record MarketResearchPack(
 			sb.append("=== ETSY MARKETPLACE (Active Listings & Prices) ===\n");
 			for (EtsyKeywordResult r : etsyResults) {
 				sb.append("- ").append(r.sourceLabel()).append(" (").append(r.queriedAt()).append(") keyword \"")
-						.append(r.keyword()).append("\": ")
-						.append(r.activeListingsCount()).append(" active listings");
+						.append(r.keyword()).append("\": ");
+				if (r.hasRealCount()) {
+					sb.append(r.activeListingsCount()).append(" active listings");
+				}
+				else {
+					sb.append("sample of ").append(r.effectiveSampledCount()).append(" listings (total unavailable)");
+				}
 				if (r.medianPrice() != null) {
 					sb.append(", median price ").append(formatPrice(r.medianPrice(), r.currency()));
 					if (r.minPrice() != null && r.maxPrice() != null) {
@@ -170,8 +227,8 @@ public record MarketResearchPack(
 				if (r.totalResults() > 0) {
 					sb.append("~").append(String.format("%,d", r.totalResults())).append(" results");
 				}
-				else if (r.topTitles() != null && !r.topTitles().isEmpty()) {
-					sb.append("organic results found");
+				else if (r.effectiveOrganicCount() > 0) {
+					sb.append(r.effectiveOrganicCount()).append(" organic results on page 1");
 				}
 				else {
 					sb.append("related searches found");
@@ -192,10 +249,16 @@ public record MarketResearchPack(
 			for (GoogleTrendsResult r : trendsResults) {
 				sb.append("- Google Trends (").append(r.queriedAt())
 						.append(r.dateRange() != null && !r.dateRange().isBlank() ? ", " + r.dateRange() : "")
-						.append(") keyword \"").append(r.keyword()).append("\": relative interest avg ")
-						.append(r.avgInterest()).append("/100, latest ").append(r.latestInterest())
-						.append("/100, peak ").append(r.peakInterest()).append("/100 (")
-						.append(r.trendDirection()).append(")\n");
+						.append(") keyword \"").append(r.keyword()).append("\": ");
+				if (r.insufficientData()) {
+					sb.append("not enough search volume\n");
+				}
+				else {
+					sb.append("relative interest avg ")
+							.append(r.avgInterest()).append("/100, latest ").append(r.latestInterest())
+							.append("/100, peak ").append(r.peakInterest()).append("/100 (")
+							.append(r.trendDirection()).append(")\n");
+				}
 			}
 			sb.append("\n");
 		}

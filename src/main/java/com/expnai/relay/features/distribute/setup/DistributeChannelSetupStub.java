@@ -197,7 +197,7 @@ public class DistributeChannelSetupStub {
 		settings.put("discovery", true);
 		settings.put("discoveryQueuedAt", Instant.now().toString());
 		settings.put("productId", product.getId());
-		settings.put("note", "Ready for Relay weekly discovery. Approve a week to feature + blast.");
+		settings.put("note", "Ready for RelayGuy weekly discovery. Approve a week to feature + blast.");
 	}
 
 	private void setupAffiliates(RelayProduct product, Map<String, Object> settings) {
@@ -238,7 +238,7 @@ public class DistributeChannelSetupStub {
 					.filter(b -> name.equalsIgnoreCase(b.name()))
 					.findFirst();
 			Board board = match.orElseGet(() -> pinterestApiClient.createBoard(
-					access, name, "Relay distribute boards for " + productLabel(product)));
+					access, name, "RelayGuy distribute boards for " + productLabel(product)));
 			boards.add(Map.of("id", board.id() != null ? board.id() : "", "name", board.name() != null ? board.name() : name));
 		}
 		settings.put("status", "ready");
@@ -293,7 +293,7 @@ public class DistributeChannelSetupStub {
 			campaignId = pinterestApiClient.createCappedCampaign(
 					access,
 					adAccountId,
-					"Relay paid test — " + productLabel(product),
+					"RelayGuy paid test — " + productLabel(product),
 					daily,
 					lifetime);
 		}
@@ -308,7 +308,7 @@ public class DistributeChannelSetupStub {
 		settings.put("spentMicros", 0);
 		settings.put("hardStopped", false);
 		settings.put("note", campaignId != null
-				? "Pinterest campaign created PAUSED with $5/day and $50 lifetime caps. First weekly approve activates it; Relay pauses at $50."
+				? "Pinterest campaign created PAUSED with $5/day and $50 lifetime caps. First weekly approve activates it; RelayGuy pauses at $50."
 				: "Budget caps recorded ($5/day, $50 hard stop). Connect a Pinterest ad account with billing to create the remote campaign.");
 	}
 

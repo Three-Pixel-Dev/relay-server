@@ -25,7 +25,7 @@ import lombok.RequiredArgsConstructor;
 public class MarketplaceKeywordCache {
 
 	private static final Logger log = LoggerFactory.getLogger(MarketplaceKeywordCache.class);
-	private static final String KEY_PREFIX = "relay:market:etsy:";
+	private static final String KEY_PREFIX = "relay:market:etsy:v2:";
 
 	private final StringRedisTemplate redisTemplate;
 	private final ObjectMapper objectMapper;
@@ -45,8 +45,11 @@ public class MarketplaceKeywordCache {
 				return Optional.empty();
 			}
 			EtsyKeywordResult result = objectMapper.readValue(raw, EtsyKeywordResult.class);
+			Object loggedCount = (result != null && result.activeListingsCount() != null)
+					? result.activeListingsCount()
+					: (result != null ? "sampled(" + result.effectiveSampledCount() + ")" : 0);
 			RelayTrace.scrape("cache HIT key={} listings={} medianPrice={}",
-					key, result != null ? result.activeListingsCount() : 0, result != null ? result.medianPrice() : null);
+					key, loggedCount, result != null ? result.medianPrice() : null);
 			return Optional.ofNullable(result);
 		}
 		catch (Exception ex) {

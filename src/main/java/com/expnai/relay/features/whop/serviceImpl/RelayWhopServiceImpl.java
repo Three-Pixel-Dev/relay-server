@@ -131,7 +131,7 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 			}
 			String token = randomToken();
 			WhopWebhook webhook = whopApiClient.createWebhook(
-					key, baseUrl + "/api/webhooks/whop/" + token, "Relay sales", WEBHOOK_EVENTS);
+					key, baseUrl + "/api/webhooks/whop/" + token, "RelayGuy sales", WEBHOOK_EVENTS);
 			connection.setWebhookToken(token);
 			connection.setWebhookExternalId(webhook.id());
 			connection.setEncryptedWebhookSecret(credentialEncryptionService.encrypt(webhook.secret()));
@@ -253,6 +253,7 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 					gallery);
 
 			String externalProductId = plan.externalProductId();
+			String productRoute = null;
 			Boolean affiliateVerified;
 			if (externalProductId == null) {
 				// If an earlier attempt crashed after Whop created the product but before Relay saved
@@ -263,19 +264,25 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 				if (adopted.isPresent()) {
 					externalProductId = adopted.get().id();
 					WhopProduct synced = whopApiClient.updateProduct(plan.apiKey(), externalProductId, productRequest);
+					productRoute = synced.route() != null && !synced.route().isBlank() ? synced.route() : adopted.get().route();
 					affiliateVerified = synced.affiliateVerified();
 				}
 				else {
 					WhopProduct created = whopApiClient.createProduct(plan.apiKey(), productRequest);
 					externalProductId = created.id();
+					productRoute = created.route();
 					affiliateVerified = created.affiliateVerified();
 				}
 				String savedProductId = externalProductId;
+				String savedRoute = normalizeRoute(productRoute);
 				Boolean savedVerified = affiliateVerified;
 				Long rowId = plan.whopRowId();
 				transactionTemplate.executeWithoutResult(status -> {
 					RelayWhopProduct row = whopProductRepository.findById(rowId).orElseThrow();
 					row.setExternalProductId(savedProductId);
+					if (savedRoute != null) {
+						row.setProductRoute(savedRoute);
+					}
 					row.setAffiliateVerified(savedVerified);
 					row.setLastPublishError(null);
 					whopProductRepository.save(row);
@@ -284,11 +291,15 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 			else {
 				// Retry after incomplete setup: sync the existing Whop product without creating a duplicate.
 				WhopProduct updated = whopApiClient.updateProduct(plan.apiKey(), externalProductId, productRequest);
+				String savedRoute = normalizeRoute(updated.route());
 				affiliateVerified = updated.affiliateVerified();
 				Boolean savedVerified = affiliateVerified;
 				Long rowId = plan.whopRowId();
 				transactionTemplate.executeWithoutResult(status -> {
 					RelayWhopProduct row = whopProductRepository.findById(rowId).orElseThrow();
+					if (savedRoute != null) {
+						row.setProductRoute(savedRoute);
+					}
 					row.setAffiliateVerified(savedVerified);
 					whopProductRepository.save(row);
 				});
@@ -603,7 +614,7 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 		message.setWho(RelayThreadWho.RELAY);
 		message.setText(stageChanged
 				? "Live on Whop. Checkout link: " + whopPlan.purchaseUrl()
-						+ ". Next: **Distribute**. Relay runs the channels that bring people; you approve once a week."
+						+ ". Next: **Distribute**. RelayGuy runs the channels that bring people; you approve once a week."
 				: "Live on Whop. Checkout link: " + whopPlan.purchaseUrl());
 		threadMessageRepository.save(message);
 
@@ -633,6 +644,17 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 		catch (RuntimeException ex) {
 			log.warn("Could not persist Whop publish error for row {}", whopRowId);
 		}
+	}
+
+	private static String normalizeRoute(String route) {
+		if (route == null || route.isBlank()) {
+			return null;
+		}
+		String trimmed = route.trim();
+		while (trimmed.startsWith("/")) {
+			trimmed = trimmed.substring(1);
+		}
+		return trimmed.isEmpty() ? null : trimmed;
 	}
 
 	private boolean ensureDistributeStage(Long productId) {
@@ -665,7 +687,7 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 			title = product.getName();
 		}
 		if (title == null || title.isBlank()) {
-			title = "Relay product";
+			title = "RelayGuy product";
 		}
 		return WhopListingContentBuilder.clamp(title, 80);
 	}

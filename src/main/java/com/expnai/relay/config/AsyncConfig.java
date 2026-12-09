@@ -27,6 +27,18 @@ public class AsyncConfig {
 		return executor;
 	}
 
+	/** Small pool for best-effort lookups that must never run inside a request's DB transaction. */
+	@Bean(name = "relayBackgroundLookupExecutor")
+	public Executor relayBackgroundLookupExecutor() {
+		ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+		executor.setCorePoolSize(1);
+		executor.setMaxPoolSize(2);
+		executor.setQueueCapacity(100);
+		executor.setThreadNamePrefix("relay-lookup-");
+		executor.initialize();
+		return executor;
+	}
+
 	@Bean
 	@ConditionalOnMissingBean(ObjectMapper.class)
 	public ObjectMapper objectMapper() {

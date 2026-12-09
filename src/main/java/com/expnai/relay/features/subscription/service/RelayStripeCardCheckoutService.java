@@ -59,12 +59,12 @@ public class RelayStripeCardCheckoutService {
 		applyApiKey();
 		BigDecimal price = priceFor(plan);
 		long amountMinor = toMinorUnits(price);
-		String planName = plan == RelaySubscriptionPlan.YEARLY ? "Relay Yearly" : "Relay 6 months";
+		String planName = plan == RelaySubscriptionPlan.YEARLY ? "RelayGuy Yearly" : "RelayGuy 6 months";
 		try {
 			SessionCreateParams.LineItem.PriceData.ProductData product =
 					SessionCreateParams.LineItem.PriceData.ProductData.builder()
 							.setName(planName)
-							.setDescription("Relay subscription — no trial. Card payment only.")
+							.setDescription("RelayGuy subscription — no trial. Card payment only.")
 							.build();
 			SessionCreateParams.LineItem.PriceData priceData =
 					SessionCreateParams.LineItem.PriceData.builder()
@@ -142,7 +142,7 @@ public class RelayStripeCardCheckoutService {
 		}
 		Map<String, String> metadata = session.getMetadata();
 		if (metadata == null) {
-			throw new BusinessRuleException("Checkout session is missing Relay metadata.");
+			throw new BusinessRuleException("Checkout session is missing RelayGuy metadata.");
 		}
 		String userIdRaw = metadata.get("user_id");
 		String planRaw = metadata.get("plan");

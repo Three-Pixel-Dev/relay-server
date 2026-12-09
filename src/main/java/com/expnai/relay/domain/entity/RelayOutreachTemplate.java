@@ -38,4 +38,7 @@ public class RelayOutreachTemplate extends MasterEntity {
 
 	@Column(name = "daily_cap")
 	private Integer dailyCap;
+
+	@Column(name = "postal_address", length = 500)
+	private String postalAddress;
 }

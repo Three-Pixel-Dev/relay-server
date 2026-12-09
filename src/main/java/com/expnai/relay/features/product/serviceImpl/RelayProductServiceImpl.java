@@ -222,7 +222,7 @@ public class RelayProductServiceImpl implements RelayProductService {
 			product.setStepStatus("todo");
 			saveThreadMessage(product, RelayThreadWho.RELAY,
 					"Next: **Profitable pockets**. "
-							+ formatEstimateSentence(aiPricingService.estimatePocketsUsd(), ", a minute."));
+							+ formatEstimateSentence(aiPricingService.estimatePocketsUsd(), ", about 5–10 minutes."));
 		}
 
 		product = productRepository.save(product);
@@ -478,7 +478,7 @@ public class RelayProductServiceImpl implements RelayProductService {
 			product = productRepository.save(product);
 			saveThreadMessage(product, RelayThreadWho.RELAY,
 					"Next: **Profitable pockets**. "
-							+ formatEstimateSentence(aiPricingService.estimatePocketsUsd(), ", a minute."));
+							+ formatEstimateSentence(aiPricingService.estimatePocketsUsd(), ", about 5–10 minutes."));
 			return ApiResponse.ok("Step 0 completed", toResponse(product));
 		}
 
@@ -874,7 +874,7 @@ public class RelayProductServiceImpl implements RelayProductService {
 			product = productRepository.save(product);
 			saveThreadMessage(product, RelayThreadWho.RELAY,
 					"Next: **Profitable pockets**. "
-							+ formatEstimateSentence(aiPricingService.estimatePocketsUsd(), ", a minute."));
+							+ formatEstimateSentence(aiPricingService.estimatePocketsUsd(), ", about 5–10 minutes."));
 		}
 		else if (product.getBuildStep() == 3) {
 			List<RelaySection> sections = sectionRepository.findByProductIdOrderBySortOrderAscIdAsc(productId);

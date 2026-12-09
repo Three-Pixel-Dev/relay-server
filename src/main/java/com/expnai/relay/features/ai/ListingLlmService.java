@@ -86,7 +86,7 @@ public class ListingLlmService {
 			PriceBand band) {
 		StringBuilder sb = new StringBuilder();
 		sb.append("""
-				You are Relay, writing high-converting Whop storefront listing copy for a digital product.
+				You are RelayGuy, writing high-converting Whop storefront listing copy for a digital product.
 				Return ONLY valid JSON with this exact schema:
 				{
 				  "title": "Crisp storefront product title (<= 80 characters, clear buyer benefit)",
@@ -287,7 +287,7 @@ public class ListingLlmService {
 		payload.put("model", OPENAI_MODEL);
 		payload.put("response_format", Map.of("type", "json_object"));
 		payload.put("messages", List.of(
-				Map.of("role", "system", "content", "You are Relay. Respond only with valid JSON."),
+				Map.of("role", "system", "content", "You are RelayGuy. Respond only with valid JSON."),
 				Map.of("role", "user", "content", prompt)));
 
 		HttpRequest req = HttpRequest.newBuilder()

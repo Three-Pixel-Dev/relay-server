@@ -124,7 +124,7 @@ public class PocketLlmService {
 		boolean hasProfile = profile != null;
 		StringBuilder sb = new StringBuilder();
 		sb.append("""
-				You are Relay, a digital product strategist.
+				You are RelayGuy, a digital product strategist.
 				Your job is to propose EXACTLY 4 profitable digital product pockets based on the user's context, their source summary (if provided), and the REAL market research pack below.
 
 				STRICT RULES:
@@ -343,7 +343,7 @@ public class PocketLlmService {
 			payload.put("model", OPENAI_MODEL);
 			payload.put("response_format", Map.of("type", "json_object"));
 			payload.put("messages", List.of(
-					Map.of("role", "system", "content", "You are Relay. Respond only with valid JSON."),
+					Map.of("role", "system", "content", "You are RelayGuy. Respond only with valid JSON."),
 					Map.of("role", "user", "content", prompt)));
 
 			HttpRequest request = HttpRequest.newBuilder()

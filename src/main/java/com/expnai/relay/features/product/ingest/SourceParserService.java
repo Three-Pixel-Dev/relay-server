@@ -14,8 +14,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
@@ -24,7 +27,17 @@ import java.util.regex.Pattern;
 import javax.imageio.ImageIO;
 
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.contentstream.operator.Operator;
+import org.apache.pdfbox.contentstream.operator.OperatorName;
+import org.apache.pdfbox.cos.COSBase;
+import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.pdfparser.PDFStreamParser;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDResources;
+import org.apache.pdfbox.pdmodel.graphics.PDXObject;
+import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
+import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.rendering.PDFRenderer;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
@@ -66,7 +79,8 @@ public class SourceParserService {
 	private static final int CHUNK_TARGET_CHARS = 2200; // ~550 tokens
 	private static final int CHUNK_OVERLAP_CHARS = 220;
 	private static final int MAX_YOUTUBE_VIDEOS = 30;
-	private static final int YOUTUBE_CAPTIONS_MIN_WORDS = 500;
+	private static final int YOUTUBE_CAPTIONS_MIN_WORDS = 60;
+	private static final int DEFAULT_CHANNEL_MAX_TRANSCRIBE_VIDEOS = 10;
 	private static final int MIN_USABLE_TEXT_CHARS = 40;
 	static final int DEFAULT_SINGLE_VIDEO_MAX_DURATION_SECONDS = 3600;
 	static final int DEFAULT_CHANNEL_VIDEO_MAX_DURATION_SECONDS = 1800;
@@ -101,8 +115,8 @@ public class SourceParserService {
 	@Value("${youtube.api.key:}")
 	private String youtubeApiKey;
 
-	@Value("${relay.youtube.channel-max-transcribe-videos:30}")
-	private int channelMaxTranscribeVideos = MAX_YOUTUBE_VIDEOS;
+	@Value("${relay.youtube.channel-max-transcribe-videos:10}")
+	private int channelMaxTranscribeVideos = DEFAULT_CHANNEL_MAX_TRANSCRIBE_VIDEOS;
 
 	@Value("${relay.youtube.bot-block-abort-threshold:3}")
 	private int botBlockAbortThreshold = DEFAULT_BOT_BLOCK_ABORT_THRESHOLD;
@@ -431,7 +445,10 @@ public class SourceParserService {
 			Long productId) throws IOException {
 		List<PassageChunk> chunks = new ArrayList<>();
 		boolean missingKeyForOcr = false;
+		int skippedScannedPagesNoKey = 0;
 		int ocrPagesDone = 0;
+		int ocrPagesFailed = 0;
+		String lastOcrError = null;
 		boolean announcedOcrCap = false;
 
 		try (PDDocument doc = Loader.loadPDF(path.toFile())) {
@@ -443,7 +460,7 @@ public class SourceParserService {
 				stripper.setEndPage(page);
 				String pageText = normalizeWhitespace(stripper.getText(doc));
 
-				if (pageText.length() < PDF_OCR_MIN_CHARS) {
+				if (pageText.length() < PDF_OCR_MIN_CHARS && pdfPageHasImages(doc.getPage(page - 1))) {
 					if (ocrPagesDone >= PDF_OCR_MAX_PAGES) {
 						if (!announcedOcrCap) {
 							announcedOcrCap = true;
@@ -458,6 +475,7 @@ public class SourceParserService {
 					}
 					else if (chatApiKey == null || chatApiKey.isBlank()) {
 						missingKeyForOcr = true;
+						skippedScannedPagesNoKey++;
 					}
 					else {
 						if (progressCallback != null) {
@@ -480,6 +498,8 @@ public class SourceParserService {
 						}
 						catch (Exception ocrEx) {
 							ocrPagesDone++;
+							ocrPagesFailed++;
+							lastOcrError = ocrEx.getMessage();
 							log.warn("Gemini OCR failed on page {}/{} of {}: {}",
 									page, totalPages, sourceName, ocrEx.getMessage());
 						}
@@ -500,9 +520,105 @@ public class SourceParserService {
 				throw new IllegalArgumentException(
 						"Scanned PDF " + sourceName + " requires a Google Gemini API key (AIza…) for OCR.");
 			}
+			if (ocrPagesFailed > 0) {
+				throw new IllegalArgumentException("Couldn't read the scanned pages of " + sourceName
+						+ ": the AI text reader failed" + friendlyOcrReason(lastOcrError)
+						+ ". Check your Google Gemini API key and quota, then try again.");
+			}
 			throw new IllegalArgumentException("No extractable text found in PDF " + sourceName);
 		}
+		if (ocrPagesFailed > 0 && progressCallback != null) {
+			progressCallback.accept("Couldn't read " + ocrPagesFailed + " scanned page(s) in " + sourceName
+					+ friendlyOcrReason(lastOcrError) + "; kept the rest of the document.");
+		}
+		if (skippedScannedPagesNoKey > 0 && progressCallback != null) {
+			progressCallback.accept("Skipped OCR on " + skippedScannedPagesNoKey
+					+ " scanned page(s) in " + sourceName
+					+ " — connect a Google Gemini API key to read scanned pages.");
+		}
 		return chunks;
+	}
+
+	private static String friendlyOcrReason(String error) {
+		if (error == null || error.isBlank()) {
+			return "";
+		}
+		String e = error.toLowerCase(java.util.Locale.ROOT);
+		if (e.contains("api key") || e.contains("api_key") || e.contains("permission") || e.contains("401")
+				|| e.contains("403")) {
+			return " (the Gemini API key was rejected)";
+		}
+		if (e.contains("429") || e.contains("quota") || e.contains("resource_exhausted")) {
+			return " (Gemini quota or rate limit reached)";
+		}
+		return "";
+	}
+
+	private static final int MAX_PDF_XOBJECT_DEPTH = 10;
+
+	/** True when the page draws an image. On a malformed page, assumes yes so a sparse page still gets OCR. */
+	static boolean pdfPageHasImages(PDPage page) {
+		try {
+			return pdfPageHasImagesUnchecked(page);
+		}
+		catch (RuntimeException | StackOverflowError ex) {
+			log.debug("Image detection failed on a PDF page; assuming it may be scanned: {}", ex.toString());
+			return true;
+		}
+	}
+
+	private static boolean pdfPageHasImagesUnchecked(PDPage page) {
+		if (page == null) {
+			return false;
+		}
+		Set<COSBase> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+		if (pdfResourcesHaveImage(page.getResources(), visited, 0)) {
+			return true;
+		}
+		try {
+			PDFStreamParser parser = new PDFStreamParser(page);
+			Object token;
+			while ((token = parser.parseNextToken()) != null) {
+				if (token instanceof Operator op && OperatorName.BEGIN_INLINE_IMAGE.equals(op.getName())) {
+					return true;
+				}
+			}
+		}
+		catch (IOException ignored) {
+		}
+		return false;
+	}
+
+	private static boolean pdfResourcesHaveImage(PDResources resources, Set<COSBase> visited, int depth) {
+		if (resources == null || depth > MAX_PDF_XOBJECT_DEPTH) {
+			return false;
+		}
+		for (COSName name : resources.getXObjectNames()) {
+			try {
+				PDXObject xobj = resources.getXObject(name);
+				if (xobj == null) {
+					continue;
+				}
+				if (xobj instanceof PDImageXObject) {
+					return true;
+				}
+				if (xobj instanceof PDFormXObject form && visited.add(form.getCOSObject())) {
+					if (pdfResourcesHaveImage(form.getResources(), visited, depth + 1)) {
+						return true;
+					}
+					PDFStreamParser parser = new PDFStreamParser(form);
+					Object token;
+					while ((token = parser.parseNextToken()) != null) {
+						if (token instanceof Operator op && OperatorName.BEGIN_INLINE_IMAGE.equals(op.getName())) {
+							return true;
+						}
+					}
+				}
+			}
+			catch (IOException ignored) {
+			}
+		}
+		return false;
 	}
 
 	private List<PassageChunk> parseDocx(Path path, String sourceName) throws IOException {
@@ -858,10 +974,19 @@ public class SourceParserService {
 		}
 		String safeTitle = safeVideoTitle(video);
 		Double resolvedDuration = video.durationSeconds();
+		String watchUrl = "https://www.youtube.com/watch?v=" + video.videoId();
 
-		List<PassageChunk> captionChunks = tagOrigin(
-				fetchTimedCaptions(http, sourceLabel, video, videoIdx),
-				YoutubeSourceCoverage.ORIGIN_YOUTUBE_CAPTIONS);
+		if (progressCallback != null && totalVideos > 0) {
+			progressCallback.accept(sourceLabel + ": video " + videoIdx + " / " + totalVideos + " (captions)");
+		}
+
+		List<PassageChunk> captionChunks = fetchSidecarCaptions(
+				sourceLabel, video, videoIdx, isChannel, watchUrl, cancelledCheck);
+		if (captionChunks.isEmpty()) {
+			captionChunks = tagOrigin(
+					fetchTimedCaptions(http, sourceLabel, video, videoIdx),
+					YoutubeSourceCoverage.ORIGIN_YOUTUBE_CAPTIONS);
+		}
 		int captionWords = countWords(captionChunks);
 		boolean captionsUsable = hasUsableText(captionChunks);
 		boolean captionsSufficient = captionWords >= YOUTUBE_CAPTIONS_MIN_WORDS;
@@ -872,7 +997,7 @@ public class SourceParserService {
 			return new VideoProcessOutcome(VideoOutcomeType.CAPTIONS, captionChunks, resolvedDuration, null, null);
 		}
 
-		// Captions are missing or shorter than 500 words: attempt shared audio extraction + transcription.
+		// Captions are missing or shorter than YOUTUBE_CAPTIONS_MIN_WORDS: attempt shared audio extraction + transcription.
 		String transcriptionFailureReason = null;
 		int maxDurationSec = resolveYoutubeAudioLimitSeconds(isChannel);
 
@@ -900,7 +1025,10 @@ public class SourceParserService {
 		}
 		else {
 			budget.transcribeAttempts++;
-			String watchUrl = "https://www.youtube.com/watch?v=" + video.videoId();
+			if (progressCallback != null && totalVideos > 0) {
+				progressCallback.accept(
+						sourceLabel + ": video " + videoIdx + " / " + totalVideos + " (transcribing audio)");
+			}
 			Path extractedFile = null;
 			Path workDir = null;
 			try {
@@ -941,7 +1069,7 @@ public class SourceParserService {
 						extractedFile,
 						audioTitle + ".mp3",
 						chatApiKey,
-						null,
+						progressCallback,
 						productId,
 						workDir,
 						cancelledCheck,
@@ -1446,9 +1574,36 @@ public class SourceParserService {
 			}
 		}
 		catch (Exception ex) {
-			log.debug("Could not fetch timed captions for video {}: {}", video.videoId(), ex.getMessage());
+			log.warn("Could not fetch timed captions for video {}: {}", video.videoId(), ex.getMessage());
 		}
 
+		return chunks;
+	}
+
+	private List<PassageChunk> fetchSidecarCaptions(
+			String sourceLabel,
+			VideoMeta video,
+			int videoIdx,
+			boolean isChannel,
+			String watchUrl,
+			BooleanSupplier cancelledCheck) {
+		if (videoLinkExtractClient == null || !videoLinkExtractClient.isConfigured()) {
+			return List.of();
+		}
+		VideoLinkExtractClient.ExtractedCaptions extracted = videoLinkExtractClient.fetchCaptions(watchUrl, cancelledCheck);
+		if (extracted == null || extracted.text() == null || extracted.text().isBlank()) {
+			return List.of();
+		}
+		String safeTitle = (extracted.title() != null && !extracted.title().isBlank() && !"Untitled".equals(extracted.title()))
+				? extracted.title().trim()
+				: safeVideoTitle(video);
+		List<String> windows = splitTextIntoWindows(extracted.text());
+		List<PassageChunk> chunks = new ArrayList<>(windows.size());
+		for (int i = 0; i < windows.size(); i++) {
+			String locator = formatYoutubeLocator(
+					sourceLabel, safeTitle, videoIdx, isChannel, "captions, part " + (i + 1));
+			chunks.add(new PassageChunk(windows.get(i), locator, YoutubeSourceCoverage.ORIGIN_YOUTUBE_CAPTIONS));
+		}
 		return chunks;
 	}
 

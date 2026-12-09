@@ -51,6 +51,14 @@ public interface RelayOutreachMessageRepository extends BaseRepository<RelayOutr
 	List<RelayOutreachMessage> findDueFollowUps(@Param("now") Instant now);
 
 	@Query("""
+			select count(m) from RelayOutreachMessage m
+			where m.prospect.user.id = :userId
+			  and m.sendStatus = 'PENDING'
+			  and m.cancelledAt is null
+			""")
+	long countPendingFollowUpsForUser(@Param("userId") Long userId);
+
+	@Query("""
 			select m from RelayOutreachMessage m
 			where m.prospect.id = :prospectId
 			  and m.sendStatus = 'PENDING'
@@ -70,6 +78,20 @@ public interface RelayOutreachMessageRepository extends BaseRepository<RelayOutr
 			order by m.sentAt asc
 			""")
 	List<RelayOutreachMessage> findSmtpAwaitingReply();
+
+	/** SMTP outreach sent since {@code since} to prospects in any status; used to honour late unsubscribes. */
+	@Query("""
+			select m from RelayOutreachMessage m
+			join fetch m.prospect p
+			join fetch p.user
+			where m.sendStatus = 'SENT'
+			  and m.mailbox is null
+			  and m.sentAt is not null
+			  and m.sentAt >= :since
+			  and (m.providerId = 'smtp' or m.providerId like '<%')
+			order by m.sentAt asc
+			""")
+	List<RelayOutreachMessage> findSmtpContactedSince(@Param("since") java.time.Instant since);
 
 	@Query("""
 			select count(m) from RelayOutreachMessage m

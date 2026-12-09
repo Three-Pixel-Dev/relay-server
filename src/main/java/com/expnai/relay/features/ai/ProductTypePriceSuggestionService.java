@@ -265,8 +265,14 @@ public class ProductTypePriceSuggestionService {
 		sb.append("\n=== OBSERVED NICHE MARKETPLACE LISTINGS ===\n");
 		for (EtsyKeywordResult r : marketRows) {
 			sb.append("- ").append(r.sourceLabel())
-					.append(" keyword \"").append(r.keyword()).append("\": ")
-					.append(r.activeListingsCount()).append(" listings, median $")
+					.append(" keyword \"").append(r.keyword()).append("\": ");
+			if (r.hasRealCount()) {
+				sb.append(r.activeListingsCount()).append(" listings");
+			}
+			else {
+				sb.append("sample of ").append(r.effectiveSampledCount()).append(" listings (total unavailable)");
+			}
+			sb.append(", median $")
 					.append(r.medianPrice().setScale(2, RoundingMode.HALF_UP));
 			if (r.minPrice() != null && r.maxPrice() != null) {
 				sb.append(" (range $").append(r.minPrice().setScale(2, RoundingMode.HALF_UP))
@@ -382,7 +388,7 @@ public class ProductTypePriceSuggestionService {
 		payload.put("model", OPENAI_MODEL);
 		payload.put("response_format", Map.of("type", "json_object"));
 		payload.put("messages", List.of(
-				Map.of("role", "system", "content", "You are Relay. Respond only with valid JSON."),
+				Map.of("role", "system", "content", "You are RelayGuy. Respond only with valid JSON."),
 				Map.of("role", "user", "content", prompt)));
 
 		HttpRequest req = HttpRequest.newBuilder()

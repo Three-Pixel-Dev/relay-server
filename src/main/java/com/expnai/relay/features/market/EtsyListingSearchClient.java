@@ -76,8 +76,11 @@ public class EtsyListingSearchClient {
 			}
 
 			JsonNode root = objectMapper.readTree(resp.body());
-			int count = root.path("count").asInt(0);
+			JsonNode countNode = root.path("count");
+			boolean hasRealCount = countNode.isNumber() && countNode.asInt(-1) >= 0;
+			Integer count = hasRealCount ? countNode.asInt() : null;
 			JsonNode results = root.path("results");
+			int sampledSize = results.isArray() ? results.size() : 0;
 
 			List<BigDecimal> prices = new ArrayList<>();
 			List<String> sampleTitles = new ArrayList<>();
@@ -124,8 +127,8 @@ public class EtsyListingSearchClient {
 			}
 
 			String queriedAt = LocalDate.now(ZoneOffset.UTC).toString();
-			RelayTrace.scrape("etsy api done keyword='{}' activeCount={} medianPrice={} {}",
-					keyword.trim(), count, medianPrice, currency);
+			RelayTrace.scrape("etsy api done keyword='{}' activeCount={} sampled={} medianPrice={} {}",
+					keyword.trim(), count, !hasRealCount, medianPrice, currency);
 			return new EtsyKeywordResult(
 					keyword.trim(),
 					count,
@@ -135,7 +138,9 @@ public class EtsyListingSearchClient {
 					currency,
 					List.copyOf(sampleTitles),
 					queriedAt,
-					"etsy_api");
+					"etsy_api",
+					!hasRealCount,
+					sampledSize);
 		}
 		catch (IllegalStateException ex) {
 			throw ex;
