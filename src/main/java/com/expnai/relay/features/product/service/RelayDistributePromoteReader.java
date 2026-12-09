@@ -84,13 +84,26 @@ public class RelayDistributePromoteReader {
 					clickUrl = String.valueOf(settings.get("clickUrl"));
 				}
 			}
+			Integer searchInterest = null;
+			String searchInterestDirection = null;
+			String searchInterestError = null;
+			if ("seo".equals(key)) {
+				searchInterest = interestScore(settings.get("searchInterest"));
+				searchInterestDirection = direction(settings.get("searchInterestDirection"));
+				if (searchInterest == null) {
+					searchInterestError = text(settings.get("searchInterestError"));
+				}
+			}
 			map.put(key, new ChannelStateDto(
 					channel.isEnabled(),
 					setting ? Boolean.TRUE : null,
 					channel.getWeekNumber(),
 					channel.getClicks() != null ? channel.getClicks() : (channel.isEnabled() ? 0 : null),
 					note,
-					clickUrl));
+					clickUrl,
+					searchInterest,
+					searchInterestDirection,
+					searchInterestError));
 		}
 		return map;
 	}
@@ -108,6 +121,36 @@ public class RelayDistributePromoteReader {
 		catch (Exception ignored) {
 			return Map.of();
 		}
+	}
+
+	private static Integer interestScore(Object value) {
+		if (!(value instanceof Number number)) {
+			return null;
+		}
+		int score = number.intValue();
+		if (score < 0 || score > 100) {
+			return null;
+		}
+		return score;
+	}
+
+	private static String direction(Object value) {
+		if (!(value instanceof String text)) {
+			return null;
+		}
+		String trimmed = text.trim().toLowerCase(Locale.ROOT);
+		return switch (trimmed) {
+			case "rising", "steady", "declining" -> trimmed;
+			default -> null;
+		};
+	}
+
+	private static String text(Object value) {
+		if (!(value instanceof String raw)) {
+			return null;
+		}
+		String trimmed = raw.trim();
+		return trimmed.isEmpty() ? null : trimmed;
 	}
 
 	private boolean isSettingUp(Map<String, Object> parsed) {

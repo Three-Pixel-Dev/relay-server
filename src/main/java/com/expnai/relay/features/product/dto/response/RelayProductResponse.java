@@ -284,14 +284,30 @@ public record RelayProductResponse(
 			Integer clicks,
 			String note,
 			/** Public track URL for Marketplace SEO ({@code /api/go/{channelId}}); null for other channels. */
-			String clickUrl
+			String clickUrl,
+			/** Google Trends latest interest, 0–100. Marketplace search only. */
+			Integer searchInterest,
+			/** rising, steady, or declining. Marketplace search only. */
+			String searchInterestDirection,
+			/** Set when the last Trends lookup failed and no score is available. */
+			String searchInterestError
 	) {
 		public ChannelStateDto(Boolean on, Boolean setting, Integer week, Integer clicks) {
-			this(on, setting, week, clicks, null, null);
+			this(on, setting, week, clicks, null, null, null, null, null);
 		}
 
 		public ChannelStateDto(Boolean on, Boolean setting, Integer week, Integer clicks, String note) {
-			this(on, setting, week, clicks, note, null);
+			this(on, setting, week, clicks, note, null, null, null, null);
+		}
+
+		public ChannelStateDto(
+				Boolean on,
+				Boolean setting,
+				Integer week,
+				Integer clicks,
+				String note,
+				String clickUrl) {
+			this(on, setting, week, clicks, note, clickUrl, null, null, null);
 		}
 	}
 
