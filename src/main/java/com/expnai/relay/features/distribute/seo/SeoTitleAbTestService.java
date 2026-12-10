@@ -251,6 +251,7 @@ public class SeoTitleAbTestService {
 			String apiKey = credentialEncryptionService.decrypt(conn.getEncryptedCredential());
 			Map<String, Object> fields = new LinkedHashMap<>();
 			fields.put("title", title);
+			fields.put("headline", title);
 			whopApiClient.updateProduct(apiKey, whop.getExternalProductId(), fields);
 		}
 		catch (Exception ex) {
