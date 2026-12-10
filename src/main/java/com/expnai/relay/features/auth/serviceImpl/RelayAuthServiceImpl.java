@@ -197,6 +197,7 @@ public class RelayAuthServiceImpl implements RelayAuthService {
 		authenticationManager.authenticate(new UsernamePasswordAuthenticationToken(email, request.getPassword()));
 
 		RelayUser user = requireUser(email);
+		rejectIfBlocked(user);
 		RelayUserSession session = createSession(user, clientInfo);
 		return ApiResponse.ok("Login successful", issueTokens(user, user.getTokenVersion(), session));
 	}
@@ -253,6 +254,7 @@ public class RelayAuthServiceImpl implements RelayAuthService {
 		if (!user.isEnable()) {
 			throw new BadCredentialsException("Account is deactivated. Please contact support.");
 		}
+		rejectIfBlocked(user);
 
 		RelayUserSession session = createSession(user, clientInfo);
 		return ApiResponse.ok("Google login successful", issueTokens(user, user.getTokenVersion(), session));
@@ -291,6 +293,7 @@ public class RelayAuthServiceImpl implements RelayAuthService {
 		}
 
 		RelayUser user = requireUser(email);
+		rejectIfBlocked(user);
 		Long tokenVersion = jwtService.extractTokenVersion(refreshToken);
 		if (tokenVersion == null || tokenVersion != user.getTokenVersion()) {
 			throw new InvalidSessionException("Refresh token is no longer valid");
@@ -518,6 +521,12 @@ public class RelayAuthServiceImpl implements RelayAuthService {
 		}
 		return sessionRepository.findByIdAndUserIdAndRevokedAtIsNull(sessionId, userId)
 				.orElseThrow(() -> new InvalidSessionException("Refresh token is no longer valid"));
+	}
+
+	private void rejectIfBlocked(RelayUser user) {
+		if (user != null && user.isBlocked()) {
+			throw new BadCredentialsException("This account is blocked. Contact support.");
+		}
 	}
 
 	private RelayUser requireUser(String email) {

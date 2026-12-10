@@ -1,5 +1,7 @@
 package com.expnai.relay.features.subscription.payment;
 
+import java.math.BigDecimal;
+
 import com.expnai.relay.domain.enums.RelaySubscriptionPlan;
 
 /**
@@ -11,5 +13,6 @@ public record RelayPaidCheckoutPayload(
 		Long userId,
 		RelaySubscriptionPlan plan,
 		String providerCheckoutId,
-		String providerCustomerId) {
+		String providerCustomerId,
+		BigDecimal amountUsd) {
 }

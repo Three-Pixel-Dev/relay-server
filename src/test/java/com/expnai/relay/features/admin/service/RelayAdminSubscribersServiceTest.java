@@ -1,0 +1,127 @@
+package com.expnai.relay.features.admin.service;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Optional;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
+
+import com.expnai.relay.domain.entity.RelaySubscription;
+import com.expnai.relay.domain.entity.RelayUser;
+import com.expnai.relay.domain.enums.RelaySubscriptionPlan;
+import com.expnai.relay.domain.enums.RelaySubscriptionStatus;
+import com.expnai.relay.domain.repository.RelaySubscriptionRepository;
+import com.expnai.relay.domain.repository.RelayUserRepository;
+import com.expnai.relay.features.admin.dto.RelayAdminSubscriberActionRequest;
+import com.expnai.relay.features.subscription.payment.RelayPaddleCheckoutService;
+
+class RelayAdminSubscribersServiceTest {
+
+	private RelayUserRepository users;
+	private RelaySubscriptionRepository subscriptions;
+	private RelayPaddleCheckoutService paddle;
+	private RelayAdminSubscribersService service;
+
+	@BeforeEach
+	void setUp() {
+		users = mock(RelayUserRepository.class);
+		subscriptions = mock(RelaySubscriptionRepository.class);
+		paddle = mock(RelayPaddleCheckoutService.class);
+		service = new RelayAdminSubscribersService(
+				subscriptions, users, paddle, new BigDecimal("99"), new BigDecimal("149"));
+		when(users.count()).thenReturn(2L);
+		when(users.countWithoutSubscription()).thenReturn(1L);
+		when(subscriptions.countUsersByLatestStatus(any())).thenReturn(0L);
+	}
+
+	@Test
+	void listIncludesUsersWhoNeverBoughtAPlan() {
+		RelayUser buyer = user(1L, "Buyer", "buyer@example.com");
+		RelayUser plain = user(2L, "relay914", "relay914@example.com");
+		RelaySubscription paid = subscription(buyer, "txn_01h", RelaySubscriptionPlan.YEARLY);
+		when(users.searchAdmin(eq(null), eq("ALL"), eq(null), eq(null), any(Pageable.class)))
+				.thenReturn(new PageImpl<>(List.of(buyer, plain)));
+		when(subscriptions.findLatestForUsers(anyCollection())).thenReturn(List.of(paid));
+		when(subscriptions.countGroupedByUserId(anyCollection()))
+				.thenReturn(List.<Object[]>of(new Object[] { 1L, 1L }));
+
+		var page = service.list(null, null, null, 0, 25);
+
+		assertEquals(2, page.items().size());
+		assertEquals("YEARLY", page.items().get(0).plan());
+		assertEquals("149.00", page.items().get(0).amountUsd());
+		assertEquals("list", page.items().get(0).amountKind());
+		assertEquals("PADDLE", page.items().get(0).paymentProvider());
+		assertEquals("txn_01h", page.items().get(0).paymentReference());
+		assertEquals("", page.items().get(1).plan());
+		assertEquals("NONE", page.items().get(1).status());
+		assertNull(page.items().get(1).amountUsd());
+		assertEquals(1, page.summary().none());
+	}
+
+	@Test
+	void refundKeepsThePaidAmountAndRecordsPaddle() {
+		RelayUser buyer = user(1L, "Buyer", "buyer@example.com");
+		RelaySubscription paid = subscription(buyer, "txn_01h", RelaySubscriptionPlan.SIX_MONTHS);
+		paid.setAmountUsd(new BigDecimal("99.00"));
+		paid.setPaymentProvider("PADDLE");
+		when(users.findById(1L)).thenReturn(Optional.of(buyer));
+		when(subscriptions.findFirstByUserIdOrderByCreatedAtDesc(1L)).thenReturn(Optional.of(paid));
+		when(subscriptions.findByUserIdOrderByCreatedAtDesc(1L)).thenReturn(List.of(paid));
+		when(paddle.refundTransaction("txn_01h")).thenReturn("adj_1");
+
+		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("refund", null, null));
+
+		assertTrue(outcome.message().contains("adj_1"));
+		assertEquals("99.00", outcome.detail().current().amountUsd());
+		assertEquals("CANCELED", outcome.detail().current().status());
+		assertTrue(outcome.detail().current().refundedAt() != null);
+		verify(paddle).refundTransaction("txn_01h");
+	}
+
+	@Test
+	void blockSignsTheUserOutByBumpingTokenVersion() {
+		RelayUser plain = user(2L, "relay914", "relay914@example.com");
+		plain.setTokenVersion(3L);
+		when(users.findById(2L)).thenReturn(Optional.of(plain));
+		when(subscriptions.findByUserIdOrderByCreatedAtDesc(2L)).thenReturn(List.of());
+
+		var outcome = service.apply(2L, new RelayAdminSubscriberActionRequest("block", null, null));
+
+		assertTrue(plain.isBlocked());
+		assertEquals(4L, plain.getTokenVersion());
+		assertTrue(outcome.detail().current().blocked());
+		verify(users).save(plain);
+	}
+
+	private static RelayUser user(Long id, String name, String email) {
+		RelayUser user = new RelayUser();
+		user.setId(id);
+		user.setName(name);
+		user.setEmail(email);
+		return user;
+	}
+
+	private static RelaySubscription subscription(RelayUser user, String reference, RelaySubscriptionPlan plan) {
+		RelaySubscription sub = new RelaySubscription();
+		sub.setId(10L);
+		sub.setUser(user);
+		sub.setPlan(plan);
+		sub.setStatus(RelaySubscriptionStatus.ACTIVE);
+		sub.setStripeSubscriptionId(reference);
+		return sub;
+	}
+}

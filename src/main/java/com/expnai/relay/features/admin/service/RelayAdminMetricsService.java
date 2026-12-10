@@ -1,9 +1,12 @@
 package com.expnai.relay.features.admin.service;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,10 +28,7 @@ import com.expnai.relay.features.admin.dto.RelayAdminMetricsResponse;
 import com.expnai.relay.features.admin.dto.RelayAdminMetricsResponse.DigestRow;
 import com.expnai.relay.features.admin.dto.RelayAdminMetricsResponse.YoutubeContext;
 
-import lombok.RequiredArgsConstructor;
-
 @Service
-@RequiredArgsConstructor
 public class RelayAdminMetricsService {
 
 	private static final String YOUTUBE_NOTE =
@@ -44,6 +44,33 @@ public class RelayAdminMetricsService {
 	private final RelayReplyRepository replyRepository;
 	private final RelayWhopProductRepository whopProductRepository;
 	private final RelayDiscoveryDigestRepository discoveryDigestRepository;
+	private final BigDecimal sixMonthsPriceUsd;
+	private final BigDecimal yearlyPriceUsd;
+
+	public RelayAdminMetricsService(
+			RelaySubscriptionRepository subscriptionRepository,
+			RelayProductRepository productRepository,
+			RelaySourceRepository sourceRepository,
+			RelayListingRepository listingRepository,
+			RelayOrderRepository orderRepository,
+			RelayOutreachMessageRepository outreachMessageRepository,
+			RelayReplyRepository replyRepository,
+			RelayWhopProductRepository whopProductRepository,
+			RelayDiscoveryDigestRepository discoveryDigestRepository,
+			@Value("${relay.billing.six-months-price-usd:99}") BigDecimal sixMonthsPriceUsd,
+			@Value("${relay.billing.yearly-price-usd:149}") BigDecimal yearlyPriceUsd) {
+		this.subscriptionRepository = subscriptionRepository;
+		this.productRepository = productRepository;
+		this.sourceRepository = sourceRepository;
+		this.listingRepository = listingRepository;
+		this.orderRepository = orderRepository;
+		this.outreachMessageRepository = outreachMessageRepository;
+		this.replyRepository = replyRepository;
+		this.whopProductRepository = whopProductRepository;
+		this.discoveryDigestRepository = discoveryDigestRepository;
+		this.sixMonthsPriceUsd = sixMonthsPriceUsd;
+		this.yearlyPriceUsd = yearlyPriceUsd;
+	}
 
 	@Transactional(readOnly = true)
 	public RelayAdminMetricsResponse load() {
@@ -71,6 +98,10 @@ public class RelayAdminMetricsService {
 		String replyRate = rate(prospectsReplied, prospectsContacted);
 
 		long partnerLive = whopProductRepository.countPartnerProductsLive();
+		BigDecimal revenue = subscriptionRepository.sumPaidRevenueUsd(sixMonthsPriceUsd, yearlyPriceUsd);
+		String subscriptionRevenue = "$" + (revenue == null
+				? "0.00"
+				: revenue.setScale(2, RoundingMode.HALF_UP).toPlainString());
 
 		long youtubeSources = sourceRepository.countByKind(RelaySourceKind.YOUTUBE);
 		long productsWithYoutube = sourceRepository.countDistinctProductsByKind(RelaySourceKind.YOUTUBE);
@@ -105,6 +136,7 @@ public class RelayAdminMetricsService {
 				outreachSent,
 				replyRate,
 				partnerLive,
+				subscriptionRevenue,
 				youtube);
 	}
 

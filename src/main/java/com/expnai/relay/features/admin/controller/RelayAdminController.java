@@ -3,13 +3,17 @@ package com.expnai.relay.features.admin.controller;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.expnai.relay.common.web.ApiResponse;
 import com.expnai.relay.features.admin.dto.RelayAdminMetricsResponse;
+import com.expnai.relay.features.admin.dto.RelayAdminSubscriberActionRequest;
 import com.expnai.relay.features.admin.dto.RelayAdminSubscriberDetailResponse;
+import com.expnai.relay.features.admin.service.RelayAdminSubscribersService.ActionOutcome;
 import com.expnai.relay.features.admin.dto.RelayAdminSubscribersResponse;
 import com.expnai.relay.features.admin.service.RelayAdminMetricsService;
 import com.expnai.relay.features.admin.service.RelayAdminSubscribersService;
@@ -36,7 +40,7 @@ public class RelayAdminController {
 
 	@GetMapping("/subscribers")
 	@PreAuthorize("hasRole('ADMIN')")
-	@Operation(summary = "Unique subscriber users with latest subscription")
+	@Operation(summary = "All users, with latest subscription when they have one")
 	public ApiResponse<RelayAdminSubscribersResponse> subscribers(
 			@RequestParam(required = false) String q,
 			@RequestParam(required = false) String status,
@@ -53,5 +57,15 @@ public class RelayAdminController {
 	@Operation(summary = "Subscriber user detail and subscription history")
 	public ApiResponse<RelayAdminSubscriberDetailResponse> subscriberDetail(@PathVariable Long userId) {
 		return ApiResponse.ok("Subscriber", adminSubscribersService.detail(userId));
+	}
+
+	@PostMapping("/subscribers/{userId}/actions")
+	@PreAuthorize("hasRole('ADMIN')")
+	@Operation(summary = "Cancel, extend, refund, block, unblock, or grant free access")
+	public ApiResponse<RelayAdminSubscriberDetailResponse> subscriberAction(
+			@PathVariable Long userId,
+			@RequestBody RelayAdminSubscriberActionRequest request) {
+		ActionOutcome outcome = adminSubscribersService.apply(userId, request);
+		return ApiResponse.ok(outcome.message(), outcome.detail());
 	}
 }

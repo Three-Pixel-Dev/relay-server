@@ -40,4 +40,8 @@ public class RelayUser extends MasterEntity {
 
 	@Column(name = "avatar_url", length = 2000)
 	private String avatarUrl;
+
+	/** Admin block. Blocked accounts cannot sign in or keep an existing session. */
+	@Column(name = "blocked", nullable = false)
+	private boolean blocked = false;
 }
