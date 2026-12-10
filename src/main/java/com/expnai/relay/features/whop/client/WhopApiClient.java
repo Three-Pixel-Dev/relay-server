@@ -243,8 +243,17 @@ public class WhopApiClient {
 		return java.util.Optional.empty();
 	}
 
-	public WhopPlan createPlan(String apiKey, String productId, String title, BigDecimal price, String currency) {
+	public WhopPlan createPlan(
+			String apiKey,
+			String accountId,
+			String productId,
+			String title,
+			BigDecimal price,
+			String currency) {
 		Map<String, Object> body = new LinkedHashMap<>();
+		if (accountId != null && !accountId.isBlank()) {
+			body.put("account_id", accountId.trim());
+		}
 		body.put("product_id", productId);
 		body.put("billing_type", "one_time");
 		body.put("release_method", "buy_now");
@@ -270,13 +279,20 @@ public class WhopApiClient {
 	 */
 	public java.util.Optional<WhopPlan> findExistingOneTimePlan(
 			String apiKey,
+			String accountId,
 			String productId,
 			BigDecimal price,
 			String currency) {
 		if (productId == null || productId.isBlank() || price == null || currency == null || currency.isBlank()) {
 			return java.util.Optional.empty();
 		}
-		JsonNode node = call("GET", "/plans?product_id=" + encodeSegment(productId), apiKey, null);
+		// Whop requires account_id on GET /plans (HTTP 400 "account_id is required" without it);
+		// the product filter is the array param product_ids.
+		StringBuilder path = new StringBuilder("/plans?product_ids%5B%5D=").append(encodeSegment(productId.trim()));
+		if (accountId != null && !accountId.isBlank()) {
+			path.append("&account_id=").append(encodeSegment(accountId.trim()));
+		}
+		JsonNode node = call("GET", path.toString(), apiKey, null);
 		JsonNode data = node.isArray() ? node : node.path("data");
 		if (!data.isArray()) {
 			return java.util.Optional.empty();
@@ -289,6 +305,10 @@ public class WhopApiClient {
 			String id = text(item, "id");
 			String purchaseUrl = text(item, "purchase_url");
 			if (id == null || purchaseUrl == null) {
+				continue;
+			}
+			String itemProductId = text(item.path("product"), "id");
+			if (itemProductId != null && !productId.trim().equals(itemProductId)) {
 				continue;
 			}
 			String billingType = text(item, "billing_type");

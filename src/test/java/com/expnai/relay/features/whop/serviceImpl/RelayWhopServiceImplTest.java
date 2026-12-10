@@ -180,7 +180,7 @@ class RelayWhopServiceImplTest {
 				.thenReturn(new WhopUploadedFile("file_sample_1", null));
 		when(client.findExistingProductByRedirectUrl(anyString(), anyString()))
 				.thenReturn(Optional.empty());
-		when(client.findExistingOneTimePlan(anyString(), anyString(), any(), anyString()))
+		when(client.findExistingOneTimePlan(anyString(), any(), anyString(), any(), anyString()))
 				.thenReturn(Optional.empty());
 	}
 
@@ -257,7 +257,7 @@ class RelayWhopServiceImplTest {
 	void publishDefaultsAffiliateToZeroUploadsSampleAndSendsSectionsInDescription() {
 		when(client.createProduct(eq("whop-key-123"), any(WhopProductRequest.class)))
 				.thenReturn(new WhopApiClient.WhopProduct("prod_1", "wifi", Boolean.TRUE));
-		when(client.createPlan(eq("whop-key-123"), eq("prod_1"), anyString(), any(), eq("USD")))
+		when(client.createPlan(eq("whop-key-123"), any(), eq("prod_1"), anyString(), any(), eq("USD")))
 				.thenReturn(new WhopApiClient.WhopPlan("plan_1", "https://whop.com/checkout/plan_1"));
 
 		RelayWhopPublishRequest req = request("29");
@@ -288,14 +288,14 @@ class RelayWhopServiceImplTest {
 		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(partial));
 		when(client.updateProduct(eq("whop-key-123"), eq("prod_existing"), any(WhopProductRequest.class)))
 				.thenReturn(new WhopApiClient.WhopProduct("prod_existing", "wifi", Boolean.TRUE));
-		when(client.createPlan(eq("whop-key-123"), eq("prod_existing"), anyString(), any(), eq("USD")))
+		when(client.createPlan(eq("whop-key-123"), any(), eq("prod_existing"), anyString(), any(), eq("USD")))
 				.thenReturn(new WhopApiClient.WhopPlan("plan_retry", "https://whop.com/checkout/plan_retry"));
 
 		service.publish(5L, request("29"));
 
 		verify(client, never()).createProduct(anyString(), any(WhopProductRequest.class));
 		verify(client).updateProduct(eq("whop-key-123"), eq("prod_existing"), any(WhopProductRequest.class));
-		verify(client).createPlan(eq("whop-key-123"), eq("prod_existing"), anyString(), eq(new BigDecimal("29.00")), eq("USD"));
+		verify(client).createPlan(eq("whop-key-123"), any(), eq("prod_existing"), anyString(), eq(new BigDecimal("29.00")), eq("USD"));
 	}
 
 	@Test
@@ -321,7 +321,7 @@ class RelayWhopServiceImplTest {
 		service.publish(5L, request("29"));
 
 		verify(client, never()).createProduct(anyString(), any(WhopProductRequest.class));
-		verify(client, never()).createPlan(anyString(), anyString(), anyString(), any(), anyString());
+		verify(client, never()).createPlan(anyString(), any(), anyString(), anyString(), any(), anyString());
 		verify(productService).getProduct(5L);
 	}
 
@@ -330,7 +330,7 @@ class RelayWhopServiceImplTest {
 		when(oauthClient.isConfigured()).thenReturn(false);
 		when(client.createProduct(eq("whop-key-123"), any(WhopProductRequest.class)))
 				.thenReturn(new WhopApiClient.WhopProduct("prod_1", "wifi", Boolean.TRUE));
-		when(client.createPlan(eq("whop-key-123"), eq("prod_1"), anyString(), any(), eq("USD")))
+		when(client.createPlan(eq("whop-key-123"), any(), eq("prod_1"), anyString(), any(), eq("USD")))
 				.thenReturn(new WhopApiClient.WhopPlan("plan_1", "https://whop.com/checkout/plan_1"));
 
 		service.publish(5L, request("29"));
@@ -376,7 +376,7 @@ class RelayWhopServiceImplTest {
 		when(brands.findByProductId(5L)).thenReturn(Optional.empty());
 		when(client.createProduct(eq("whop-key-123"), any(WhopProductRequest.class)))
 				.thenReturn(new WhopApiClient.WhopProduct("prod_1", "wifi", Boolean.TRUE));
-		when(client.createPlan(eq("whop-key-123"), eq("prod_1"), anyString(), any(), eq("USD")))
+		when(client.createPlan(eq("whop-key-123"), any(), eq("prod_1"), anyString(), any(), eq("USD")))
 				.thenReturn(new WhopApiClient.WhopPlan("plan_1", "https://whop.com/checkout/plan_1"));
 		byte[] png = new byte[] { (byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0 };
 
@@ -429,7 +429,7 @@ class RelayWhopServiceImplTest {
 				.thenReturn(Optional.of(new WhopApiClient.WhopProduct("prod_recovered", "wifi", null)));
 		when(client.updateProduct(eq("whop-key-123"), eq("prod_recovered"), any(WhopProductRequest.class)))
 				.thenReturn(new WhopApiClient.WhopProduct("prod_recovered", "wifi", Boolean.TRUE));
-		when(client.createPlan(eq("whop-key-123"), eq("prod_recovered"), anyString(), any(), eq("USD")))
+		when(client.createPlan(eq("whop-key-123"), any(), eq("prod_recovered"), anyString(), any(), eq("USD")))
 				.thenReturn(new WhopApiClient.WhopPlan("plan_1", "https://whop.com/checkout/plan_1"));
 
 		service.publish(5L, request("29"));
@@ -450,12 +450,12 @@ class RelayWhopServiceImplTest {
 		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(partial));
 		when(client.updateProduct(eq("whop-key-123"), eq("prod_existing"), any(WhopProductRequest.class)))
 				.thenReturn(new WhopApiClient.WhopProduct("prod_existing", "wifi", Boolean.TRUE));
-		when(client.findExistingOneTimePlan("whop-key-123", "prod_existing", new BigDecimal("29.00"), "USD"))
+		when(client.findExistingOneTimePlan(eq("whop-key-123"), any(), eq("prod_existing"), eq(new BigDecimal("29.00")), eq("USD")))
 				.thenReturn(Optional.of(new WhopApiClient.WhopPlan("plan_adopted", "https://whop.com/checkout/plan_adopted")));
 
 		service.publish(5L, request("29"));
 
-		verify(client, never()).createPlan(anyString(), anyString(), anyString(), any(), anyString());
+		verify(client, never()).createPlan(anyString(), any(), anyString(), anyString(), any(), anyString());
 		assertEquals("plan_adopted", currentRow.getExternalPlanId());
 		assertEquals("https://whop.com/checkout/plan_adopted", currentRow.getCheckoutUrl());
 	}

@@ -308,11 +308,11 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 
 			// Reuse an existing matching one-time plan if a previous attempt crashed after Whop created it.
 			Optional<WhopPlan> existingPlan = (plan.externalProductId() != null || plan.retryingWithoutExternalId())
-					? whopApiClient.findExistingOneTimePlan(plan.apiKey(), externalProductId, plan.price(), plan.currency())
+					? whopApiClient.findExistingOneTimePlan(plan.apiKey(), plan.accountId(), externalProductId, plan.price(), plan.currency())
 					: Optional.empty();
 			WhopPlan whopPlan = existingPlan.isPresent()
 					? existingPlan.get()
-					: whopApiClient.createPlan(plan.apiKey(), externalProductId, plan.title(), plan.price(), plan.currency());
+					: whopApiClient.createPlan(plan.apiKey(), plan.accountId(), externalProductId, plan.title(), plan.price(), plan.currency());
 			PublishPlan finalPlan = plan;
 			Boolean finalVerified = affiliateVerified;
 			transactionTemplate.executeWithoutResult(status -> complete(finalPlan, whopPlan, finalVerified));

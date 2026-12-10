@@ -30,7 +30,7 @@ import com.sun.net.httpserver.HttpServer;
 
 class WhopApiClientTest {
 
-	private record Seen(String method, String path, String auth, String version, String body) {
+	private record Seen(String method, String path, String auth, String version, String body, String query) {
 	}
 
 	private record MockReply(int status, String body) {
@@ -52,7 +52,8 @@ class WhopApiClientTest {
 					exchange.getRequestURI().getPath(),
 					exchange.getRequestHeaders().getFirst("Authorization"),
 					exchange.getRequestHeaders().getFirst("Api-Version-Date"),
-					body);
+					body,
+					String.valueOf(exchange.getRequestURI().getRawQuery()));
 			seen.add(req);
 			MockReply reply = responder.apply(req);
 			byte[] bytes = reply.body().getBytes(StandardCharsets.UTF_8);
@@ -195,7 +196,7 @@ class WhopApiClientTest {
 	void createsOneTimePlanAndReturnsCheckoutLink() throws Exception {
 		responder = req -> new MockReply(200, "{\"id\":\"plan_1\",\"purchase_url\":\"https://whop.com/checkout/plan_1\"}");
 		WhopApiClient.WhopPlan plan = client.createPlan(
-				"key-123456", "prod_1", "A very long plan title that exceeds thirty characters", new BigDecimal("29.00"), "USD");
+				"key-123456", "biz_1", "prod_1", "A very long plan title that exceeds thirty characters", new BigDecimal("29.00"), "USD");
 		assertEquals("https://whop.com/checkout/plan_1", plan.purchaseUrl());
 		JsonNode body = mapper.readTree(seen.get(0).body());
 		assertEquals("one_time", body.get("billing_type").asText());
@@ -203,6 +204,7 @@ class WhopApiClientTest {
 		assertEquals("usd", body.get("currency").asText());
 		assertEquals(29.0, body.get("initial_price").asDouble());
 		assertEquals("prod_1", body.get("product_id").asText());
+		assertEquals("biz_1", body.get("account_id").asText());
 		assertTrue(body.get("title").asText().length() <= 30);
 	}
 
@@ -210,11 +212,13 @@ class WhopApiClientTest {
 	void findsExistingMatchingOneTimePlanToAvoidDuplicates() {
 		responder = req -> new MockReply(200,
 				"{\"data\":[{\"id\":\"plan_existing\",\"purchase_url\":\"https://whop.com/checkout/plan_existing\",\"billing_type\":\"one_time\",\"visibility\":\"visible\",\"currency\":\"usd\",\"initial_price\":29.00}]}");
-		var found = client.findExistingOneTimePlan("key-123456", "prod_1", new BigDecimal("29.00"), "USD");
+		var found = client.findExistingOneTimePlan("key-123456", "biz_1", "prod_1", new BigDecimal("29.00"), "USD");
 		assertTrue(found.isPresent());
 		assertEquals("plan_existing", found.get().id());
 		assertEquals("GET", seen.get(0).method());
 		assertEquals("/api/v1/plans", seen.get(0).path());
+		assertTrue(seen.get(0).query().contains("account_id=biz_1"));
+		assertTrue(seen.get(0).query().contains("product_ids%5B%5D=prod_1") || seen.get(0).query().contains("product_ids[]=prod_1"));
 	}
 
 	@Test

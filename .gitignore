@@ -41,3 +41,7 @@ build/
 /storage/
 storage/
 
+
+# Env backups (contain secrets)
+.env.bak*
+.env.*.bak*
