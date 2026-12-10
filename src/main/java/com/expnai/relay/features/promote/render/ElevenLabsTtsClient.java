@@ -45,6 +45,62 @@ public class ElevenLabsTtsClient {
 	public record SynthesizedVoice(byte[] mp3Bytes, double durationSeconds) {
 	}
 
+	/**
+	 * Synthesizes speech with a specific voice_id (used by GeminiVideoRenderEngine for AI-selected voices).
+	 */
+	public SynthesizedVoice synthesizeWithVoice(String apiKey, String text, String voiceId) {
+ if (apiKey == null || apiKey.isBlank()) {
+ throw new BusinessRuleException("ElevenLabs API key is missing.");
+ }
+ if (text == null || text.isBlank()) {
+ throw new BusinessRuleException("Narration text is empty.");
+ }
+ try {
+ String base = properties.getElevenLabsBaseUrl();
+ if (base.endsWith("/")) {
+ base = base.substring(0, base.length() - 1);
+ }
+ String vid = java.net.URLEncoder.encode(voiceId, java.nio.charset.StandardCharsets.UTF_8);
+ String url = base + "/text-to-speech/" + vid;
+
+ Map<String, Object> body = new LinkedHashMap<>();
+ body.put("text", text.trim());
+ body.put("model_id", properties.getElevenLabsModelId());
+ body.put("voice_settings", Map.of("stability", 0.45, "similarity_boost", 0.75));
+
+ HttpRequest req = HttpRequest.newBuilder()
+ .uri(URI.create(url))
+ .timeout(Duration.ofSeconds(properties.getElevenLabsTimeoutSeconds()))
+ .header("xi-api-key", apiKey.trim())
+ .header("Content-Type", "application/json")
+ .header("Accept", "audio/mpeg")
+ .POST(HttpRequest.BodyPublishers.ofString(
+ objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
+ .build();
+
+ HttpResponse<byte[]> resp = http.send(req, HttpResponse.BodyHandlers.ofByteArray());
+ int status = resp.statusCode();
+ if (status < 200 || status >= 300) {
+ log.warn("ElevenLabs TTS (custom voice) failed with HTTP {}", status);
+ throw new BusinessRuleException(mapTtsError(status));
+ }
+ byte[] audio = resp.body();
+ if (audio == null || audio.length == 0) {
+ throw new BusinessRuleException("ElevenLabs returned empty audio.");
+ }
+ double estimatedSeconds = estimateSpeechDurationSeconds(text);
+ return new SynthesizedVoice(audio, estimatedSeconds);
+ } catch (BusinessRuleException ex) {
+ throw ex;
+ } catch (InterruptedException ex) {
+ Thread.currentThread().interrupt();
+ throw new BusinessRuleException("ElevenLabs voice synthesis was interrupted.");
+ } catch (Exception ex) {
+ log.warn("ElevenLabs TTS (custom voice) request failed: {}", ex.getClass().getSimpleName());
+ throw new BusinessRuleException("Could not reach ElevenLabs voice synthesis service.");
+ }
+	}
+
 	public SynthesizedVoice synthesize(String apiKey, String text) {
 		if (apiKey == null || apiKey.isBlank()) {
 			throw new BusinessRuleException("ElevenLabs API key is missing.");

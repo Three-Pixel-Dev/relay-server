@@ -17,7 +17,8 @@ public class PromoteRenderProperties {
 	public enum EngineMode {
 		HIGGSFIELD,
 		CINEMATIC_PILOT,
-		CINEMATIC;
+		CINEMATIC,
+		GEMINI_VIDEO;
 
 		public static EngineMode parse(String raw) {
 			if (raw == null || raw.isBlank()) {
@@ -27,6 +28,7 @@ public class PromoteRenderProperties {
 			return switch (normalized) {
 				case "cinematic_pilot", "pilot" -> CINEMATIC_PILOT;
 				case "cinematic", "remotion", "local" -> CINEMATIC;
+				case "gemini_video", "gemini", "ai_video" -> GEMINI_VIDEO;
 				default -> HIGGSFIELD;
 			};
 		}
@@ -67,6 +69,18 @@ public class PromoteRenderProperties {
 
 	@Value("${relay.promote.elevenlabs.timeout-seconds:30}")
 	private int elevenLabsTimeoutSeconds = 30;
+
+	@Value("${relay.promote.gemini.api-key:}")
+	private String geminiApiKey = "";
+
+	@Value("${relay.promote.gemini.video-model:gemini-2.0-flash}")
+	private String geminiVideoModel = "gemini-2.0-flash";
+
+	@Value("${relay.promote.gemini.image-model:imagen-3.0-generate-002}")
+	private String geminiImageModel = "imagen-3.0-generate-002";
+
+	@Value("${relay.promote.gemini.timeout-seconds:60}")
+	private int geminiTimeoutSeconds = 60;
 
 	public EngineMode mode() {
 		return EngineMode.parse(renderEngine);
@@ -160,5 +174,37 @@ public class PromoteRenderProperties {
 
 	public int getElevenLabsTimeoutSeconds() {
 		return Math.max(5, elevenLabsTimeoutSeconds);
+	}
+
+	public String getGeminiApiKey() {
+		return geminiApiKey == null ? "" : geminiApiKey.trim();
+	}
+
+	public void setGeminiApiKey(String geminiApiKey) {
+		this.geminiApiKey = geminiApiKey;
+	}
+
+	public String getGeminiVideoModel() {
+		return geminiVideoModel == null || geminiVideoModel.isBlank() ? "gemini-2.0-flash" : geminiVideoModel.trim();
+	}
+
+	public void setGeminiVideoModel(String geminiVideoModel) {
+		this.geminiVideoModel = geminiVideoModel;
+	}
+
+	public int getGeminiTimeoutSeconds() {
+		return Math.max(15, geminiTimeoutSeconds);
+	}
+
+	public void setGeminiTimeoutSeconds(int geminiTimeoutSeconds) {
+		this.geminiTimeoutSeconds = geminiTimeoutSeconds;
+	}
+
+	public String getGeminiImageModel() {
+		return geminiImageModel == null || geminiImageModel.isBlank() ? "imagen-3.0-generate-002" : geminiImageModel.trim();
+	}
+
+	public void setGeminiImageModel(String geminiImageModel) {
+		this.geminiImageModel = geminiImageModel;
 	}
 }

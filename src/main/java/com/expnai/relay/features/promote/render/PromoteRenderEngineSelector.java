@@ -27,9 +27,13 @@ public class PromoteRenderEngineSelector {
 	private final PromoteRenderProperties properties;
 	private final HiggsfieldRenderEngine higgsfieldRenderEngine;
 	private final CinematicRenderEngine cinematicRenderEngine;
+	private final GeminiVideoRenderEngine geminiVideoRenderEngine;
 
 	public PromoteRenderEngine selectFor(boolean firstVideoGate) {
 		EngineMode mode = properties.mode();
+		if (mode == EngineMode.GEMINI_VIDEO) {
+			return geminiVideoRenderEngine;
+		}
 		if (mode == EngineMode.CINEMATIC) {
 			return cinematicRenderEngine;
 		}
