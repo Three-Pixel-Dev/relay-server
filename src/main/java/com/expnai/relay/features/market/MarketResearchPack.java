@@ -256,8 +256,14 @@ public record MarketResearchPack(
 				else {
 					sb.append("relative interest avg ")
 							.append(r.avgInterest()).append("/100, latest ").append(r.latestInterest())
-							.append("/100, peak ").append(r.peakInterest()).append("/100 (")
-							.append(r.trendDirection()).append(")\n");
+							.append("/100");
+						if (r.avgInterest() > 0 && r.peakInterest() > r.avgInterest()) {
+							double ratio = Math.round((double) r.peakInterest() / r.avgInterest() * 10.0) / 10.0;
+							sb.append(", peak ").append(String.format("%.1f", ratio)).append("\u00d7 avg");
+						} else {
+							sb.append(", peak ").append(r.peakInterest()).append("/100");
+						}
+							sb.append(" (").append(r.trendDirection()).append(")\n");
 				}
 			}
 			sb.append("\n");
