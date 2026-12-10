@@ -250,7 +250,8 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 					plan.whopDescription(),
 					redirect,
 					plan.affiliatePercent(),
-					gallery);
+					gallery,
+					plan.accountId());
 
 			String externalProductId = plan.externalProductId();
 			String productRoute = null;
@@ -558,7 +559,8 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 				affiliate,
 				coverStorageKey,
 				templateCoverBytes,
-				sample);
+				sample,
+				connection.getExternalAccountId());
 	}
 
 	private List<WhopUploadedFile> uploadGalleryMedia(PublishPlan plan) {
@@ -972,10 +974,11 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 			BigDecimal affiliatePercent,
 			String coverStorageKey,
 			byte[] templateCoverBytes,
-			SamplePreview samplePreview) {
+			SamplePreview samplePreview,
+			String accountId) {
 
 		static PublishPlan live(Long whopRowId) {
-			return new PublishPlan(true, false, whopRowId, null, null, null, null, null, null, null, null, null, null, null, null, null);
+			return new PublishPlan(true, false, whopRowId, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
 		}
 	}
 }

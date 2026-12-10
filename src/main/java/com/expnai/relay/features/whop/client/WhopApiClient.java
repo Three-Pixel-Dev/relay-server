@@ -73,8 +73,18 @@ public class WhopApiClient {
 			String description,
 			String redirectPurchaseUrl,
 			BigDecimal affiliatePercent,
-			List<WhopUploadedFile> galleryImages
+			List<WhopUploadedFile> galleryImages,
+			String accountId
 	) {
+		public WhopProductRequest(
+				String title,
+				String headline,
+				String description,
+				String redirectPurchaseUrl,
+				BigDecimal affiliatePercent,
+				List<WhopUploadedFile> galleryImages) {
+			this(title, headline, description, redirectPurchaseUrl, affiliatePercent, galleryImages, null);
+		}
 	}
 
 	public record WhopProduct(String id, String route, Boolean affiliateVerified) {
@@ -339,6 +349,9 @@ public class WhopApiClient {
 
 	private Map<String, Object> buildProductPayload(WhopProductRequest request, boolean includeVisibility) {
 		Map<String, Object> body = new LinkedHashMap<>();
+		if (request.accountId() != null && !request.accountId().isBlank()) {
+			body.put("account_id", request.accountId().trim());
+		}
 		if (request.title() != null && !request.title().isBlank()) {
 			body.put("title", request.title().trim());
 		}
