@@ -52,6 +52,7 @@ import com.expnai.relay.features.product.sse.ProductSseHub;
 import com.expnai.relay.features.product.storage.FileStorageService;
 import com.expnai.relay.features.promote.controller.RelayPromotePublicMediaController;
 import com.expnai.relay.features.promote.render.CinematicRenderer.RenderOutput;
+import com.expnai.relay.features.promote.render.GeminiVideoRenderEngine;
 import com.expnai.relay.features.promote.render.CinematicScenePlanner.StoryboardPlan;
 import com.expnai.relay.features.promote.render.ElevenLabsTtsClient.SynthesizedVoice;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderRequest;
@@ -99,7 +100,8 @@ class CinematicPromoRenderTest {
 		PromoteRenderProperties props = new PromoteRenderProperties();
 		HiggsfieldRenderEngine higgsfield = mock(HiggsfieldRenderEngine.class);
 		CinematicRenderEngine cinematic = mock(CinematicRenderEngine.class);
-		PromoteRenderEngineSelector selector = new PromoteRenderEngineSelector(props, higgsfield, cinematic);
+		GeminiVideoRenderEngine geminiVideo = mock(GeminiVideoRenderEngine.class);
+		PromoteRenderEngineSelector selector = new PromoteRenderEngineSelector(props, higgsfield, cinematic, geminiVideo);
 
 		// Default: higgsfield (safe rollback)
 		assertEquals(higgsfield, selector.selectFor(true));
