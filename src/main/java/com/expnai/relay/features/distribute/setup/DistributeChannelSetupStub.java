@@ -17,11 +17,15 @@ import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.common.security.CredentialEncryptionService;
 import com.expnai.relay.domain.entity.RelayBrand;
 import com.expnai.relay.domain.entity.RelayChannel;
+import com.expnai.relay.domain.entity.RelayListing;
+import com.expnai.relay.domain.entity.RelayPocket;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayServiceConnection;
 import com.expnai.relay.domain.entity.RelayWhopProduct;
 import com.expnai.relay.domain.enums.RelayServiceStatus;
 import com.expnai.relay.domain.repository.RelayBrandRepository;
+import com.expnai.relay.domain.repository.RelayListingRepository;
+import com.expnai.relay.domain.repository.RelayPocketRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.beehiiv.BeehiivClient;
@@ -52,6 +56,8 @@ public class DistributeChannelSetupStub {
 			"Lead magnet");
 
 	private final RelayBrandRepository brandRepository;
+	private final RelayListingRepository listingRepository;
+	private final RelayPocketRepository pocketRepository;
 	private final RelayWhopProductRepository whopProductRepository;
 	private final RelayServiceConnectionRepository connectionRepository;
 	private final CredentialEncryptionService credentialEncryptionService;
@@ -160,9 +166,7 @@ public class DistributeChannelSetupStub {
 				.map(RelayBrand::getTitle)
 				.filter(t -> t != null && !t.isBlank())
 				.orElse(product.getName() != null && !product.getName().isBlank() ? product.getName() : "Product");
-		String variantB = baseTitle.length() > 70
-				? baseTitle.substring(0, 70)
-				: baseTitle + " — start here";
+		String variantB = alternateTitle(product, baseTitle);
 		var window = seoProperties.getTitleTestWindow();
 		settings.put("status", "ready");
 		settings.put("titleVariants", List.of(
@@ -177,6 +181,54 @@ public class DistributeChannelSetupStub {
 		settings.put("clickPath", MarketplaceClickRedirectService.relativeTrackPath(channel.getId()));
 		settings.put("note", "Title A/B ready. Approve a week (or wait for auto-start) to run the "
 				+ humanWindow(window) + " test. Share clickUrl so Marketplace SEO clicks increment.");
+	}
+
+	private String alternateTitle(RelayProduct product, String baseTitle) {
+		String listingHeadline = listingRepository
+				.findFirstByProductIdAndPlatformIgnoreCase(product.getId(), "whop")
+				.map(RelayListing::getHeadline)
+				.orElse(null);
+		RelayPocket pocket = product.getChosenPocket();
+		if (pocket == null && product.getId() != null) {
+			List<RelayPocket> pockets = pocketRepository.findByProductIdOrderByIdAsc(product.getId());
+			pocket = pockets.stream().filter(RelayPocket::isRecommended).findFirst()
+					.orElse(pockets.isEmpty() ? null : pockets.get(0));
+		}
+		String candidate = firstDistinct(baseTitle,
+				listingHeadline,
+				pocket != null ? pocket.getHeadline() : null,
+				pocket != null ? pocket.getProblem() : null,
+				pocket != null ? pocket.getNiche() : null);
+		if (candidate != null) {
+			return candidate.length() > 80 ? candidate.substring(0, 80).trim() : candidate;
+		}
+		return baseTitle;
+	}
+
+	static String firstDistinct(String baseTitle, String... candidates) {
+		String base = normalizeTitle(baseTitle);
+		if (candidates == null) {
+			return null;
+		}
+		for (String raw : candidates) {
+			if (raw == null || raw.isBlank()) {
+				continue;
+			}
+			String trimmed = raw.trim().replaceAll("\\s+", " ");
+			String norm = normalizeTitle(trimmed);
+			if (norm.isEmpty() || norm.equals(base) || norm.startsWith(base)) {
+				continue;
+			}
+			return trimmed;
+		}
+		return null;
+	}
+
+	private static String normalizeTitle(String value) {
+		if (value == null) {
+			return "";
+		}
+		return value.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", " ").trim();
 	}
 
 	private static String humanWindow(java.time.Duration window) {

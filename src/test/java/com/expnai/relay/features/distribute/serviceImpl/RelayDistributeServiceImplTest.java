@@ -80,6 +80,8 @@ class RelayDistributeServiceImplTest {
 		audits = mock(RelayAuditEventRepository.class);
 		setupStub = new DistributeChannelSetupStub(
 				mock(com.expnai.relay.domain.repository.RelayBrandRepository.class),
+				mock(com.expnai.relay.domain.repository.RelayListingRepository.class),
+				mock(com.expnai.relay.domain.repository.RelayPocketRepository.class),
 				whopProducts,
 				connections,
 				mock(CredentialEncryptionService.class),
