@@ -455,12 +455,19 @@ public class SourceParserService {
 			PDFTextStripper stripper = new PDFTextStripper();
 			PDFRenderer renderer = null;
 			int totalPages = doc.getNumberOfPages();
+
+			// Document-level pre-check: if the entire PDF already has sufficient extractable text,
+			// skip per-page OCR entirely. This prevents unnecessary OCR on generated PDFs that
+			// contain embedded images (cover art, branding) alongside real text content.
+			String fullDocText = normalizeWhitespace(stripper.getText(doc));
+			boolean docHasSufficientText = fullDocText.length() >= PDF_OCR_MIN_CHARS * 3;
+
 			for (int page = 1; page <= totalPages; page++) {
 				stripper.setStartPage(page);
 				stripper.setEndPage(page);
 				String pageText = normalizeWhitespace(stripper.getText(doc));
 
-				if (pageText.length() < PDF_OCR_MIN_CHARS && pdfPageHasImages(doc.getPage(page - 1))) {
+				if (!docHasSufficientText && pageText.length() < PDF_OCR_MIN_CHARS && pdfPageHasImages(doc.getPage(page - 1))) {
 					if (ocrPagesDone >= PDF_OCR_MAX_PAGES) {
 						if (!announcedOcrCap) {
 							announcedOcrCap = true;
