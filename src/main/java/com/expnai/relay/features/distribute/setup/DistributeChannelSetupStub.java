@@ -29,8 +29,6 @@ import com.expnai.relay.domain.repository.RelayPocketRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.ai.ListingLlmService;
-import com.expnai.relay.features.ai.ListingLlmService.SeoTitlePair;
-import com.expnai.relay.features.ai.RelayAiCredentialService;
 import com.expnai.relay.features.beehiiv.BeehiivClient;
 import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
 import com.expnai.relay.features.distribute.config.DistributeSeoProperties;
@@ -71,8 +69,6 @@ public class DistributeChannelSetupStub {
 	private final DistributeSeoProperties seoProperties;
 	private final MarketplaceClickRedirectService marketplaceClickRedirectService;
 	private final ObjectMapper objectMapper;
-	private final ListingLlmService listingLlmService;
-	private final RelayAiCredentialService aiCredentialService;
 
 	public void setup(RelayProduct product, RelayChannel channel) {
 		String type = channel.getChannelType() != null
@@ -184,11 +180,8 @@ public class DistributeChannelSetupStub {
 				.findFirstByProductIdAndPlatformIgnoreCase(product.getId(), "whop")
 				.map(RelayListing::getHeadline)
 				.orElse(null);
-		SeoTitlePair pair = generateTitlePair(product, brand, pocket, baseTitle);
-		String variantA = pair != null && pair.titleA() != null && !pair.titleA().isBlank()
-				? pair.titleA().trim()
-				: baseTitle;
-		String variantB = pair != null ? pair.titleB() : null;
+		String variantA = baseTitle;
+		String variantB = null;
 		if (variantB == null || !distinct(variantA, variantB)) {
 			variantB = firstDistinct(variantA,
 					listingHeadline,
@@ -213,27 +206,6 @@ public class DistributeChannelSetupStub {
 		settings.put("clickPath", MarketplaceClickRedirectService.relativeTrackPath(channel.getId()));
 		settings.put("note", "Title A/B ready. Approve a week (or wait for auto-start) to run the "
 				+ humanWindow(window) + " test. Share clickUrl so Marketplace SEO clicks increment.");
-	}
-
-	private SeoTitlePair generateTitlePair(
-			RelayProduct product, RelayBrand brand, RelayPocket pocket, String baseTitle) {
-		String apiKey = "";
-		Long userId = product.getUser() != null ? product.getUser().getId() : null;
-		if (userId != null) {
-			try {
-				apiKey = aiCredentialService.requireChatModelKey(userId);
-			}
-			catch (BusinessRuleException ex) {
-				log.info("SEO titles for product {} will use product copy: {}", product.getId(), ex.getMessage());
-			}
-		}
-		try {
-			return listingLlmService.generateSeoTitles(apiKey, product, brand, pocket, baseTitle);
-		}
-		catch (Exception ex) {
-			log.warn("SEO title generation failed for product {}: {}", product.getId(), ex.getMessage());
-			return null;
-		}
 	}
 
 	private RelayPocket resolvePocket(RelayProduct product) {
