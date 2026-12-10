@@ -91,9 +91,7 @@ class RelayDistributeServiceImplTest {
 				mock(BeehiivClient.class),
 				new com.expnai.relay.features.distribute.config.DistributeSeoProperties(),
 				mock(com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService.class),
-				new ObjectMapper(),
-				mock(com.expnai.relay.features.ai.ListingLlmService.class),
-				mock(com.expnai.relay.features.ai.RelayAiCredentialService.class));
+				new ObjectMapper());
 		outboundWorker = mock(DistributeOutboundWorker.class);
 		doNothing().when(outboundWorker).processBatchAsync(anyLong(), anyLong());
 		productService = mock(RelayProductService.class);
