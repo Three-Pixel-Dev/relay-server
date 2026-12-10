@@ -1,7 +1,8 @@
 package com.expnai.relay.features.admin.dto;
 
 /**
- * One unique subscriber (user) with their latest subscription snapshot.
+ * One user, with their latest subscription when they have one.
+ * Users who never bought a plan still appear (plan empty, status NONE).
  */
 public record RelayAdminSubscriberRow(
 		long userId,
@@ -9,11 +10,19 @@ public record RelayAdminSubscriberRow(
 		String email,
 		boolean googleLinked,
 		String joinedAt,
+		boolean blocked,
 		int subscriptionCount,
 		Long latestSubscriptionId,
 		String plan,
 		String status,
 		boolean cancelAtPeriodEnd,
 		String currentPeriodEnd,
-		String canceledAt) {
+		String canceledAt,
+		/** Decimal dollars, or null when there is no payment and no list price. */
+		String amountUsd,
+		/** paid, list, free, or none. */
+		String amountKind,
+		String paymentProvider,
+		String paymentReference,
+		String refundedAt) {
 }

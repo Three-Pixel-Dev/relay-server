@@ -1,7 +1,7 @@
 package com.expnai.relay.features.admin.dto;
 
 /**
- * One subscription record in a subscriber's billing history.
+ * One subscription record in a user's billing history.
  */
 public record RelayAdminSubscriptionHistoryItem(
 		long subscriptionId,
@@ -11,5 +11,10 @@ public record RelayAdminSubscriptionHistoryItem(
 		String currentPeriodStart,
 		String currentPeriodEnd,
 		String canceledAt,
-		String createdAt) {
+		String createdAt,
+		String amountUsd,
+		String amountKind,
+		String paymentProvider,
+		String paymentReference,
+		String refundedAt) {
 }

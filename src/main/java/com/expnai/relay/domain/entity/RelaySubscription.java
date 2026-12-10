@@ -1,5 +1,6 @@
 package com.expnai.relay.domain.entity;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 
 import com.expnai.relay.common.persistence.MasterEntity;
@@ -53,4 +54,19 @@ public class RelaySubscription extends MasterEntity {
 
 	@Column(name = "canceled_at")
 	private Instant canceledAt;
+
+	/** Captured checkout total. Null on older rows and on free admin grants. */
+	@Column(name = "amount_usd", precision = 12, scale = 2)
+	private BigDecimal amountUsd;
+
+	/** PADDLE, STRIPE, or FREE. */
+	@Column(name = "payment_provider", length = 20)
+	private String paymentProvider;
+
+	/** Paddle transaction id (txn_…) or Stripe checkout/subscription id. */
+	@Column(name = "payment_reference", length = 255)
+	private String paymentReference;
+
+	@Column(name = "refunded_at")
+	private Instant refundedAt;
 }

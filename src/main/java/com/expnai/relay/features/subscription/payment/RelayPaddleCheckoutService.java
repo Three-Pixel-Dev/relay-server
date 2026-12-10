@@ -175,7 +175,59 @@ public class RelayPaddleCheckoutService {
 				userId,
 				plan,
 				transactionId,
-				customerId);
+				customerId,
+				usdAmount(transaction));
+	}
+
+	/**
+	 * Full refund of a completed Paddle transaction. Returns the adjustment id.
+	 */
+	public String refundTransaction(String transactionId) {
+		JsonNode transaction = getTransaction(transactionId);
+		JsonNode items = transaction.path("details").path("line_items");
+		if (!items.isArray() || items.isEmpty()) {
+			items = transaction.path("items");
+		}
+		java.util.List<java.util.Map<String, String>> refundItems = new java.util.ArrayList<>();
+		if (items.isArray()) {
+			for (JsonNode item : items) {
+				String itemId = text(item, "id");
+				if (itemId != null && !itemId.isBlank()) {
+					refundItems.add(java.util.Map.of("item_id", itemId, "type", "full"));
+				}
+			}
+		}
+		if (refundItems.isEmpty()) {
+			throw new BusinessRuleException("Paddle transaction has no line items to refund.");
+		}
+		JsonNode adjustment = post("/adjustments", java.util.Map.of(
+				"action", "refund",
+				"transaction_id", transactionId.trim(),
+				"reason", "Admin refund",
+				"items", refundItems));
+		String adjustmentId = text(adjustment, "id");
+		return adjustmentId != null ? adjustmentId : transactionId;
+	}
+
+	private static java.math.BigDecimal usdAmount(JsonNode transaction) {
+		JsonNode totals = transaction.path("details").path("totals");
+		String raw = text(totals, "grand_total");
+		if (raw == null) {
+			raw = text(totals, "total");
+		}
+		if (raw == null) {
+			raw = text(transaction.path("details"), "grand_total");
+		}
+		if (raw == null || raw.isBlank()) {
+			return null;
+		}
+		try {
+			java.math.BigDecimal minor = new java.math.BigDecimal(raw.trim());
+			return minor.movePointLeft(2);
+		}
+		catch (NumberFormatException ex) {
+			return null;
+		}
 	}
 
 	public JsonNode parseAndVerifyWebhook(String rawBody, String paddleSignatureHeader) {

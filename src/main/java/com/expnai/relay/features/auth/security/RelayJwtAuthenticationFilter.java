@@ -59,6 +59,9 @@ public class RelayJwtAuthenticationFilter extends OncePerRequestFilter {
 			String email = jwtService.extractUsername(jwt);
 			if (email != null && SecurityContextHolder.getContext().getAuthentication() == null) {
 				userRepository.findByEmailIgnoreCase(email).ifPresent(user -> {
+					if (user.isBlocked()) {
+						return;
+					}
 					RelayUserPrincipal principal = new RelayUserPrincipal(user, jwtService.extractSessionId(jwt));
 					if (!jwtService.validateToken(jwt, principal)) {
 						return;

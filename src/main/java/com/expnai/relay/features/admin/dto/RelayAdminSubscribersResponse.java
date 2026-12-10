@@ -19,6 +19,7 @@ public record RelayAdminSubscribersResponse(
 			long trialing,
 			long pastDue,
 			long canceled,
-			long expired) {
+			long expired,
+			long none) {
 	}
 }

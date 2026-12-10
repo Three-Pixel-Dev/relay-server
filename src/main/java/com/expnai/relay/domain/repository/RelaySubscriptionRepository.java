@@ -1,5 +1,6 @@
 package com.expnai.relay.domain.repository;
 
+import java.math.BigDecimal;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -60,6 +61,14 @@ public interface RelaySubscriptionRepository extends BaseRepository<RelaySubscri
 			""")
 	List<Object[]> countGroupedByUserId(@Param("userIds") Collection<Long> userIds);
 
+	@Query("""
+			select s from RelaySubscription s
+			join fetch s.user u
+			where s.user.id in :userIds
+			  and s.id = (select max(s2.id) from RelaySubscription s2 where s2.user = u)
+			""")
+	List<RelaySubscription> findLatestForUsers(@Param("userIds") Collection<Long> userIds);
+
 	/** One row per user: their latest subscription (max id). */
 	@EntityGraph(attributePaths = "user")
 	@Query("""
@@ -79,4 +88,26 @@ public interface RelaySubscriptionRepository extends BaseRepository<RelaySubscri
 			@Param("status") RelaySubscriptionStatus status,
 			@Param("plan") RelaySubscriptionPlan plan,
 			Pageable pageable);
+
+	@Query(value = """
+			select coalesce(sum(
+			  case
+			    when s.refunded_at is not null then 0
+			    when upper(coalesce(s.payment_provider, '')) in ('PADDLE', 'STRIPE') and s.amount_usd is not null
+			      then s.amount_usd
+			    when upper(coalesce(s.payment_provider, '')) in ('PADDLE', 'STRIPE')
+			      or s.stripe_subscription_id like 'txn_%'
+			      or s.stripe_subscription_id like 'cs_%'
+			      or s.stripe_subscription_id like 'sub_%'
+			      or s.payment_reference like 'txn_%'
+			      or s.payment_reference like 'cs_%'
+			      or s.payment_reference like 'sub_%'
+			      then case when s.plan = 'YEARLY' then :yearly else :six end
+			    else 0
+			  end
+			), 0)
+			from relay_subscription s
+			where s.is_enable = true
+			""", nativeQuery = true)
+	BigDecimal sumPaidRevenueUsd(@Param("six") BigDecimal sixMonthsPrice, @Param("yearly") BigDecimal yearlyPrice);
 }
