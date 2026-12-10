@@ -14,6 +14,8 @@ public record RelayAdminMetricsResponse(
 		long outreachSent,
 		String replyRate,
 		long partnerLive,
+		/** Paid Paddle and Stripe totals, refunds excluded. */
+		String subscriptionRevenue,
 		YoutubeContext youtube) {
 
 	public record YoutubeContext(

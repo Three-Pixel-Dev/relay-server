@@ -195,7 +195,8 @@ public class RelaySubscriptionServiceImpl
 				stripePayload.userId(),
 				stripePayload.plan(),
 				stripePayload.checkoutSessionId(),
-				stripePayload.stripeCustomerId());
+				stripePayload.stripeCustomerId(),
+				stripeAmount(session));
 		RelaySubscription saved = activateFromPaidCheckout(payload);
 		return ApiResponse.ok("Subscription activated", subscriptionMapper.toDto(saved));
 	}
@@ -215,7 +216,8 @@ public class RelaySubscriptionServiceImpl
 							stripePayload.userId(),
 							stripePayload.plan(),
 							stripePayload.checkoutSessionId(),
-							stripePayload.stripeCustomerId());
+							stripePayload.stripeCustomerId(),
+							stripeAmount(session));
 					activateFromPaidCheckout(payload);
 					return ApiResponse.ok("OK", Map.of("activated", true, "sessionId", session.getId()));
 				}
@@ -332,7 +334,9 @@ public class RelaySubscriptionServiceImpl
 							user,
 							payload.plan(),
 							payload.providerCheckoutId(),
-							payload.providerCustomerId());
+							payload.providerCustomerId(),
+							payload.provider(),
+							payload.amountUsd());
 				});
 	}
 
@@ -341,6 +345,16 @@ public class RelaySubscriptionServiceImpl
 			RelaySubscriptionPlan plan,
 			String checkoutSessionId,
 			String stripeCustomerId) {
+		return activatePlan(user, plan, checkoutSessionId, stripeCustomerId, null, null);
+	}
+
+	private RelaySubscription activatePlan(
+			RelayUser user,
+			RelaySubscriptionPlan plan,
+			String checkoutSessionId,
+			String stripeCustomerId,
+			RelayPaymentProvider provider,
+			java.math.BigDecimal amountUsd) {
 		subscriptionRepository
 				.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(user.getId(), ACTIVE_STATUSES)
 				.ifPresent(existing -> {
@@ -360,11 +374,25 @@ public class RelaySubscriptionServiceImpl
 		subscription.setCancelAtPeriodEnd(false);
 		if (StringUtils.hasText(checkoutSessionId)) {
 			subscription.setStripeSubscriptionId(checkoutSessionId);
+			subscription.setPaymentReference(checkoutSessionId);
 		}
 		if (StringUtils.hasText(stripeCustomerId)) {
 			subscription.setStripeCustomerId(stripeCustomerId);
 		}
+		if (provider != null) {
+			subscription.setPaymentProvider(provider.name());
+		}
+		if (amountUsd != null) {
+			subscription.setAmountUsd(amountUsd);
+		}
 		return subscriptionRepository.save(subscription);
+	}
+
+	private static java.math.BigDecimal stripeAmount(com.stripe.model.checkout.Session session) {
+		if (session == null || session.getAmountTotal() == null) {
+			return null;
+		}
+		return java.math.BigDecimal.valueOf(session.getAmountTotal(), 2);
 	}
 
 	private Session unwrapSession(Event event) {
@@ -470,7 +498,8 @@ public class RelaySubscriptionServiceImpl
 				userId,
 				plan,
 				providerRef,
-				text(subscription, "customer_id"));
+				text(subscription, "customer_id"),
+				null);
 	}
 
 	private static String text(JsonNode node, String field) {
