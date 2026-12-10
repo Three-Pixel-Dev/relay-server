@@ -15,13 +15,11 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import com.expnai.relay.common.security.CredentialEncryptionService;
-import com.expnai.relay.domain.entity.RelayBrand;
 import com.expnai.relay.domain.entity.RelayChannel;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayServiceConnection;
 import com.expnai.relay.domain.entity.RelayWhopProduct;
 import com.expnai.relay.domain.enums.RelayServiceStatus;
-import com.expnai.relay.domain.repository.RelayBrandRepository;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayListingRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
@@ -46,7 +44,6 @@ public class SeoTitleAbTestService {
 
 	private final DistributeSeoProperties properties;
 	private final RelayChannelRepository channelRepository;
-	private final RelayBrandRepository brandRepository;
 	private final RelayListingRepository listingRepository;
 	private final RelayWhopProductRepository whopProductRepository;
 	private final RelayServiceConnectionRepository connectionRepository;
@@ -212,19 +209,10 @@ public class SeoTitleAbTestService {
 		}
 		final String nextTitle = trimmed;
 
-		brandRepository.findByProductId(product.getId()).ifPresentOrElse(brand -> {
-			brand.setTitle(nextTitle);
-			brandRepository.save(brand);
-		}, () -> {
-			RelayBrand brand = new RelayBrand();
-			brand.setProduct(product);
-			brand.setTitle(nextTitle);
-			brandRepository.save(brand);
-		});
-
 		listingRepository.findFirstByProductIdAndPlatformIgnoreCase(product.getId(), "whop")
 				.ifPresent(listing -> {
 					listing.setTitle(nextTitle);
+					listing.setHeadline(nextTitle);
 					listingRepository.save(listing);
 				});
 

@@ -68,8 +68,8 @@ public class ListingLlmService {
 			Long productId = product != null ? product.getId() : null;
 			String prompt = buildPrompt(product, brand, pocket, band);
 			String rawJson = apiKey.trim().startsWith("sk-")
-					? callOpenAiCompatible(apiKey.trim(), prompt, productId)
-					: callGemini(apiKey.trim(), prompt, productId);
+					? callOpenAiCompatible(apiKey.trim(), prompt, productId, "listing_draft")
+					: callGemini(apiKey.trim(), prompt, productId, "listing_draft");
 			return parseResponse(rawJson, fallback, band);
 		}
 		catch (Exception ex) {
@@ -77,6 +77,150 @@ public class ListingLlmService {
 					product != null ? product.getId() : null, ex.getMessage());
 			return fallback;
 		}
+	}
+
+	public record SeoTitlePair(String titleA, String titleB) {
+	}
+
+	/**
+	 * Two different storefront titles for the Marketplace search A/B test.
+	 * Never returns a copy of title A with a suffix such as "start here".
+	 */
+	public SeoTitlePair generateSeoTitles(
+			String apiKey,
+			RelayProduct product,
+			RelayBrand brand,
+			RelayPocket pocket,
+			String originalTitle) {
+		String cleaned = stripStartHereSuffix(originalTitle);
+		if (cleaned.isBlank()) {
+			cleaned = "Product";
+		}
+		String fallbackB = firstDistinct(cleaned,
+				pocket != null ? pocket.getHeadline() : null,
+				pocket != null ? pocket.getProblem() : null,
+				pocket != null ? pocket.getNiche() : null,
+				product != null ? product.getInput() : null);
+		if (apiKey == null || apiKey.isBlank()) {
+			return new SeoTitlePair(clampText(cleaned, MAX_LEN), clampText(fallbackB, MAX_LEN));
+		}
+		try {
+			Long productId = product != null ? product.getId() : null;
+			String prompt = buildSeoTitlePrompt(product, brand, pocket, cleaned);
+			String rawJson = apiKey.trim().startsWith("sk-")
+					? callOpenAiCompatible(apiKey.trim(), prompt, productId, "seo_title_ab")
+					: callGemini(apiKey.trim(), prompt, productId, "seo_title_ab");
+			return parseSeoTitles(rawJson, cleaned, fallbackB);
+		}
+		catch (Exception ex) {
+			log.warn("SEO title pair LLM failed for product {} (using product copy): {}",
+					product != null ? product.getId() : null, ex.getMessage());
+			return new SeoTitlePair(clampText(cleaned, MAX_LEN), clampText(fallbackB, MAX_LEN));
+		}
+	}
+
+	public static String stripStartHereSuffix(String title) {
+		if (title == null) {
+			return "";
+		}
+		String cleaned = title.trim().replaceAll("\\s+", " ");
+		String next = cleaned;
+		do {
+			cleaned = next;
+			next = cleaned.replaceFirst("(?i)\\s*[\\u2014\\u2013-]\\s*start here\\s*$", "").trim();
+		}
+		while (!next.equals(cleaned) && !next.isBlank());
+		return cleaned;
+	}
+
+	public static String firstDistinct(String baseTitle, String... candidates) {
+		String base = normalizeTitle(baseTitle);
+		if (candidates == null) {
+			return baseTitle;
+		}
+		for (String raw : candidates) {
+			if (raw == null || raw.isBlank()) {
+				continue;
+			}
+			String trimmed = raw.trim().replaceAll("\\s+", " ");
+			String norm = normalizeTitle(trimmed);
+			if (norm.isEmpty() || norm.equals(base) || norm.startsWith(base) || base.startsWith(norm)) {
+				continue;
+			}
+			return trimmed;
+		}
+		return baseTitle;
+	}
+
+	private String buildSeoTitlePrompt(
+			RelayProduct product,
+			RelayBrand brand,
+			RelayPocket pocket,
+			String originalTitle) {
+		StringBuilder sb = new StringBuilder();
+		sb.append("""
+				You are RelayGuy, writing two different Whop product titles for an A/B test.
+				Return ONLY valid JSON:
+				{"titleA":"...","titleB":"..."}
+
+				RULES:
+				1. Each title is a complete headline, 80 characters or fewer, plain text.
+				2. Title A and title B must be clearly different. Do not reuse one title with extra words on the end.
+				3. Never append "start here", "buy now", "click here", or a dash plus a short command.
+				4. Title A stays close to the original product name when that name is already clear.
+				5. Title B takes a different buyer angle: the result or the problem. Ground it in the context below. Do not invent metrics.
+				""");
+		sb.append("\nOriginal product name: ").append(originalTitle).append("\n");
+		if (brand != null && brand.getTitle() != null && !brand.getTitle().isBlank()) {
+			sb.append("Cover title: ").append(stripStartHereSuffix(brand.getTitle())).append("\n");
+		}
+		if (product != null && product.getProductType() != null) {
+			sb.append("Format: ").append(product.getProductType().getCode().toLowerCase(Locale.ROOT)).append("\n");
+		}
+		if (pocket != null) {
+			if (pocket.getHeadline() != null && !pocket.getHeadline().isBlank()) {
+				sb.append("Pocket headline: ").append(pocket.getHeadline().trim()).append("\n");
+			}
+			if (pocket.getNiche() != null && !pocket.getNiche().isBlank()) {
+				sb.append("Niche: ").append(pocket.getNiche().trim()).append("\n");
+			}
+			if (pocket.getProblem() != null && !pocket.getProblem().isBlank()) {
+				sb.append("Buyer problem: ").append(pocket.getProblem().trim()).append("\n");
+			}
+		}
+		if (product != null && product.getInput() != null && !product.getInput().isBlank()) {
+			sb.append("Creator brief: ").append(truncate(product.getInput(), 500)).append("\n");
+		}
+		return sb.toString();
+	}
+
+	private SeoTitlePair parseSeoTitles(String rawJson, String titleAFallback, String titleBFallback) throws Exception {
+		JsonNode root = objectMapper.readTree(rawJson);
+		String titleA = clampText(stripStartHereSuffix(root.path("titleA").asText("")), MAX_LEN);
+		String titleB = clampText(stripStartHereSuffix(root.path("titleB").asText("")), MAX_LEN);
+		if (titleA.isBlank()) {
+			titleA = clampText(titleAFallback, MAX_LEN);
+		}
+		if (titleB.isBlank() || sameTitle(titleA, titleB)) {
+			titleB = clampText(titleBFallback, MAX_LEN);
+		}
+		if (sameTitle(titleA, titleB)) {
+			titleB = clampText(titleBFallback, MAX_LEN);
+		}
+		return new SeoTitlePair(titleA, titleB);
+	}
+
+	private static boolean sameTitle(String left, String right) {
+		String a = normalizeTitle(left);
+		String b = normalizeTitle(right);
+		return a.isEmpty() || b.isEmpty() || a.equals(b) || a.startsWith(b) || b.startsWith(a);
+	}
+
+	private static String normalizeTitle(String value) {
+		if (value == null) {
+			return "";
+		}
+		return value.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", " ").trim();
 	}
 
 	private String buildPrompt(
@@ -264,7 +408,7 @@ public class ListingLlmService {
 		}
 	}
 
-	private String callGemini(String apiKey, String prompt, Long productId) {
+	private String callGemini(String apiKey, String prompt, Long productId, String operation) {
 		Client client = Client.builder().apiKey(apiKey).build();
 		GenerateContentConfig config = GenerateContentConfig.builder()
 				.responseMimeType("application/json")
@@ -272,14 +416,14 @@ public class ListingLlmService {
 				.build();
 		GenerateContentResponse response = client.models.generateContent(GEMINI_MODEL, prompt, config);
 		String text = response.text();
-		aiUsageMeter.recordGeminiChat(productId, 6, GEMINI_MODEL, response, prompt, text, "listing_draft");
+		aiUsageMeter.recordGeminiChat(productId, 6, GEMINI_MODEL, response, prompt, text, operation);
 		if (text == null || text.isBlank()) {
 			throw new IllegalStateException("Empty listing draft response from Gemini");
 		}
 		return stripMarkdownFences(text);
 	}
 
-	private String callOpenAiCompatible(String apiKey, String prompt, Long productId) throws Exception {
+	private String callOpenAiCompatible(String apiKey, String prompt, Long productId, String operation) throws Exception {
 		HttpClient http = HttpClient.newBuilder()
 				.connectTimeout(Duration.ofSeconds(15))
 				.build();
@@ -305,7 +449,7 @@ public class ListingLlmService {
 		}
 		JsonNode root = objectMapper.readTree(resp.body());
 		String content = root.path("choices").path(0).path("message").path("content").asText("");
-		aiUsageMeter.recordOpenAiChat(productId, 6, OPENAI_MODEL, root, prompt, content, "listing_draft");
+		aiUsageMeter.recordOpenAiChat(productId, 6, OPENAI_MODEL, root, prompt, content, operation);
 		if (content.isBlank()) {
 			throw new IllegalStateException("Empty listing draft response from OpenAI");
 		}
