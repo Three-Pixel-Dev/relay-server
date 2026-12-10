@@ -87,12 +87,23 @@ public class RelayDistributePromoteReader {
 			Integer searchInterest = null;
 			String searchInterestDirection = null;
 			String searchInterestError = null;
+			String titleA = null;
+			String titleB = null;
+			String titlePhase = null;
+			String titleSwitchAt = null;
+			String titleEndsAt = null;
 			if ("seo".equals(key)) {
 				searchInterest = interestScore(settings.get("searchInterest"));
 				searchInterestDirection = direction(settings.get("searchInterestDirection"));
 				if (searchInterest == null) {
 					searchInterestError = text(settings.get("searchInterestError"));
 				}
+				titleA = variantTitle(settings.get("titleVariants"), "A");
+				titleB = variantTitle(settings.get("titleVariants"), "B");
+				Map<String, Object> ab = asMap(settings.get("abTest"));
+				titlePhase = text(ab.get("phase"));
+				titleSwitchAt = text(ab.get("switchAt"));
+				titleEndsAt = text(ab.get("endsAt"));
 			}
 			map.put(key, new ChannelStateDto(
 					channel.isEnabled(),
@@ -103,7 +114,12 @@ public class RelayDistributePromoteReader {
 					clickUrl,
 					searchInterest,
 					searchInterestDirection,
-					searchInterestError));
+					searchInterestError,
+					titleA,
+					titleB,
+					titlePhase,
+					titleSwitchAt,
+					titleEndsAt));
 		}
 		return map;
 	}
@@ -143,6 +159,38 @@ public class RelayDistributePromoteReader {
 			case "rising", "steady", "declining" -> trimmed;
 			default -> null;
 		};
+	}
+
+	@SuppressWarnings("unchecked")
+	private static String variantTitle(Object raw, String id) {
+		if (!(raw instanceof List<?> list)) {
+			return null;
+		}
+		for (Object item : list) {
+			if (!(item instanceof Map<?, ?> map)) {
+				continue;
+			}
+			if (!id.equalsIgnoreCase(String.valueOf(map.get("id")))) {
+				continue;
+			}
+			Object title = map.get("title");
+			if (title == null) {
+				return null;
+			}
+			String trimmed = String.valueOf(title).trim();
+			return trimmed.isEmpty() ? null : trimmed;
+		}
+		return null;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Map<String, Object> asMap(Object value) {
+		if (!(value instanceof Map<?, ?> map)) {
+			return Map.of();
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		map.forEach((k, v) -> out.put(String.valueOf(k), v));
+		return out;
 	}
 
 	private static String text(Object value) {

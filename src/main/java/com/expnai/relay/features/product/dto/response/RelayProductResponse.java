@@ -290,14 +290,24 @@ public record RelayProductResponse(
 			/** rising, steady, or declining. Marketplace search only. */
 			String searchInterestDirection,
 			/** Set when the last Trends lookup failed and no score is available. */
-			String searchInterestError
+			String searchInterestError,
+			/** Marketplace search title A. */
+			String titleA,
+			/** Marketplace search title B. */
+			String titleB,
+			/** A, B, or done. */
+			String titlePhase,
+			/** When title A ends and Whop switches to title B. */
+			String titleSwitchAt,
+			/** When the title test ends. */
+			String titleEndsAt
 	) {
 		public ChannelStateDto(Boolean on, Boolean setting, Integer week, Integer clicks) {
-			this(on, setting, week, clicks, null, null, null, null, null);
+			this(on, setting, week, clicks, null, null, null, null, null, null, null, null, null, null);
 		}
 
 		public ChannelStateDto(Boolean on, Boolean setting, Integer week, Integer clicks, String note) {
-			this(on, setting, week, clicks, note, null, null, null, null);
+			this(on, setting, week, clicks, note, null, null, null, null, null, null, null, null, null);
 		}
 
 		public ChannelStateDto(
@@ -307,7 +317,7 @@ public record RelayProductResponse(
 				Integer clicks,
 				String note,
 				String clickUrl) {
-			this(on, setting, week, clicks, note, clickUrl, null, null, null);
+			this(on, setting, week, clicks, note, clickUrl, null, null, null, null, null, null, null, null);
 		}
 	}
 
