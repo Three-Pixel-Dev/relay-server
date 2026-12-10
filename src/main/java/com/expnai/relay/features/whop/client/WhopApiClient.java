@@ -38,8 +38,8 @@ public class WhopApiClient {
 	private static final Logger log = LoggerFactory.getLogger(WhopApiClient.class);
 	private static final int ERROR_BODY_LIMIT = 300;
 	private static final int MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-	private static final int MAX_FILE_POLL_ATTEMPTS = 8;
-	private static final long FILE_POLL_DELAY_MS = 250L;
+	private static final int MAX_FILE_POLL_ATTEMPTS = 20;
+	private static final long FILE_POLL_DELAY_MS = 1000L;
 	private static final Set<String> ALLOWED_IMAGE_TYPES = Set.of("image/png", "image/jpeg", "image/webp");
 
 	private final ObjectMapper objectMapper;
