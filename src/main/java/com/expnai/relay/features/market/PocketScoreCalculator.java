@@ -20,8 +20,10 @@ import com.expnai.relay.features.product.dto.response.RelayProductResponse.Pocke
  *
  * <p>Scoring heuristic (each dimension normalized 1–100):
  * <ul>
- *   <li><b>Pain</b>: Etsy active listing density (log-scaled buyer demand) + Google result signal + problem urgency specificity.</li>
- *   <li><b>Worse</b>: Google Trends direction (rising > steady > declining) and latest vs avg interest; capped when Trends is unavailable.</li>
+ *   <li><b>Pain</b>: Etsy active listing density (log-scaled buyer demand) + Google result signal + problem urgency specificity.
+ *       Reason text is tiered by count so low-count niches are not described as having strong demand.</li>
+ *   <li><b>Worse</b>: Google Trends direction (rising > steady > declining) reconciled with latest vs avg interest
+ *       so the displayed label always matches the numbers shown; capped when Trends is unavailable.</li>
  *   <li><b>Power</b>: Etsy median price and price range (willingness to pay); falls back conservatively when Etsy prices are absent.</li>
  *   <li><b>Speed</b>: Inverse competition density + rising trends + grounded in creator sources; capped when Google and Trends are missing.</li>
  * </ul>
@@ -31,6 +33,12 @@ import com.expnai.relay.features.product.dto.response.RelayProductResponse.Pocke
  */
 @Component
 public class PocketScoreCalculator {
+
+	// Pain reason tier thresholds
+	static final int ETSY_PAIN_LOW_THRESHOLD = 50;
+	static final int ETSY_PAIN_HIGH_THRESHOLD = 1000;
+	static final long GOOGLE_PAIN_LOW_THRESHOLD = 1_000L;
+	static final long GOOGLE_PAIN_HIGH_THRESHOLD = 100_000L;
 
 	public List<PocketScoresDto> calculateAll(
 			List<GeneratedPocket> pockets,
@@ -84,12 +92,46 @@ public class PocketScoreCalculator {
 					rawPain += 5;
 				}
 				painDataDriven[i] = true;
-				painWhy[i] = String.format(Locale.US, "%,d", listings)
-						+ " active Etsy listings for \"" + etsy.keyword() + "\" indicate active buyer demand.";
+				String formattedListings = String.format(Locale.US, "%,d", listings);
+				if (listings == 0) {
+					painWhy[i] = "No active Etsy listings found for \""
+							+ etsy.keyword() + "\" — no demand signal yet.";
+				}
+				else if (listings < ETSY_PAIN_LOW_THRESHOLD) {
+					String listingNoun = listings == 1 ? "listing" : "listings";
+					painWhy[i] = "Only " + formattedListings + " active Etsy " + listingNoun + " for \""
+							+ etsy.keyword() + "\" — limited demand signal so far.";
+				}
+				else if (listings < ETSY_PAIN_HIGH_THRESHOLD) {
+					painWhy[i] = formattedListings + " active Etsy listings for \""
+							+ etsy.keyword() + "\" show some buyer demand.";
+				}
+				else {
+					painWhy[i] = formattedListings + " active Etsy listings for \""
+							+ etsy.keyword() + "\" indicate strong buyer demand.";
+				}
 			}
 			else if (google != null) {
 				rawPain = 54 + (google.totalResults() > 500_000 ? 12 : 4);
-				painWhy[i] = "Google Search demand for \"" + google.keyword() + "\" supports active problem searches.";
+				long totalResults = google.totalResults();
+				String formattedResults = String.format(Locale.US, "%,d", totalResults);
+				if (totalResults <= 0) {
+					painWhy[i] = "No Google results found for \""
+							+ google.keyword() + "\" — no search demand signal yet.";
+				}
+				else if (totalResults < GOOGLE_PAIN_LOW_THRESHOLD) {
+					String resultNoun = totalResults == 1 ? "result" : "results";
+					painWhy[i] = "Only ~" + formattedResults + " Google " + resultNoun + " for \""
+							+ google.keyword() + "\" — limited search demand signal.";
+				}
+				else if (totalResults < GOOGLE_PAIN_HIGH_THRESHOLD) {
+					painWhy[i] = "~" + formattedResults + " Google results for \""
+							+ google.keyword() + "\" show some search demand.";
+				}
+				else {
+					painWhy[i] = "~" + formattedResults + " Google results for \""
+							+ google.keyword() + "\" support active problem searches.";
+				}
 			}
 			else if (etsy != null) {
 				painWhy[i] = "Estimated from your sources — Etsy sample of " + etsy.effectiveSampledCount()

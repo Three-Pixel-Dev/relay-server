@@ -48,6 +48,11 @@ public class ApifyGoogleMarketClient {
 	private static final int MAX_TITLE_CHARS = 75;
 	private static final int MAX_RELATED_QUERIES = 5;
 
+	// Direction reconciliation thresholds (computeDirection)
+	static final int DIRECTION_ABSOLUTE_THRESHOLD = 10;
+	static final double DIRECTION_RATIO_LOW = 0.5;
+	static final double DIRECTION_RATIO_HIGH = 1.5;
+
 	private final ObjectMapper objectMapper;
 	private final String apifyBaseUrl;
 	private final String apifyToken;
@@ -301,9 +306,12 @@ public class ApifyGoogleMarketClient {
 			throw new IllegalStateException("Apify Google Trends returned no timeline data for \"" + keyword + "\"");
 		}
 
-		List<Integer> values = new ArrayList<>();
+		List<Integer> allValues = new ArrayList<>();
+		List<Integer> completeValues = new ArrayList<>();
 		String firstDate = "";
 		String lastDate = "";
+		String firstCompleteDate = "";
+		String lastCompleteDate = "";
 
 		for (JsonNode point : timeline) {
 			if (point == null || !point.isObject()) {
@@ -319,7 +327,12 @@ public class ApifyGoogleMarketClient {
 			if (extracted == null) {
 				continue;
 			}
-			values.add(extracted);
+			allValues.add(extracted);
+
+			boolean partial = isPartialPoint(point);
+			if (!partial) {
+				completeValues.add(extracted);
+			}
 
 			String dateStr = firstNonBlank(
 					point.path("formattedTime").asText(""),
@@ -331,6 +344,21 @@ public class ApifyGoogleMarketClient {
 			if (!dateStr.isEmpty()) {
 				lastDate = dateStr;
 			}
+			if (!partial) {
+				if (firstCompleteDate.isEmpty() && !dateStr.isEmpty()) {
+					firstCompleteDate = dateStr;
+				}
+				if (!dateStr.isEmpty()) {
+					lastCompleteDate = dateStr;
+				}
+			}
+		}
+
+		// Prefer complete (non-partial) points; fall back to all if skipping partials would leave nothing.
+		List<Integer> values = !completeValues.isEmpty() ? completeValues : allValues;
+		if (!completeValues.isEmpty()) {
+			firstDate = firstCompleteDate;
+			lastDate = lastCompleteDate;
 		}
 
 		if (values.isEmpty()) {
@@ -425,13 +453,96 @@ public class ApifyGoogleMarketClient {
 		int window = Math.max(3, values.size() / 4);
 		double earlyAvg = averageSlice(values, 0, window);
 		double recentAvg = averageSlice(values, values.size() - window, values.size());
+		String windowDir;
 		if (recentAvg >= earlyAvg + 8.0) {
+			windowDir = "rising";
+		}
+		else if (recentAvg <= earlyAvg - 8.0) {
+			windowDir = "declining";
+		}
+		else {
+			windowDir = "steady";
+		}
+
+		// Reconcile window direction with latest point vs overall average so labels match displayed numbers.
+		int latest = values.get(values.size() - 1);
+		double avg = (double) sumValues(values) / values.size();
+		return reconcileDirection(windowDir, latest, avg);
+	}
+
+	private static String reconcileDirection(String windowDir, int latest, double avg) {
+		boolean latestMuchBelowAvg = avg > 0 && latest <= avg * DIRECTION_RATIO_LOW;
+		boolean latestMuchAboveAvg = avg > 0 && latest >= avg * DIRECTION_RATIO_HIGH;
+		boolean latestBelowThreshold = latest < avg - DIRECTION_ABSOLUTE_THRESHOLD;
+		boolean latestAboveThreshold = latest > avg + DIRECTION_ABSOLUTE_THRESHOLD;
+
+		if ("rising".equals(windowDir)) {
+			if (latestMuchBelowAvg) {
+				return "declining";
+			}
+			if (latestBelowThreshold) {
+				return "steady";
+			}
 			return "rising";
 		}
-		if (recentAvg <= earlyAvg - 8.0) {
+		if ("declining".equals(windowDir)) {
+			if (latestMuchAboveAvg) {
+				return "rising";
+			}
+			if (latestAboveThreshold) {
+				return "steady";
+			}
 			return "declining";
 		}
+		// steady
+		if (avg >= DIRECTION_ABSOLUTE_THRESHOLD) {
+			if (latestMuchBelowAvg) {
+				return "declining";
+			}
+			if (latestMuchAboveAvg) {
+				return "rising";
+			}
+		}
 		return "steady";
+	}
+
+	private static int sumValues(List<Integer> values) {
+		int sum = 0;
+		for (int v : values) {
+			sum += v;
+		}
+		return sum;
+	}
+
+	/**
+	 * Detects partial/incomplete timeline points returned by Google Trends for the current period.
+	 * Handles boolean, array-of-boolean, and string representations of {@code isPartial}.
+	 */
+	private static boolean isPartialPoint(JsonNode point) {
+		JsonNode node = point.path("isPartial");
+		if (node.isMissingNode() || node.isNull()) {
+			return false;
+		}
+		if (node.isArray()) {
+			if (node.isEmpty()) {
+				return false;
+			}
+			JsonNode first = node.get(0);
+			if (first.isBoolean()) {
+				return first.asBoolean(false);
+			}
+			if (first.isTextual()) {
+				return "true".equalsIgnoreCase(first.asText("").trim());
+			}
+			return false;
+		}
+		if (node.isBoolean()) {
+			return node.asBoolean(false);
+		}
+		if (node.isTextual()) {
+			return "true".equalsIgnoreCase(node.asText("").trim());
+		}
+		return false;
 	}
 
 	private static double averageSlice(List<Integer> values, int startInclusive, int endExclusive) {

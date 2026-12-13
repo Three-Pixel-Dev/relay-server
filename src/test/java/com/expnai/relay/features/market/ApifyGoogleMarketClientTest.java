@@ -473,6 +473,73 @@ class ApifyGoogleMarketClientTest {
 	}
 
 	@Test
+	void computeDirectionRejectsRisingWhenLatestIsFarBelowAverage() {
+		// Early values ~60-80, recent window high, but last value is 2 (avg ≈ 59).
+		// Window logic alone would say "rising", but reconciliation must override.
+		List<Integer> values = List.of(60, 70, 80, 65, 75, 85, 70, 80, 2);
+		String dir = ApifyGoogleMarketClient.computeDirection(values);
+		assertFalse("rising".equals(dir),
+				"latest 2 with avg ~59 must never be 'rising', got: " + dir);
+		assertEquals("declining", dir);
+	}
+
+	@Test
+	void computeDirectionPreservesPlainRisingDecliningAndSteady() {
+		List<Integer> rising = List.of(10, 15, 20, 30, 40, 50, 60, 70);
+		assertEquals("rising", ApifyGoogleMarketClient.computeDirection(rising));
+
+		List<Integer> declining = List.of(80, 70, 60, 50, 40, 30, 20, 10);
+		assertEquals("declining", ApifyGoogleMarketClient.computeDirection(declining));
+
+		List<Integer> flat = List.of(50, 50, 50, 50, 50, 50, 50, 50);
+		assertEquals("steady", ApifyGoogleMarketClient.computeDirection(flat));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void trendsParsingExcludesPartialLastPointFromLatestAvgAndDirection() throws Exception {
+		HttpClient http = mock(HttpClient.class);
+		// 7 complete points averaging ~59, then a partial point with value 2 that must be excluded.
+		String fixture = """
+				[
+				  {
+				    "searchTerm": "dog boarding checklist",
+				    "interestOverTime_timelineData": [
+				      { "formattedAxisTime": "Jan 5, 2026", "value": [55], "hasData": [true] },
+				      { "formattedAxisTime": "Jan 12, 2026", "value": [60], "hasData": [true] },
+				      { "formattedAxisTime": "Jan 19, 2026", "value": [65], "hasData": [true] },
+				      { "formattedAxisTime": "Jan 26, 2026", "value": [58], "hasData": [true] },
+				      { "formattedAxisTime": "Feb 2, 2026", "value": [62], "hasData": [true] },
+				      { "formattedAxisTime": "Feb 9, 2026", "value": [57], "hasData": [true] },
+				      { "formattedAxisTime": "Feb 16, 2026", "value": [60], "hasData": [true] },
+				      { "formattedAxisTime": "Feb 23, 2026", "value": [2], "hasData": [true], "isPartial": true }
+				    ]
+				  }
+				]
+				""";
+		when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+				.thenReturn(mockResponse(200, fixture));
+
+		ApifyGoogleMarketClient client = new ApifyGoogleMarketClient(
+				objectMapper, BASE_URL, FAKE_TOKEN,
+				"apify~google-search-scraper", "apify~google-trends-scraper", 90, http);
+
+		GoogleTrendsResult result = client.fetchGoogleTrends("dog boarding checklist");
+
+		// Partial point excluded: latest should be 60 (last complete), not 2.
+		assertEquals(60, result.latestInterest());
+		// Avg of complete points only (not dragged down by partial 2).
+		assertTrue(result.avgInterest() > 40,
+				"avg should reflect complete points only, got: " + result.avgInterest());
+		// Direction must not be "rising" when latest ~ avg.
+		assertFalse("rising".equals(result.trendDirection()),
+				"direction should not be rising with latest≈avg, got: " + result.trendDirection());
+		// Date range should end at the last complete point, not the partial one.
+		assertTrue(result.dateRange().contains("Feb 16, 2026"));
+		assertFalse(result.dateRange().contains("Feb 23, 2026"));
+	}
+
+	@Test
 	void orchestrationThrowsBusinessRuleExceptionWhenAllProvidersFail() {
 		EtsyListingSearchClient etsy = mock(EtsyListingSearchClient.class);
 		ApifyEtsySearchClient apifyEtsy = mock(ApifyEtsySearchClient.class);
