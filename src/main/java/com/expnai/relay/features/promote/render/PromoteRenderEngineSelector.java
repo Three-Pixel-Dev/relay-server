@@ -14,9 +14,9 @@ import com.expnai.relay.features.promote.render.PromoteRenderProperties.EngineMo
 import lombok.RequiredArgsConstructor;
 
 /**
- * Selects between Higgsfield and Cinematic (Remotion + ElevenLabs) render engines
- * according to the configured rollout mode ({@code higgsfield}, {@code cinematic_pilot}, {@code cinematic})
- * and optional explicit fallback setting.
+ * Selects between Higgsfield, Cinematic (Remotion + ElevenLabs), Gemini, and FlipThrough (free local FFmpeg)
+ * render engines according to the configured rollout mode ({@code higgsfield}, {@code cinematic_pilot},
+ * {@code cinematic}, {@code gemini_video}, {@code flipthrough}) and optional explicit fallback setting.
  */
 @Component
 @RequiredArgsConstructor
@@ -28,9 +28,13 @@ public class PromoteRenderEngineSelector {
 	private final HiggsfieldRenderEngine higgsfieldRenderEngine;
 	private final CinematicRenderEngine cinematicRenderEngine;
 	private final GeminiVideoRenderEngine geminiVideoRenderEngine;
+	private final FlipThroughRenderEngine flipThroughRenderEngine;
 
 	public PromoteRenderEngine selectFor(boolean firstVideoGate) {
 		EngineMode mode = properties.mode();
+		if (mode == EngineMode.FLIPTHROUGH) {
+			return flipThroughRenderEngine;
+		}
 		if (mode == EngineMode.GEMINI_VIDEO) {
 			return geminiVideoRenderEngine;
 		}
@@ -45,6 +49,22 @@ public class PromoteRenderEngineSelector {
 
 	public boolean usesCinematicFor(boolean firstVideoGate) {
 		return selectFor(firstVideoGate) == cinematicRenderEngine;
+	}
+
+	/**
+	 * Returns true if the currently selected engine requires Higgsfield credentials.
+	 * FlipThrough, Cinematic, and Gemini engines do not require Higgsfield.
+	 */
+	public boolean requiresHiggsfieldFor(boolean firstVideoGate) {
+		PromoteRenderEngine engine = selectFor(firstVideoGate);
+		return engine == higgsfieldRenderEngine;
+	}
+
+	/**
+	 * Returns the engine ID string for the currently selected engine.
+	 */
+	public String engineIdFor(boolean firstVideoGate) {
+		return selectFor(firstVideoGate).engineId();
 	}
 
 	/**

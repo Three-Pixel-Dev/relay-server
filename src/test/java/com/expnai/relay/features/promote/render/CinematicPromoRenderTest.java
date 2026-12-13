@@ -101,7 +101,8 @@ class CinematicPromoRenderTest {
 		HiggsfieldRenderEngine higgsfield = mock(HiggsfieldRenderEngine.class);
 		CinematicRenderEngine cinematic = mock(CinematicRenderEngine.class);
 		GeminiVideoRenderEngine geminiVideo = mock(GeminiVideoRenderEngine.class);
-		PromoteRenderEngineSelector selector = new PromoteRenderEngineSelector(props, higgsfield, cinematic, geminiVideo);
+		FlipThroughRenderEngine flipThrough = mock(FlipThroughRenderEngine.class);
+		PromoteRenderEngineSelector selector = new PromoteRenderEngineSelector(props, higgsfield, cinematic, geminiVideo, flipThrough);
 
 		// Default: higgsfield (safe rollback)
 		assertEquals(higgsfield, selector.selectFor(true));

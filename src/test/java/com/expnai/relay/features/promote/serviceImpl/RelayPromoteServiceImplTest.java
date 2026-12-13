@@ -48,6 +48,7 @@ import com.expnai.relay.features.product.storage.FileStorageService;
 import com.expnai.relay.features.promote.higgsfield.RelayHiggsfieldCredentialService;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
+import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
 import com.expnai.relay.features.promote.worker.PromotePinWorker;
 import com.expnai.relay.features.promote.worker.PromoteVideoWorker;
 
@@ -183,7 +184,11 @@ class RelayPromoteServiceImplTest {
 	}
 
 	@Test
-	void startFailsWithoutHiggsfield() {
+	void startFailsWithoutHiggsfieldWhenRequired() {
+		PromoteRenderEngineSelector selector = mock(PromoteRenderEngineSelector.class);
+		when(selector.requiresHiggsfieldFor(true)).thenReturn(true);
+		org.springframework.test.util.ReflectionTestUtils.setField(service, "renderEngineSelector", selector);
+
 		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
 				eq(7L), eq("higgsfield"), eq(RelayServiceStatus.CONNECTED)))
 				.thenReturn(Optional.empty());
@@ -193,6 +198,25 @@ class RelayPromoteServiceImplTest {
 		BusinessRuleException ex = assertThrows(BusinessRuleException.class, () -> service.start(5L));
 		assertTrue(ex.getMessage().toLowerCase().contains("higgsfield"));
 		verify(promoAssets, never()).save(any());
+	}
+
+	@Test
+	void startSucceedsWithoutHiggsfieldWhenFlipthroughEngine() {
+		PromoteRenderEngineSelector selector = mock(PromoteRenderEngineSelector.class);
+		when(selector.requiresHiggsfieldFor(true)).thenReturn(false);
+		org.springframework.test.util.ReflectionTestUtils.setField(service, "renderEngineSelector", selector);
+
+		// No Higgsfield connection or credentials — must NOT throw
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				eq(7L), eq("higgsfield"), eq(RelayServiceStatus.CONNECTED)))
+				.thenReturn(Optional.empty());
+
+		service.start(5L);
+
+		assertEquals(1, storedVideos.size());
+		assertEquals(RelayPromoAssetStatus.RUNNING, storedVideos.get(0).getStatus());
+		verify(worker).generateAsync(5L, 7L, storedVideos.get(0).getId(), true);
+		verify(higgsfieldCredentials, never()).requireCredentials(anyLong());
 	}
 
 	@Test

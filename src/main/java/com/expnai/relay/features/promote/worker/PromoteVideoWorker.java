@@ -150,7 +150,10 @@ public class PromoteVideoWorker {
 			asset.setErrorMessage(null);
 			asset.setStatus(firstVideoGate ? RelayPromoAssetStatus.GATE : RelayPromoAssetStatus.DONE);
 			if (asset.getDuration() == null || asset.getDuration().isBlank()) {
-				asset.setDuration(formatDuration(HiggsfieldClient.DEFAULT_DURATION_SECONDS));
+				int durSeconds = result.durationSeconds() != null
+						? result.durationSeconds()
+						: HiggsfieldClient.DEFAULT_DURATION_SECONDS;
+				asset.setDuration(formatDuration(durSeconds));
 			}
 			promoAssetRepository.save(asset);
 

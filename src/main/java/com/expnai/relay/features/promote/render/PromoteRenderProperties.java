@@ -18,18 +18,21 @@ public class PromoteRenderProperties {
 		HIGGSFIELD,
 		CINEMATIC_PILOT,
 		CINEMATIC,
-		GEMINI_VIDEO;
+		GEMINI_VIDEO,
+		FLIPTHROUGH;
 
 		public static EngineMode parse(String raw) {
 			if (raw == null || raw.isBlank()) {
-				return HIGGSFIELD;
+				return FLIPTHROUGH;
 			}
 			String normalized = raw.trim().toLowerCase(Locale.ROOT).replace('-', '_');
 			return switch (normalized) {
 				case "cinematic_pilot", "pilot" -> CINEMATIC_PILOT;
 				case "cinematic", "remotion", "local" -> CINEMATIC;
 				case "gemini_video", "gemini", "ai_video" -> GEMINI_VIDEO;
-				default -> HIGGSFIELD;
+				case "flipthrough", "flip_through", "ffmpeg", "free" -> FLIPTHROUGH;
+				case "higgsfield" -> HIGGSFIELD;
+				default -> FLIPTHROUGH;
 			};
 		}
 	}

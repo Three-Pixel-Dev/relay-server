@@ -33,8 +33,12 @@ public interface PromoteRenderEngine {
 			String providerRequestId,
 			String videoUrl,
 			BigDecimal spendUsd,
-			String threadNote
+			String threadNote,
+			Integer durationSeconds
 	) {
+		public RenderResult(String engineId, String providerRequestId, String videoUrl, BigDecimal spendUsd, String threadNote) {
+			this(engineId, providerRequestId, videoUrl, spendUsd, threadNote, null);
+		}
 	}
 
 	RenderResult render(RenderRequest request, Consumer<RenderProgress> onProgress);

@@ -2,6 +2,7 @@ package com.expnai.relay.features.product.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -27,6 +28,7 @@ import com.expnai.relay.features.product.dto.response.RelayProductResponse.Chann
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.MetricsDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoteStateDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PublishStateDto;
+import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 class RelayDistributePromoteReaderTest {
@@ -43,8 +45,11 @@ class RelayDistributePromoteReaderTest {
 		promoAssets = mock(RelayPromoAssetRepository.class);
 		metrics = mock(RelayMetricRepository.class);
 		clickRedirect = mock(MarketplaceClickRedirectService.class);
+		PromoteRenderEngineSelector selector = mock(PromoteRenderEngineSelector.class);
+		when(selector.engineIdFor(true)).thenReturn("flipthrough");
+		when(selector.requiresHiggsfieldFor(true)).thenReturn(false);
 		reader = new RelayDistributePromoteReader(
-				channels, promoAssets, metrics, clickRedirect, new ObjectMapper());
+				channels, promoAssets, metrics, clickRedirect, new ObjectMapper(), selector);
 	}
 
 	@Test
@@ -146,6 +151,42 @@ class RelayDistributePromoteReaderTest {
 
 		assertEquals(null, out.distribute().get("seo").searchInterest());
 		assertEquals("Apify Google Trends request timed out", out.distribute().get("seo").searchInterestError());
+	}
+
+	@Test
+	void enrichFlipthroughReturnsNullEstimatesAndRequiresHiggsfieldFalse() {
+		when(channels.findByProductIdOrderByIdAsc(9L)).thenReturn(List.of());
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(9L, RelayPromoAssetType.VIDEO)).thenReturn(List.of());
+		when(metrics.findByProductId(9L)).thenReturn(List.of());
+
+		RelayProductResponse out = reader.enrich(baseResponse(0, 0), 9L);
+
+		PromoteStateDto promote = out.promote();
+		assertEquals("flipthrough", promote.engine());
+		assertFalse(promote.requiresHiggsfield());
+		assertNull(promote.estimateUsd());
+		assertNull(promote.nextSpendUsd());
+	}
+
+	@Test
+	void enrichHiggsfieldReturnsEstimatesAndRequiresHiggsfieldTrue() {
+		PromoteRenderEngineSelector higgsSelector = mock(PromoteRenderEngineSelector.class);
+		when(higgsSelector.engineIdFor(true)).thenReturn("higgsfield");
+		when(higgsSelector.requiresHiggsfieldFor(true)).thenReturn(true);
+		RelayDistributePromoteReader higgsReader = new RelayDistributePromoteReader(
+				channels, promoAssets, metrics, clickRedirect, new ObjectMapper(), higgsSelector);
+
+		when(channels.findByProductIdOrderByIdAsc(9L)).thenReturn(List.of());
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(9L, RelayPromoAssetType.VIDEO)).thenReturn(List.of());
+		when(metrics.findByProductId(9L)).thenReturn(List.of());
+
+		RelayProductResponse out = higgsReader.enrich(baseResponse(0, 0), 9L);
+
+		PromoteStateDto promote = out.promote();
+		assertEquals("higgsfield", promote.engine());
+		assertTrue(promote.requiresHiggsfield());
+		assertEquals(RelayDistributePromoteReader.PROMOTE_TOTAL_ESTIMATE_USD, promote.estimateUsd());
+		assertEquals(RelayDistributePromoteReader.PROMOTE_FIRST_VIDEO_USD, promote.nextSpendUsd());
 	}
 
 	private static RelayProductResponse baseResponse(int sales, double revenue) {

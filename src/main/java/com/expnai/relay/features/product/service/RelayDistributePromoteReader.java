@@ -25,6 +25,7 @@ import com.expnai.relay.features.product.dto.response.RelayProductResponse.Promo
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromotePinsDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoteStateDto;
 import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient;
+import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -53,6 +54,7 @@ public class RelayDistributePromoteReader {
 	private final RelayMetricRepository metricRepository;
 	private final MarketplaceClickRedirectService marketplaceClickRedirectService;
 	private final ObjectMapper objectMapper;
+	private final PromoteRenderEngineSelector renderEngineSelector;
 
 	@Transactional(readOnly = true)
 	public RelayProductResponse enrich(RelayProductResponse response, Long productId) {
@@ -214,16 +216,24 @@ public class RelayDistributePromoteReader {
 
 	private PromoteStateDto toPromote(Long productId, List<RelayPromoAsset> videos, List<RelayPromoAsset> pins) {
 		PromotePinsDto pinsDto = toPins(productId, pins);
+		String engineId = renderEngineSelector != null ? renderEngineSelector.engineIdFor(true) : "flipthrough";
+		boolean requiresHiggsfield = renderEngineSelector != null && renderEngineSelector.requiresHiggsfieldFor(true);
+		boolean freeEngine = !requiresHiggsfield;
+
 		if (videos == null || videos.isEmpty()) {
+			BigDecimal est = freeEngine ? null : PROMOTE_TOTAL_ESTIMATE_USD;
+			BigDecimal next = freeEngine ? null : PROMOTE_FIRST_VIDEO_USD;
 			return new PromoteStateDto(
 					List.of(),
 					"todo",
 					false,
-					PROMOTE_TOTAL_ESTIMATE_USD,
-					PROMOTE_FIRST_VIDEO_USD,
+					est,
+					next,
 					null,
 					null,
-					pinsDto);
+					pinsDto,
+					engineId,
+					requiresHiggsfield);
 		}
 		List<PromoVideoDto> videoDtos = videos.stream()
 				.map(asset -> new PromoVideoDto(
@@ -234,8 +244,8 @@ public class RelayDistributePromoteReader {
 				.toList();
 		boolean scheduled = videos.stream().anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.SCHEDULED);
 		String status = promoteStatus(videos);
-		BigDecimal estimate = PROMOTE_TOTAL_ESTIMATE_USD;
-		BigDecimal nextSpend = switch (status) {
+		BigDecimal estimate = freeEngine ? null : PROMOTE_TOTAL_ESTIMATE_USD;
+		BigDecimal nextSpend = freeEngine ? null : switch (status) {
 			case "todo", "running" -> PROMOTE_FIRST_VIDEO_USD;
 			case "gate" -> PROMOTE_REMAINING_USD;
 			default -> null;
@@ -250,7 +260,7 @@ public class RelayDistributePromoteReader {
 				.reduce((first, second) -> second)
 				.orElse(null);
 
-		return new PromoteStateDto(videoDtos, status, scheduled, estimate, nextSpend, groundingSummary, lastError, pinsDto);
+		return new PromoteStateDto(videoDtos, status, scheduled, estimate, nextSpend, groundingSummary, lastError, pinsDto, engineId, requiresHiggsfield);
 	}
 
 	private PromotePinsDto toPins(Long productId, List<RelayPromoAsset> pins) {

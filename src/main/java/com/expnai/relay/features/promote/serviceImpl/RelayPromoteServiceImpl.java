@@ -111,12 +111,15 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		GroundedMedia media = mediaSelector.selectForProduct(productId);
 
 		RelayUser user = requireCurrentUser();
-		recordAudit(user, product, "PROMOTE_START",
-				"Start first promo video via Higgsfield (" + media.summary() + "; estimate $"
+		boolean freeEngine = renderEngineSelector != null && !renderEngineSelector.requiresHiggsfieldFor(true);
+		String startDetail = freeEngine
+				? "Start first promo video via free flip-through (" + media.summary() + ")"
+				: "Start first promo video via Higgsfield (" + media.summary() + "; estimate $"
 						+ RelayDistributePromoteReader.PROMOTE_FIRST_VIDEO_USD
 						+ " of ~$"
 						+ RelayDistributePromoteReader.PROMOTE_TOTAL_ESTIMATE_USD
-						+ ")");
+						+ ")";
+		recordAudit(user, product, "PROMOTE_START", startDetail);
 
 		RelayPromoAsset first = newVideo(
 				product, "3 things inside", "0:20", RelayPromoAssetStatus.RUNNING, media.sourceMediaJson());
@@ -140,9 +143,12 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		GroundedMedia media = mediaSelector.selectForProduct(productId);
 
 		RelayUser user = requireCurrentUser();
-		recordAudit(user, product, "PROMOTE_APPROVE",
-				"Approved first promo video; enqueue remaining 9 via Higgsfield (" + media.summary()
-						+ "; estimate $" + RelayDistributePromoteReader.PROMOTE_REMAINING_USD + ")");
+		boolean freeApprove = renderEngineSelector != null && !renderEngineSelector.requiresHiggsfieldFor(false);
+		String approveDetail = freeApprove
+				? "Approved first promo video; enqueue remaining 9 via free flip-through (" + media.summary() + ")"
+				: "Approved first promo video; enqueue remaining 9 via Higgsfield (" + media.summary()
+						+ "; estimate $" + RelayDistributePromoteReader.PROMOTE_REMAINING_USD + ")";
+		recordAudit(user, product, "PROMOTE_APPROVE", approveDetail);
 
 		first.setStatus(RelayPromoAssetStatus.DONE);
 		promoAssetRepository.save(first);
@@ -183,8 +189,11 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		GroundedMedia media = mediaSelector.selectForProduct(productId);
 
 		RelayUser user = requireCurrentUser();
-		recordAudit(user, product, "PROMOTE_REDO",
-				"Regenerate first promo video via Higgsfield (" + media.summary() + ")");
+		boolean freeRedo = renderEngineSelector != null && !renderEngineSelector.requiresHiggsfieldFor(true);
+		String redoDetail = freeRedo
+				? "Regenerate first promo video via free flip-through (" + media.summary() + ")"
+				: "Regenerate first promo video via Higgsfield (" + media.summary() + ")";
+		recordAudit(user, product, "PROMOTE_REDO", redoDetail);
 
 		for (RelayPromoAsset asset : existing) {
 			asset.delete();
@@ -290,8 +299,8 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 	}
 
 	private void requireRenderEngineReady(Long userId, boolean firstVideoGate) {
-		if (renderEngineSelector != null && renderEngineSelector.usesCinematicFor(firstVideoGate)) {
-			// Local in-process cinematic renderer runs inside relay-server (no external worker URL required).
+		if (renderEngineSelector != null && !renderEngineSelector.requiresHiggsfieldFor(firstVideoGate)) {
+			// Local engines (cinematic, flipthrough, gemini) run inside relay-server; no Higgsfield key needed.
 			return;
 		}
 		requireHiggsfield(userId);

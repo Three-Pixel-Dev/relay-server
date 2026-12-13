@@ -362,10 +362,12 @@ public record RelayProductResponse(
 			BigDecimal nextSpendUsd,
 			String groundingSummary,
 			String lastError,
-			PromotePinsDto pins
+			PromotePinsDto pins,
+			String engine,
+			Boolean requiresHiggsfield
 	) {
 		public PromoteStateDto(List<PromoVideoDto> videos, String status, boolean scheduled) {
-			this(videos, status, scheduled, null, null, null, null, null);
+			this(videos, status, scheduled, null, null, null, null, null, null, null);
 		}
 
 		public PromoteStateDto(
@@ -374,7 +376,19 @@ public record RelayProductResponse(
 				boolean scheduled,
 				BigDecimal estimateUsd,
 				BigDecimal nextSpendUsd) {
-			this(videos, status, scheduled, estimateUsd, nextSpendUsd, null, null, null);
+			this(videos, status, scheduled, estimateUsd, nextSpendUsd, null, null, null, null, null);
+		}
+
+		public PromoteStateDto(
+				List<PromoVideoDto> videos,
+				String status,
+				boolean scheduled,
+				BigDecimal estimateUsd,
+				BigDecimal nextSpendUsd,
+				String groundingSummary,
+				String lastError,
+				PromotePinsDto pins) {
+			this(videos, status, scheduled, estimateUsd, nextSpendUsd, groundingSummary, lastError, pins, null, null);
 		}
 	}
 
