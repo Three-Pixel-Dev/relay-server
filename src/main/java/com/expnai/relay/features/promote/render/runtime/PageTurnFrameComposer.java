@@ -17,6 +17,8 @@ public final class PageTurnFrameComposer {
 
 	private static final Color PAPER_BACK = new Color(0xF3, 0xEF, 0xE6);
 	private static final int STRIP_WIDTH = 4;
+	public static final double ZOOM_MIN_SCALE = 1.0;
+	public static final double ZOOM_MAX_SCALE = 1.035;
 
 	private final int width;
 	private final int height;
@@ -57,28 +59,59 @@ public final class PageTurnFrameComposer {
 		return scaleToFit(src, pageW, pageH);
 	}
 
-	/** Render a hold frame with gentle zoom. */
+	/** Render a hold frame with gentle zoom (zoom-in default). */
 	public void renderHoldFrame(Graphics2D g, BufferedImage bg, BufferedImage page, double progress) {
+		renderHoldFrame(g, bg, page, progress, false);
+	}
+
+	/** Render a hold frame with gentle zoom (zoom-in when {@code zoomOut} is false, zoom-out when true). */
+	public void renderHoldFrame(Graphics2D g, BufferedImage bg, BufferedImage page, double progress, boolean zoomOut) {
 		g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
 		g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
 		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 
 		g.drawImage(bg, 0, 0, null);
 
-		double scale = 1.0 + 0.035 * smoothstep(progress);
+		double scale = holdScale(progress, zoomOut);
 		drawFlatPageWithShadow(g, page, scale);
 	}
 
-	/** Get the scale factor at end of hold (for turn continuity). */
-	public double getEndHoldScale() {
-		return 1.035;
+	/** Compute the hold scale factor for the given progress [0..1] and zoom direction. */
+	public double holdScale(double progress, boolean zoomOut) {
+		double s = smoothstep(progress);
+		double delta = ZOOM_MAX_SCALE - ZOOM_MIN_SCALE;
+		return zoomOut ? (ZOOM_MAX_SCALE - delta * s) : (ZOOM_MIN_SCALE + delta * s);
 	}
 
-	/** Render a page-turn transition frame. */
+	/** Get the scale factor at start of hold (for next-page continuity). */
+	public double getStartHoldScale(boolean zoomOut) {
+		return zoomOut ? ZOOM_MAX_SCALE : ZOOM_MIN_SCALE;
+	}
+
+	/** Get the scale factor at end of hold (for turn continuity, zoom-in default). */
+	public double getEndHoldScale() {
+		return getEndHoldScale(false);
+	}
+
+	/** Get the scale factor at end of hold for the given zoom direction (for turn continuity). */
+	public double getEndHoldScale(boolean zoomOut) {
+		return zoomOut ? ZOOM_MIN_SCALE : ZOOM_MAX_SCALE;
+	}
+
+	/** Render a page-turn transition frame (zoom-in default). */
 	public void renderTurnFrame(Graphics2D g,
 			BufferedImage currentBg, BufferedImage nextBg,
 			BufferedImage currentPage, BufferedImage nextPage,
 			double p) {
+		renderTurnFrame(g, currentBg, nextBg, currentPage, nextPage, p, false);
+	}
+
+	/** Render a page-turn transition frame matching the variant's zoom direction. */
+	public void renderTurnFrame(Graphics2D g,
+			BufferedImage currentBg, BufferedImage nextBg,
+			BufferedImage currentPage, BufferedImage nextPage,
+			double p,
+			boolean zoomOut) {
 		g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
 		g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
 		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
@@ -95,30 +128,39 @@ public final class PageTurnFrameComposer {
 			g.setComposite(oldComp);
 		}
 
-		// Draw next page flat underneath at scale 1.0 (its own size)
-		drawFlatPageWithShadow(g, nextPage, 1.0);
+		// Turning page uses end-hold scale for continuity; next page arrives at next segment's start scale.
+		// When nextStartScale > turnScale (zoom-out), ease nextScale from turnScale -> nextStartScale
+		// so nextPage never peeks out behind currentPage at p=0 and lands at nextStartScale at p=1.
+		double turnScale = getEndHoldScale(zoomOut);
+		double nextStartScale = getStartHoldScale(zoomOut);
+		double nextScale = nextStartScale > turnScale
+				? turnScale + (nextStartScale - turnScale) * easedP
+				: nextStartScale;
+
+		// Draw next page flat underneath at its target scale
+		drawFlatPageWithShadow(g, nextPage, nextScale);
 
 		int curW = currentPage.getWidth();
 		int curH = currentPage.getHeight();
 		int nextW = nextPage.getWidth();
 		int nextH = nextPage.getHeight();
 
-		// Turning page uses end-hold scale for continuity
-		double turnScale = getEndHoldScale();
 		double displayedW = curW * turnScale;
 		double displayedH = curH * turnScale;
 
-		// Shadow on next page near spine (uses next page's own dims)
+		// Shadow on next page near spine (uses next page's displayed dims)
 		double sinTheta = Math.sin(theta);
 		if (sinTheta > 0.01) {
-			double spineX = centerX - nextW / 2.0;
-			double shadowWidth = nextW * 0.35 * sinTheta;
+			double nextDispW = nextW * nextScale;
+			double nextDispH = nextH * nextScale;
+			double spineX = centerX - nextDispW / 2.0;
+			double shadowWidth = nextDispW * 0.35 * sinTheta;
 			float shadowAlpha = (float) (0.35 * sinTheta);
 			for (int sx = 0; sx < (int) shadowWidth; sx++) {
 				float a = shadowAlpha * (1.0f - (float) sx / (float) shadowWidth);
 				g.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, a));
 				g.setColor(Color.BLACK);
-				g.fillRect((int) (spineX + sx), (int) (centerY - nextH / 2.0), 1, nextH);
+				g.fillRect((int) (spineX + sx), (int) (centerY - nextDispH / 2.0), 1, (int) Math.round(nextDispH));
 			}
 			g.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 1.0f));
 		}

@@ -39,6 +39,19 @@ public class AsyncConfig {
 		return executor;
 	}
 
+	/** Single-threaded pool for promo video renders; queued one at a time so local renders never reject. */
+	@Bean(name = "promoRenderTaskExecutor")
+	public Executor promoRenderTaskExecutor() {
+		ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+		executor.setCorePoolSize(1);
+		executor.setMaxPoolSize(1);
+		executor.setQueueCapacity(200);
+		executor.setThreadNamePrefix("promo-render-");
+		executor.setWaitForTasksToCompleteOnShutdown(false);
+		executor.initialize();
+		return executor;
+	}
+
 	@Bean
 	@ConditionalOnMissingBean(ObjectMapper.class)
 	public ObjectMapper objectMapper() {

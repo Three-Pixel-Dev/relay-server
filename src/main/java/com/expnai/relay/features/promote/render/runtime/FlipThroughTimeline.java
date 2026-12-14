@@ -34,6 +34,16 @@ public final class FlipThroughTimeline {
 	 * n must be >= 2.
 	 */
 	public static Timeline build(int imageCount) {
+		return build(imageCount, false);
+	}
+
+	/**
+	 * Build a timeline from n usable images.
+	 * When {@code coverLast} is true, the cover is at index {@code n - 1}, plays last as an end card
+	 * with the cover hold, and cycling repeats only interior pages ({@code 0..n-2}) before turning into the cover.
+	 * n must be >= 2.
+	 */
+	public static Timeline build(int imageCount, boolean coverLast) {
 		if (imageCount < 2) {
 			throw new IllegalArgumentException("Flip-through requires at least 2 images, got " + imageCount);
 		}
@@ -139,19 +149,34 @@ public final class FlipThroughTimeline {
 			}
 		}
 
-		// Build segments
+		// Build segments (cover hold is currently at holdFrameCounts[0]; move to last if coverLast)
+		if (coverLast && holdFrameCounts.size() > 1) {
+			int coverFrames = holdFrameCounts.remove(0);
+			holdFrameCounts.add(coverFrames);
+		}
+
 		List<Segment> segments = new ArrayList<>();
 		int finalTotalFrames = 0;
-		for (int i = 0; i < holdFrameCounts.size(); i++) {
+		int segCount = holdFrameCounts.size();
+		for (int i = 0; i < segCount; i++) {
 			int imgIdx;
-			if (i < n) {
+			if (coverLast) {
+				if (i == segCount - 1) {
+					imgIdx = n - 1;
+				}
+				else {
+					imgIdx = i % (n - 1);
+				}
+			}
+			else if (i < n) {
 				imgIdx = i;
-			} else {
+			}
+			else {
 				imgIdx = ((i - n) % (n - 1)) + 1;
 			}
 			segments.add(new Segment(imgIdx, holdFrameCounts.get(i)));
 			finalTotalFrames += holdFrameCounts.get(i);
-			if (i < holdFrameCounts.size() - 1) {
+			if (i < segCount - 1) {
 				finalTotalFrames += turnFramesPerTurn;
 			}
 		}

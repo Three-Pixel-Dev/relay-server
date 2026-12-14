@@ -41,6 +41,7 @@ import com.expnai.relay.features.ai.BrandingLlmService;
 import com.expnai.relay.features.ai.AiProviderException;
 import com.expnai.relay.features.ai.GeminiImageClient;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
+import com.expnai.relay.features.product.ingest.ColorDescriber;
 import com.expnai.relay.features.product.mapper.RelayProductMapper;
 import com.expnai.relay.features.product.sse.ProductSseHub;
 import com.expnai.relay.features.product.storage.FileStorageService;
@@ -301,6 +302,7 @@ public class ReadyExportWorker {
 						Palette: %s
 						Rules:
 						- Pure visual illustration only — NO text, NO words, NO letters, NO numbers, NO watermarks.
+						- Never render colour codes, hex values, colour names, swatches, palette strips, legends or labels.
 						- Clean white or matching soft background, crisp modern flat/editorial vector-like style, balanced 4:3 composition.
 						""".formatted(
 						sec.getTitle() != null ? sec.getTitle() : ("Section " + (i + 1)),
@@ -336,7 +338,7 @@ public class ReadyExportWorker {
 		return bytesBySection;
 	}
 
-	private String buildPaletteHint(RelayBrand brand) {
+	String buildPaletteHint(RelayBrand brand) {
 		BrandingLlmService.BrandPalette pal = null;
 		if (brand != null && brand.getPaletteJson() != null && !brand.getPaletteJson().isBlank()) {
 			try {
@@ -352,11 +354,25 @@ public class ReadyExportWorker {
 		if (pal == null) {
 			pal = BrandingLlmService.housePalette(brand != null ? brand.getPaletteIndex() : 0);
 		}
-		List<String> cols = pal.cols();
+		return paletteHintFor(pal);
+	}
+
+	static String paletteHintFor(BrandingLlmService.BrandPalette pal) {
+		List<String> cols = pal != null ? pal.cols() : null;
 		return String.format(
-				"%s palette (page %s, ink %s, accent %s, tint %s, muted %s)",
-				pal.name() != null && !pal.name().isBlank() ? pal.name() : "Custom",
-				cols.get(0), cols.get(1), cols.get(2), cols.get(3), cols.get(4));
+				"soft colour scheme: %s background with %s linework, %s accents, %s secondary tones and muted %s details",
+				describeColorAt(cols, 0),
+				describeColorAt(cols, 1),
+				describeColorAt(cols, 2),
+				describeColorAt(cols, 3),
+				describeColorAt(cols, 4));
+	}
+
+	private static String describeColorAt(List<String> cols, int index) {
+		if (cols == null || index < 0 || index >= cols.size()) {
+			return "neutral";
+		}
+		return ColorDescriber.describe(cols.get(index));
 	}
 
 	private byte[] readStoredBytesQuietly(String storageKey) {

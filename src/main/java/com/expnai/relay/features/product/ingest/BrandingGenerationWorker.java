@@ -2,6 +2,7 @@ package com.expnai.relay.features.product.ingest;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import org.slf4j.Logger;
@@ -207,21 +208,27 @@ public class BrandingGenerationWorker {
 		publishTerminalProduct(productId);
 	}
 
-	private String buildCoverPrompt(BrandingContext ctx, GeneratedBrand generated, int variant) {
+	String buildCoverPrompt(BrandingContext ctx, GeneratedBrand generated, int variant) {
 		BrandingLlmService.BrandPalette pal = generated.palette() != null
 				? generated.palette()
 				: BrandingLlmService.housePalette(0);
 		List<String> cols = pal.cols();
+		String bgColor = describeColorAt(cols, 0);
+		String inkColor = describeColorAt(cols, 1);
+		String accentColor = describeColorAt(cols, 2);
+		String tintColor = describeColorAt(cols, 3);
+		String mutedColor = describeColorAt(cols, 4);
+		String displayStyle = describeFontStyle(pal.display());
+		String bodyStyle = describeFontStyle(pal.body());
 		String paletteDesc = String.format(
-				"%s palette — page background %s, primary ink %s, accent %s, soft tint %s, muted ink %s; typography inspired by %s (display) and %s (body)",
-				pal.name(),
-				cols.get(0),
-				cols.get(1),
-				cols.get(2),
-				cols.get(3),
-				cols.get(4),
-				pal.display(),
-				pal.body());
+				"Colour scheme: %s background, %s main text, %s accent, with %s secondary tones and muted %s details. Typography style: bold %s display type with a clean readable %s body face.",
+				withIndefiniteArticle(bgColor),
+				inkColor,
+				withIndefiniteArticle(accentColor),
+				tintColor,
+				mutedColor,
+				displayStyle,
+				bodyStyle);
 		List<String> dirs = generated.coverDirections();
 		String layoutMood = (dirs != null && variant >= 0 && variant < dirs.size() && dirs.get(variant) != null)
 				? dirs.get(variant)
@@ -250,6 +257,7 @@ public class BrandingGenerationWorker {
 				Visual direction: %s%s
 				Rules:
 				- Render ONLY the exact title text%s cleanly with zero typos, no extra lorem ipsum, no watermarks, no publisher badges or "built by" footer text, and no 3D book mockups or hands holding a book (flat full-bleed front cover art only).
+				- Never render colour codes, hex values, colour names, colour swatches, palette strips, legends, labels, font names, or any design-spec annotations anywhere on the cover. The only text on the cover is the title%s.
 				- Do NOT depict photorealistic human faces, realistic portraits, or real-looking people. Use clean editorial illustration, abstract/geometric art, icons, diagrams, or still-life objects instead.
 				- High-contrast, modern, commercially sellable editorial design.
 				""".formatted(
@@ -260,10 +268,57 @@ public class BrandingGenerationWorker {
 				paletteDesc,
 				layoutMood,
 				suggestion,
-				!authorName.isEmpty() ? " and exact author byline" : "");
+				!authorName.isEmpty() ? " and exact author byline" : "",
+				!authorName.isEmpty() ? " and author byline" : "");
 	}
 
-	private record BrandingContext(
+	private static String describeColorAt(List<String> cols, int index) {
+		if (cols == null || index < 0 || index >= cols.size()) {
+			return "neutral";
+		}
+		return ColorDescriber.describe(cols.get(index));
+	}
+
+	private static String withIndefiniteArticle(String phrase) {
+		if (phrase == null || phrase.isEmpty()) {
+			return "a neutral";
+		}
+		char first = Character.toLowerCase(phrase.charAt(0));
+		boolean vowel = first == 'a' || first == 'e' || first == 'i' || first == 'o' || first == 'u';
+		return (vowel ? "an " : "a ") + phrase;
+	}
+
+	static String describeFontStyle(String fontName) {
+		if (fontName == null || fontName.isBlank()) {
+			return "modern";
+		}
+		String lower = fontName.trim().toLowerCase(Locale.ROOT);
+		if (lower.contains("mono") || lower.contains("code") || lower.contains("courier") || lower.contains("consolas")) {
+			return "monospace";
+		}
+		if (lower.contains("slab") || lower.contains("arvo") || lower.contains("bitter") || lower.contains("rockwell") || lower.contains("zilla")) {
+			return "slab";
+		}
+		if (lower.contains("script") || lower.contains("cursive") || lower.contains("hand") || lower.contains("brush")
+				|| lower.contains("pacifico") || lower.contains("dancing") || lower.contains("caveat")) {
+			return "script";
+		}
+		if (lower.contains("sans") || lower.contains("grotesk") || lower.contains("grotesque") || lower.contains("gothic")
+				|| lower.contains("inter") || lower.contains("sora") || lower.contains("helvetica") || lower.contains("arial")
+				|| lower.contains("roboto") || lower.contains("lato") || lower.contains("montserrat") || lower.contains("poppins")
+				|| lower.contains("nunito") || lower.contains("outfit") || lower.contains("jakarta")) {
+			return "sans-serif";
+		}
+		if (lower.contains("serif") || lower.contains("merriweather") || lower.contains("fraunces") || lower.contains("playfair")
+				|| lower.contains("baskerville") || lower.contains("garamond") || lower.contains("georgia") || lower.contains("times")
+				|| lower.contains("lora") || lower.contains("cormorant") || lower.contains("bodoni") || lower.contains("crimson")
+				|| lower.contains("spectral")) {
+			return "serif";
+		}
+		return "modern";
+	}
+
+	record BrandingContext(
 			RelayProduct product,
 			RelayPocket pocket,
 			RelaySourceProfile profile,

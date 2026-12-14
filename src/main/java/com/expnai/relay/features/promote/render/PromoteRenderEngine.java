@@ -18,8 +18,18 @@ public interface PromoteRenderEngine {
 			Long assetId,
 			String clipTitle,
 			GroundedMedia media,
-			boolean firstVideoGate
+			boolean firstVideoGate,
+			int variantIndex
 	) {
+		public RenderRequest(
+				Long productId,
+				Long userId,
+				Long assetId,
+				String clipTitle,
+				GroundedMedia media,
+				boolean firstVideoGate) {
+			this(productId, userId, assetId, clipTitle, media, firstVideoGate, 0);
+		}
 	}
 
 	record RenderProgress(
@@ -34,10 +44,15 @@ public interface PromoteRenderEngine {
 			String videoUrl,
 			BigDecimal spendUsd,
 			String threadNote,
-			Integer durationSeconds
+			Integer durationSeconds,
+			Integer coverVariant
 	) {
 		public RenderResult(String engineId, String providerRequestId, String videoUrl, BigDecimal spendUsd, String threadNote) {
-			this(engineId, providerRequestId, videoUrl, spendUsd, threadNote, null);
+			this(engineId, providerRequestId, videoUrl, spendUsd, threadNote, null, null);
+		}
+
+		public RenderResult(String engineId, String providerRequestId, String videoUrl, BigDecimal spendUsd, String threadNote, Integer durationSeconds) {
+			this(engineId, providerRequestId, videoUrl, spendUsd, threadNote, durationSeconds, null);
 		}
 	}
 

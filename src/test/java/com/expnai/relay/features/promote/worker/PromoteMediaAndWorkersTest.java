@@ -53,12 +53,17 @@ import com.expnai.relay.features.product.sse.ProductSseHub;
 import com.expnai.relay.features.product.storage.FileStorageService;
 import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient;
 import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient.StatusResult;
+import com.expnai.relay.features.promote.render.FlipThroughRenderEngine;
+import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderRequest;
+import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderResult;
+import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.service.PromoteMediaTokenService;
 import com.expnai.relay.features.reach.ReachPublishClient;
 import com.expnai.relay.features.reach.ReachTokenStore;
 import com.expnai.relay.features.reach.ReachTokenStore.Tokens;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 @SuppressWarnings({ "unchecked", "rawtypes" })
@@ -307,6 +312,80 @@ class PromoteMediaAndWorkersTest {
 		int secondRun = worker.generatePinsSync(5L, 7L);
 		assertEquals(0, secondRun);
 		assertEquals(40, savedPins.size());
+	}
+
+	@Test
+	void videoWorkerComputesVariantIndexFromAssetOrderUses24PagePoolAndRecordsCoverVariant() throws Exception {
+		RelayProductRepository products = mock(RelayProductRepository.class);
+		RelayPromoAssetRepository promoAssets = mock(RelayPromoAssetRepository.class);
+		RelayThreadMessageRepository threads = mock(RelayThreadMessageRepository.class);
+		PromoteMediaSelector mediaSelector = mock(PromoteMediaSelector.class);
+		PromoteRenderEngineSelector engineSelector = mock(PromoteRenderEngineSelector.class);
+		ProductSseHub sseHub = mock(ProductSseHub.class);
+
+		RelayProduct product = mock(RelayProduct.class);
+		when(product.getId()).thenReturn(5L);
+		when(products.findById(5L)).thenReturn(Optional.of(product));
+
+		List<RelayPromoAsset> videoAssets = new ArrayList<>();
+		for (int i = 0; i < 5; i++) {
+			RelayPromoAsset a = new RelayPromoAsset();
+			a.setId(100L + i * 10L);
+			a.setProduct(product);
+			a.setAssetType(RelayPromoAssetType.VIDEO);
+			a.setStatus(RelayPromoAssetStatus.RUNNING);
+			a.setTitle("Short " + i);
+			videoAssets.add(a);
+			when(promoAssets.findById(a.getId())).thenReturn(Optional.of(a));
+		}
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(5L, RelayPromoAssetType.VIDEO))
+				.thenReturn(videoAssets);
+		when(promoAssets.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+		when(engineSelector.engineIdFor(true)).thenReturn(FlipThroughRenderEngine.ENGINE_ID);
+		when(engineSelector.engineIdFor(false)).thenReturn(FlipThroughRenderEngine.ENGINE_ID);
+
+		GroundedMedia media = new GroundedMedia(
+				"Calm Walk Guide", "dogs",
+				"products/5/graphics/cover1.png", "/api/products/5/brand/covers/1",
+				"https://api.example.com/cover1",
+				List.of(),
+				"cover + 24 pages",
+				"{\"summary\":\"cover + 24 pages\",\"coverVariant\":1}");
+		when(mediaSelector.selectForProduct(5L, PromoteVideoWorker.FLIP_POOL_INTERIOR_PAGES)).thenReturn(media);
+
+		List<RenderRequest> captured = new ArrayList<>();
+		when(engineSelector.execute(any(), any())).thenAnswer(inv -> {
+			RenderRequest req = inv.getArgument(0);
+			captured.add(req);
+			int usedCover = (1 + req.variantIndex()) % 3;
+			return new RenderResult(
+					FlipThroughRenderEngine.ENGINE_ID,
+					"flip-5-" + req.assetId(),
+					"https://api.example.com/api/public/promote/videos/5/" + req.assetId() + "/sig",
+					java.math.BigDecimal.ZERO,
+					"Promo Short ready.",
+					19,
+					usedCover);
+		});
+
+		PromoteVideoWorker worker = new PromoteVideoWorker(
+				products, promoAssets, threads, mediaSelector, engineSelector, sseHub, syncTx());
+
+		// First asset (id 100) -> variantIndex 0, coverVariant 1
+		worker.generateSync(5L, 7L, 100L, true);
+		// Fifth asset (id 140) -> variantIndex 4, coverVariant (1 + 4) % 3 = 2
+		worker.generateSync(5L, 7L, 140L, false);
+
+		verify(mediaSelector, times(2)).selectForProduct(5L, 24);
+		assertEquals(2, captured.size());
+		assertEquals(0, captured.get(0).variantIndex(), "First asset must get variantIndex 0");
+		assertEquals(4, captured.get(1).variantIndex(), "Fifth asset must get variantIndex 4");
+
+		JsonNode firstJson = objectMapper.readTree(videoAssets.get(0).getSourceMediaJson());
+		assertEquals(1, firstJson.get("coverVariant").asInt());
+		JsonNode fifthJson = objectMapper.readTree(videoAssets.get(4).getSourceMediaJson());
+		assertEquals(2, fifthJson.get("coverVariant").asInt());
 	}
 
 	private static TransactionTemplate syncTx() {

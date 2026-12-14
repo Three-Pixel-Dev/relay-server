@@ -18,6 +18,7 @@ import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayPromoAsset;
 import com.expnai.relay.domain.entity.RelayThreadMessage;
 import com.expnai.relay.domain.enums.RelayPromoAssetStatus;
+import com.expnai.relay.domain.enums.RelayPromoAssetType;
 import com.expnai.relay.domain.enums.RelayThreadWho;
 import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
@@ -31,6 +32,9 @@ import com.expnai.relay.features.promote.render.FlipThroughRenderEngine;
 import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import lombok.RequiredArgsConstructor;
 
@@ -44,6 +48,7 @@ import lombok.RequiredArgsConstructor;
 public class PromoteVideoWorker {
 
 	private static final Logger log = LoggerFactory.getLogger(PromoteVideoWorker.class);
+	private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
 	private final RelayProductRepository productRepository;
 	private final RelayPromoAssetRepository promoAssetRepository;
@@ -53,7 +58,7 @@ public class PromoteVideoWorker {
 	private final ProductSseHub productSseHub;
 	private final TransactionTemplate transactionTemplate;
 
-	@Async("relayIngestionTaskExecutor")
+	@Async("promoRenderTaskExecutor")
 	public void generateAsync(Long productId, Long userId, Long assetId, boolean firstVideoGate) {
 		generateSync(productId, userId, assetId, firstVideoGate);
 	}
@@ -75,7 +80,7 @@ public class PromoteVideoWorker {
 			}));
 
 			RenderRequest req = new RenderRequest(
-					productId, userId, assetId, ctx.clipTitle(), ctx.media(), firstVideoGate);
+					productId, userId, assetId, ctx.clipTitle(), ctx.media(), firstVideoGate, ctx.variantIndex());
 			RenderResult result = renderEngineSelector.execute(
 					req, progress -> updateProviderProgressQuietly(assetId, progress));
 
@@ -97,7 +102,7 @@ public class PromoteVideoWorker {
 		}
 	}
 
-	private static final int FLIP_MAX_INTERIOR_PAGES = 8;
+	static final int FLIP_POOL_INTERIOR_PAGES = 24;
 
 	private RenderContext loadRenderContext(Long productId, Long assetId, boolean firstVideoGate) {
 		return transactionTemplate.execute(status -> {
@@ -109,13 +114,29 @@ public class PromoteVideoWorker {
 			boolean isFlipThrough = FlipThroughRenderEngine.ENGINE_ID.equals(
 					renderEngineSelector.engineIdFor(firstVideoGate));
 			GroundedMedia media = isFlipThrough
-					? mediaSelector.selectForProduct(productId, FLIP_MAX_INTERIOR_PAGES)
+					? mediaSelector.selectForProduct(productId, FLIP_POOL_INTERIOR_PAGES)
 					: mediaSelector.selectForProduct(productId);
+			int variantIndex = resolveVariantIndex(productId, assetId);
 			String clipTitle = asset.getTitle() != null && !asset.getTitle().isBlank()
 					? asset.getTitle().trim()
 					: "Product flip-through";
-			return new RenderContext(clipTitle, media);
+			return new RenderContext(clipTitle, media, variantIndex);
 		});
+	}
+
+	private int resolveVariantIndex(Long productId, Long assetId) {
+		List<RelayPromoAsset> videos = promoAssetRepository
+				.findByProductIdAndAssetTypeOrderByIdAsc(productId, RelayPromoAssetType.VIDEO);
+		if (videos == null || videos.isEmpty()) {
+			return 0;
+		}
+		for (int i = 0; i < videos.size(); i++) {
+			RelayPromoAsset candidate = videos.get(i);
+			if (candidate != null && assetId.equals(candidate.getId())) {
+				return i;
+			}
+		}
+		return 0;
 	}
 
 	private void updateProviderProgressQuietly(Long assetId, RenderProgress progress) {
@@ -161,6 +182,10 @@ public class PromoteVideoWorker {
 						? result.durationSeconds()
 						: HiggsfieldClient.DEFAULT_DURATION_SECONDS;
 				asset.setDuration(formatDuration(durSeconds));
+			}
+			if (result.coverVariant() != null) {
+				asset.setSourceMediaJson(withCoverVariant(asset.getSourceMediaJson(), result.coverVariant()));
+				log.info("asset {} used cover variant {}", assetId, result.coverVariant());
 			}
 			promoAssetRepository.save(asset);
 
@@ -233,11 +258,31 @@ public class PromoteVideoWorker {
 		return value.length() <= max ? value : value.substring(0, max) + "…";
 	}
 
-	private record RenderContext(String clipTitle, GroundedMedia media) {
+	private static String withCoverVariant(String sourceMediaJson, int coverVariant) {
+		try {
+			ObjectNode node;
+			if (sourceMediaJson != null && !sourceMediaJson.isBlank()) {
+				JsonNode parsed = OBJECT_MAPPER.readTree(sourceMediaJson);
+				node = parsed != null && parsed.isObject()
+						? (ObjectNode) parsed
+						: OBJECT_MAPPER.createObjectNode();
+			}
+			else {
+				node = OBJECT_MAPPER.createObjectNode();
+			}
+			node.put("coverVariant", coverVariant);
+			return OBJECT_MAPPER.writeValueAsString(node);
+		}
+		catch (Exception ex) {
+			return sourceMediaJson;
+		}
+	}
+
+	private record RenderContext(String clipTitle, GroundedMedia media, int variantIndex) {
 	}
 
 	/** Kick several remaining videos after gate approve. */
-	@Async("relayIngestionTaskExecutor")
+	@Async("promoRenderTaskExecutor")
 	public void generateRemainingAsync(Long productId, Long userId, List<Long> assetIds) {
 		if (assetIds == null) {
 			return;

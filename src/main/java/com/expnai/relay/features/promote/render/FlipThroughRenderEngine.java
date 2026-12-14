@@ -35,13 +35,16 @@ public class FlipThroughRenderEngine implements PromoteRenderEngine {
 		if (onProgress != null) {
 			onProgress.accept(new RenderProgress(null, "rendering"));
 		}
-		FlipRenderOutput output = renderer.render(request.productId(), request.assetId(), request.media(), request.clipTitle());
+		FlipRenderOutput output = renderer.render(
+				request.productId(), request.assetId(), request.media(), request.clipTitle(), request.variantIndex());
 		String summary = request.media() != null && request.media().summary() != null
 				? request.media().summary()
 				: "product pages";
 		String note = request.firstVideoGate()
 				? "First promo Short is ready for approval (free flip-through of " + summary + ")."
 				: "Promo Short ready (free flip-through).";
-		return new RenderResult(ENGINE_ID, output.jobId(), output.videoUrl(), BigDecimal.ZERO, note, output.durationSeconds());
+		return new RenderResult(
+				ENGINE_ID, output.jobId(), output.videoUrl(), BigDecimal.ZERO, note,
+				output.durationSeconds(), output.coverVariant());
 	}
 }

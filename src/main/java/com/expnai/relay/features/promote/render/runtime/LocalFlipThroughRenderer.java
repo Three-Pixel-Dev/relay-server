@@ -37,6 +37,7 @@ import com.expnai.relay.features.promote.render.PromoteRenderProperties;
 import com.expnai.relay.features.promote.render.runtime.FlipThroughTimeline.Segment;
 import com.expnai.relay.features.promote.render.runtime.FlipThroughTimeline.Timeline;
 import com.expnai.relay.features.promote.render.runtime.LocalRenderProcessExecutor.ProcessResult;
+import com.expnai.relay.features.promote.service.PromoteMediaSelector.CoverMedia;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.PageMedia;
 import com.expnai.relay.features.promote.service.PromoteMediaTokenService;
@@ -53,7 +54,8 @@ public class LocalFlipThroughRenderer {
 	private static final int WIDTH = 1080;
 	private static final int HEIGHT = 1920;
 	private static final int FPS = FlipThroughTimeline.FPS;
-	private static final long CONCURRENCY_WAIT_SECONDS = 30L;
+	/** Safety-net slot wait: with renders serialized on promoRenderTaskExecutor this never triggers in practice. */
+	private static final long CONCURRENCY_WAIT_MINUTES = 20L;
 	private static final float JPEG_QUALITY = 0.92f;
 
 	private final PromoteRenderProperties properties;
@@ -86,16 +88,32 @@ public class LocalFlipThroughRenderer {
 		this.concurrencyGate = new Semaphore(properties.getCinematicMaxConcurrency(), true);
 	}
 
-	public record FlipRenderOutput(String jobId, String videoUrl, int durationSeconds) {
+	public record FlipRenderOutput(String jobId, String videoUrl, int durationSeconds, Integer coverVariant) {
+		public FlipRenderOutput(String jobId, String videoUrl, int durationSeconds) {
+			this(jobId, videoUrl, durationSeconds, null);
+		}
 	}
 
 	public FlipRenderOutput render(Long productId, Long assetId, GroundedMedia media) {
-		return render(productId, assetId, media, null);
+		return render(productId, assetId, media, null, 0);
 	}
 
 	public FlipRenderOutput render(Long productId, Long assetId, GroundedMedia media, String clipTitle) {
+		return render(productId, assetId, media, clipTitle, 0);
+	}
+
+	public FlipRenderOutput render(Long productId, Long assetId, GroundedMedia media, String clipTitle, int variantIndex) {
 		String baseHttpsUrl = requireHttpsPublicApiUrl();
-		List<Path> imagePaths = collectImagePaths(media);
+		ResolvedCover resolvedCover = resolveCoverForVariant(media, variantIndex);
+		Path coverPath = resolvedCover != null ? resolvedCover.path() : null;
+		Integer usedCoverVariant = resolvedCover != null ? resolvedCover.variantIndex() : null;
+
+		List<Path> usablePagePaths = collectReadablePagePaths(media);
+		List<Path> selectedPagePaths = FlipThroughVariantSelector.selectPages(usablePagePaths, variantIndex);
+		boolean hasCover = coverPath != null;
+		boolean coverLast = hasCover && FlipThroughVariantSelector.isCoverLast(variantIndex);
+		boolean zoomOut = FlipThroughVariantSelector.isZoomOut(variantIndex);
+		List<Path> imagePaths = FlipThroughVariantSelector.orderSequence(coverPath, selectedPagePaths, variantIndex);
 		if (imagePaths.size() < 2) {
 			throw new BusinessRuleException(
 					"Flip-through requires at least 2 readable product images (cover + pages). Found " + imagePaths.size());
@@ -105,7 +123,7 @@ public class LocalFlipThroughRenderer {
 
 		boolean acquired;
 		try {
-			acquired = concurrencyGate.tryAcquire(CONCURRENCY_WAIT_SECONDS, TimeUnit.SECONDS);
+			acquired = concurrencyGate.tryAcquire(CONCURRENCY_WAIT_MINUTES, TimeUnit.MINUTES);
 		}
 		catch (InterruptedException ex) {
 			Thread.currentThread().interrupt();
@@ -120,16 +138,16 @@ public class LocalFlipThroughRenderer {
 		try {
 			Files.createDirectories(jobDir);
 
-			Timeline timeline = FlipThroughTimeline.build(imagePaths.size());
+			Timeline timeline = FlipThroughTimeline.build(imagePaths.size(), coverLast);
 			int durationSeconds = (int) Math.round(timeline.durationSeconds());
 
 			long frameGenStart = System.currentTimeMillis();
 			Path framesDir = jobDir.resolve("frames");
 			Files.createDirectories(framesDir);
-			generateFrames(imagePaths, timeline, framesDir);
+			generateFrames(imagePaths, timeline, framesDir, zoomOut);
 			long frameGenMs = System.currentTimeMillis() - frameGenStart;
-			log.info("Flip-through frame generation completed for job {}: {} frames in {}ms",
-					jobId, timeline.totalFrames(), frameGenMs);
+			log.info("Flip-through frame generation completed for job {} (variant={} coverVariant={} coverLast={} zoomOut={}): {} frames in {}ms",
+					jobId, variantIndex, usedCoverVariant, coverLast, zoomOut, timeline.totalFrames(), frameGenMs);
 
 			Path outputMp4 = jobDir.resolve("output.mp4");
 			long ffmpegStart = System.currentTimeMillis();
@@ -145,7 +163,7 @@ public class LocalFlipThroughRenderer {
 
 			String sig = mediaTokenService.signVideoAccessSig(productId, assetId);
 			String videoUrl = baseHttpsUrl + "/api/public/promote/videos/" + productId + "/" + assetId + "/" + sig;
-			return new FlipRenderOutput(jobId, videoUrl, durationSeconds);
+			return new FlipRenderOutput(jobId, videoUrl, durationSeconds, usedCoverVariant);
 		}
 		catch (BusinessRuleException ex) {
 			throw ex;
@@ -168,11 +186,11 @@ public class LocalFlipThroughRenderer {
 		return (int) Math.round(t.durationSeconds());
 	}
 
-	private void generateFrames(List<Path> imagePaths, Timeline timeline, Path framesDir) throws IOException {
+	private void generateFrames(List<Path> imagePaths, Timeline timeline, Path framesDir, boolean zoomOut) throws IOException {
 		PageTurnFrameComposer composer = new PageTurnFrameComposer();
 		int turnFrames = (int) Math.round(FlipThroughTimeline.TURN_SEC * FPS);
 
-		// Load all source images
+		// Load only the chosen source images for this variant (<= MAX_IMAGES)
 		List<BufferedImage> sources = new ArrayList<>();
 		for (Path p : imagePaths) {
 			sources.add(ImageIO.read(p.toFile()));
@@ -203,7 +221,7 @@ public class LocalFlipThroughRenderer {
 				double progress = seg.holdFrames() > 1 ? (double) f / (seg.holdFrames() - 1) : 1.0;
 				BufferedImage frame = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
 				Graphics2D g = frame.createGraphics();
-				composer.renderHoldFrame(g, bg, page, progress);
+				composer.renderHoldFrame(g, bg, page, progress, zoomOut);
 				g.dispose();
 				writeFrame(writer, writeParam, frame, framesDir, frameIdx++);
 			}
@@ -217,7 +235,7 @@ public class LocalFlipThroughRenderer {
 					double p = (double) f / (turnFrames - 1);
 					BufferedImage frame = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
 					Graphics2D g = frame.createGraphics();
-					composer.renderTurnFrame(g, bg, nextBg, page, nextPage, p);
+					composer.renderTurnFrame(g, bg, nextBg, page, nextPage, p, zoomOut);
 					g.dispose();
 					writeFrame(writer, writeParam, frame, framesDir, frameIdx++);
 				}
@@ -353,18 +371,49 @@ public class LocalFlipThroughRenderer {
 				outputMp4.toAbsolutePath().toString());
 	}
 
-	private List<Path> collectImagePaths(GroundedMedia media) {
-		List<Path> paths = new ArrayList<>();
+	private record ResolvedCover(Integer variantIndex, Path path) {
+	}
+
+	private ResolvedCover resolveCoverForVariant(GroundedMedia media, int variantIndex) {
+		if (media == null) {
+			return null;
+		}
+		if (media.covers() != null && !media.covers().isEmpty()) {
+			List<CoverMedia> readableCovers = new ArrayList<>();
+			List<Path> readablePaths = new ArrayList<>();
+			for (CoverMedia c : media.covers()) {
+				if (c == null) {
+					continue;
+				}
+				Path p = resolveImagePath(c.storageKey(), c.ownerPath());
+				if (p != null) {
+					readableCovers.add(c);
+					readablePaths.add(p);
+				}
+			}
+			if (!readableCovers.isEmpty()) {
+				int chosenPos = FlipThroughVariantSelector.findChosenCoverPosition(
+						readableCovers, media.coverStorageKey(), media.ownerCoverPath());
+				int v = Math.max(0, variantIndex);
+				int idx = Math.floorMod(chosenPos + v, readableCovers.size());
+				return new ResolvedCover(readableCovers.get(idx).variantIndex(), readablePaths.get(idx));
+			}
+		}
 		if (media.coverStorageKey() != null && !media.coverStorageKey().isBlank()) {
 			Path coverPath = resolveImagePath(media.coverStorageKey(), media.ownerCoverPath());
 			if (coverPath != null) {
-				paths.add(coverPath);
+				return new ResolvedCover(0, coverPath);
 			}
 		}
-		if (media.pages() != null) {
+		return null;
+	}
+
+	private List<Path> collectReadablePagePaths(GroundedMedia media) {
+		List<Path> paths = new ArrayList<>();
+		if (media != null && media.pages() != null) {
 			for (PageMedia page : media.pages()) {
-				if (paths.size() >= FlipThroughTimeline.MAX_IMAGES) {
-					break;
+				if (page == null) {
+					continue;
 				}
 				String key = page.graphicStorageKey();
 				String ownerPath = page.ownerPagePath();

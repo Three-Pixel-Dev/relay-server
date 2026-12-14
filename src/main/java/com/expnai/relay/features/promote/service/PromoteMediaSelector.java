@@ -55,6 +55,13 @@ public class PromoteMediaSelector {
 	) {
 	}
 
+	public record CoverMedia(
+			int variantIndex,
+			String storageKey,
+			String ownerPath
+	) {
+	}
+
 	public record GroundedMedia(
 			String productTitle,
 			String productTopic,
@@ -63,8 +70,32 @@ public class PromoteMediaSelector {
 			String coverPublicUrl,
 			List<PageMedia> pages,
 			String summary,
-			String sourceMediaJson
+			String sourceMediaJson,
+			List<CoverMedia> covers
 	) {
+		public GroundedMedia(
+				String productTitle,
+				String productTopic,
+				String coverStorageKey,
+				String ownerCoverPath,
+				String coverPublicUrl,
+				List<PageMedia> pages,
+				String summary,
+				String sourceMediaJson) {
+			this(
+					productTitle,
+					productTopic,
+					coverStorageKey,
+					ownerCoverPath,
+					coverPublicUrl,
+					pages,
+					summary,
+					sourceMediaJson,
+					coverStorageKey != null && !coverStorageKey.isBlank()
+							? List.of(new CoverMedia(0, coverStorageKey, ownerCoverPath))
+							: List.of());
+		}
+
 		public List<String> pagePublicUrls() {
 			List<String> urls = new ArrayList<>();
 			if (pages != null) {
@@ -121,12 +152,13 @@ public class PromoteMediaSelector {
 			topic = topic.substring(0, 280) + "…";
 		}
 
-		CoverSelection cover = resolveReadableCover(productId, brand, baseHttpsUrl);
-		if (cover == null) {
+		ResolvedCovers resolvedCovers = resolveReadableCovers(productId, brand, baseHttpsUrl);
+		if (resolvedCovers == null) {
 			throw new BusinessRuleException(
 					"A readable product cover image is required before generating grounded promo videos. "
 							+ "Generate or select a cover in Build -> Brand first.");
 		}
+		CoverSelection cover = resolvedCovers.chosen();
 
 		Map<String, String> pageGraphics = parsePageGraphics(brand);
 		List<RelaySection> usableSections = sections == null
@@ -172,7 +204,8 @@ public class PromoteMediaSelector {
 				cover.signedPublicUrl(),
 				List.copyOf(pages),
 				summary,
-				json);
+				json,
+				resolvedCovers.allReadable());
 	}
 
 	/**
@@ -211,7 +244,10 @@ public class PromoteMediaSelector {
 	private record CoverSelection(int variantIndex, String storageKey, String ownerPath, String signedPublicUrl) {
 	}
 
-	private CoverSelection resolveReadableCover(Long productId, RelayBrand brand, String baseHttpsUrl) {
+	private record ResolvedCovers(CoverSelection chosen, List<CoverMedia> allReadable) {
+	}
+
+	private ResolvedCovers resolveReadableCovers(Long productId, RelayBrand brand, String baseHttpsUrl) {
 		if (brand == null || brand.getCoverImageKeysJson() == null || brand.getCoverImageKeysJson().isBlank()) {
 			return null;
 		}
@@ -222,23 +258,30 @@ public class PromoteMediaSelector {
 			if (keys == null || keys.isEmpty()) {
 				return null;
 			}
-			int preferred = brand.getCoverVariant() != null ? brand.getCoverVariant() : 0;
-			if (preferred >= 0 && preferred < keys.size() && isReadable(keys.get(preferred))) {
-				return new CoverSelection(
-						preferred,
-						keys.get(preferred),
-						ownerCoverPath(productId, preferred),
-						baseHttpsUrl + SIGNED_MEDIA_PATH_PREFIX + mediaTokenService.signCoverToken(productId, preferred));
-			}
+			List<CoverMedia> readable = new ArrayList<>();
 			for (int i = 0; i < keys.size(); i++) {
 				if (isReadable(keys.get(i))) {
-					return new CoverSelection(
-							i,
-							keys.get(i),
-							ownerCoverPath(productId, i),
-							baseHttpsUrl + SIGNED_MEDIA_PATH_PREFIX + mediaTokenService.signCoverToken(productId, i));
+					readable.add(new CoverMedia(i, keys.get(i), ownerCoverPath(productId, i)));
 				}
 			}
+			if (readable.isEmpty()) {
+				return null;
+			}
+			int preferred = brand.getCoverVariant() != null ? brand.getCoverVariant() : 0;
+			CoverMedia chosenMedia = readable.get(0);
+			for (CoverMedia candidate : readable) {
+				if (candidate.variantIndex() == preferred) {
+					chosenMedia = candidate;
+					break;
+				}
+			}
+			CoverSelection chosen = new CoverSelection(
+					chosenMedia.variantIndex(),
+					chosenMedia.storageKey(),
+					chosenMedia.ownerPath(),
+					baseHttpsUrl + SIGNED_MEDIA_PATH_PREFIX
+							+ mediaTokenService.signCoverToken(productId, chosenMedia.variantIndex()));
+			return new ResolvedCovers(chosen, List.copyOf(readable));
 		}
 		catch (Exception ignored) {
 		}
