@@ -206,6 +206,31 @@ class RelayAdminSubscribersServiceTest {
 		assertTrue(byTransaction.getRefundedAt() != null);
 	}
 
+	@Test
+	void cancelStopsEarlierPaddleSubscriptionsToo() {
+		RelaySubscription latest = givenBuyerWith("sub_01new");
+		RelaySubscription older = subscription(latest.getUser(), "sub_01old", RelaySubscriptionPlan.YEARLY);
+		older.setStatus(RelaySubscriptionStatus.CANCELED);
+		when(subscriptions.findByUserIdOrderByCreatedAtDesc(1L)).thenReturn(List.of(latest, older));
+
+		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("cancel", null, null));
+
+		verify(paddle).cancelSubscription("sub_01new");
+		verify(paddle).cancelSubscription("sub_01old");
+		assertTrue(outcome.message().contains("2 Paddle subscriptions"));
+		assertEquals(RelaySubscriptionStatus.CANCELED, latest.getStatus());
+	}
+
+	@Test
+	void blockEndsAPlanThatHasNoPaddleSubscription() {
+		RelaySubscription free = givenBuyerWith(null);
+
+		service.apply(1L, new RelayAdminSubscriberActionRequest("block", null, null));
+
+		assertEquals(RelaySubscriptionStatus.CANCELED, free.getStatus());
+		assertTrue(free.getUser().isBlocked());
+	}
+
 	private RelaySubscription givenBuyerWith(String reference) {
 		RelayUser buyer = user(1L, "Buyer", "buyer@example.com");
 		RelaySubscription paid = subscription(buyer, reference, RelaySubscriptionPlan.SIX_MONTHS);

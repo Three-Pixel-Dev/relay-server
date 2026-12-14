@@ -6,9 +6,11 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -134,20 +136,67 @@ public class RelayAdminSubscribersService {
 	}
 
 	private String cancel(RelayUser user) {
-		RelaySubscription latest = latest(user.getId());
-		if (latest == null) {
+		List<RelaySubscription> history = subscriptionRepository.findByUserIdOrderByCreatedAtDesc(user.getId());
+		if (history.isEmpty()) {
 			throw new BusinessRuleException("This user has no subscription to cancel.");
 		}
 		// Ask Paddle even when RelayGuy says canceled: it may still be billing.
-		String paddleNote = cancelOnPaddle(latest);
-		if (latest.getStatus() == RelaySubscriptionStatus.CANCELED && paddleNote.isEmpty()) {
+		int stopped = cancelAllOnPaddle(history);
+		int ended = endPlans(history);
+		if (stopped == 0 && ended == 0) {
 			return "Subscription is already canceled.";
 		}
-		latest.setStatus(RelaySubscriptionStatus.CANCELED);
-		latest.setCanceledAt(Instant.now());
-		latest.setCancelAtPeriodEnd(false);
-		subscriptionRepository.save(latest);
-		return "Subscription canceled." + paddleNote;
+		return "Subscription canceled." + paddleCanceledNote(stopped);
+	}
+
+	/**
+	 * Buying a new plan ends the old one only in RelayGuy, so earlier Paddle subscriptions can
+	 * still be billing. Stops every one of them and returns how many.
+	 */
+	private int cancelAllOnPaddle(List<RelaySubscription> history) {
+		Set<String> subscriptionIds = new LinkedHashSet<>();
+		for (RelaySubscription sub : history) {
+			String reference = paymentReference(sub);
+			if ("PADDLE".equals(paymentProvider(sub, reference))) {
+				String subscriptionId = paddleSubscriptionId(reference);
+				if (subscriptionId != null) {
+					subscriptionIds.add(subscriptionId);
+				}
+			}
+		}
+		int stopped = 0;
+		for (String subscriptionId : subscriptionIds) {
+			if (!paddleCheckoutService.isSubscriptionCanceled(subscriptionId)) {
+				paddleCheckoutService.cancelSubscription(subscriptionId);
+				stopped++;
+			}
+		}
+		return stopped;
+	}
+
+	/** Ends any plan that still gives access in RelayGuy and returns how many. */
+	private int endPlans(List<RelaySubscription> history) {
+		int ended = 0;
+		for (RelaySubscription sub : history) {
+			if (sub.getStatus() == RelaySubscriptionStatus.CANCELED || sub.getStatus() == RelaySubscriptionStatus.EXPIRED) {
+				continue;
+			}
+			sub.setStatus(RelaySubscriptionStatus.CANCELED);
+			sub.setCanceledAt(Instant.now());
+			sub.setCancelAtPeriodEnd(false);
+			subscriptionRepository.save(sub);
+			ended++;
+		}
+		return ended;
+	}
+
+	private static String paddleCanceledNote(int stopped) {
+		if (stopped == 0) {
+			return "";
+		}
+		return stopped == 1
+				? " Paddle subscription canceled immediately."
+				: " " + stopped + " Paddle subscriptions canceled immediately.";
 	}
 
 	private String extend(RelayUser user, Integer daysRaw) {
@@ -215,16 +264,9 @@ public class RelayAdminSubscribersService {
 	private String block(RelayUser user, boolean blocked) {
 		String paddleNote = "";
 		if (blocked) {
-			RelaySubscription latest = latest(user.getId());
-			if (latest != null) {
-				paddleNote = cancelOnPaddle(latest);
-				if (!paddleNote.isBlank()) {
-					latest.setStatus(RelaySubscriptionStatus.CANCELED);
-					latest.setCanceledAt(Instant.now());
-					latest.setCancelAtPeriodEnd(false);
-					subscriptionRepository.save(latest);
-				}
-			}
+			List<RelaySubscription> history = subscriptionRepository.findByUserIdOrderByCreatedAtDesc(user.getId());
+			paddleNote = paddleCanceledNote(cancelAllOnPaddle(history));
+			endPlans(history);
 		}
 		user.setBlocked(blocked);
 		user.setTokenVersion(user.getTokenVersion() + 1);
