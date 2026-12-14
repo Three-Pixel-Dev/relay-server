@@ -124,6 +124,24 @@ class SeoSearchInterestWorkerTest {
 		assertEquals("Fallback name", worker.resolveKeyword(channel));
 	}
 
+	@Test
+	void longTitleFallsBackToAShorterTrendsPhrase() throws Exception {
+		channel.setSettingsJson("""
+				{"titleVariants":[{"id":"B","title":"I help Engineering Leads orchestrate autonomous coding agent swarms","active":true}]}
+				""");
+		when(apify.fetchGoogleTrends("I help Engineering Leads orchestrate autonomous coding agent swarms"))
+				.thenThrow(new IllegalStateException("Apify Google Trends returned no timeline data for \"phrase\""));
+		when(apify.fetchGoogleTrends("coding agent swarms"))
+				.thenReturn(new GoogleTrendsResult("coding agent swarms", 20, 35, 40, "steady", "Jan – Dec", "2026-12-01"));
+
+		worker.refreshIfStale(9L);
+
+		JsonNode stored = lastSavedSettings();
+		assertEquals(35, stored.path("searchInterest").asInt());
+		assertEquals("coding agent swarms", stored.path("searchInterestKeyword").asText());
+		assertFalse(stored.has("searchInterestError"));
+	}
+
 	private JsonNode lastSavedSettings() throws Exception {
 		ArgumentCaptor<RelayChannel> captor = ArgumentCaptor.forClass(RelayChannel.class);
 		verify(channels, org.mockito.Mockito.atLeastOnce()).save(captor.capture());
