@@ -19,6 +19,7 @@ import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -63,6 +64,7 @@ public class MusicFetchJob {
 	private final Clock clock;
 	private final AudioValidator audioValidator;
 
+	@Autowired
 	public MusicFetchJob(MusicProperties properties, MusicLibrary library,
 			OpenverseAudioClient client, PromoteRenderProperties renderProperties) {
 		this(properties, library, client, renderProperties, Clock.systemDefaultZone(), null);
