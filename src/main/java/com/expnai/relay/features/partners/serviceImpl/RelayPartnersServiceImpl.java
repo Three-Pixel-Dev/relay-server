@@ -565,6 +565,12 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 
 	private RelayOutreachTemplate requireTemplate(RelayUser user) {
 		return outreachTemplateRepository.findFirstByUserIdOrderByCreatedAtAsc(user.getId())
+				.map(template -> {
+					if (partnersMapper.upgradeLegacyDefaults(template)) {
+						outreachTemplateRepository.save(template);
+					}
+					return template;
+				})
 				.orElseGet(() -> {
 					RelayOutreachTemplate template = new RelayOutreachTemplate();
 					template.setUser(user);
