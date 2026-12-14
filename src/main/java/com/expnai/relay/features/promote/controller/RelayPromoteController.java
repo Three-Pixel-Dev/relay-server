@@ -42,8 +42,14 @@ public class RelayPromoteController {
 		return promoteService.redo(productId);
 	}
 
+	@PostMapping("/retry-failed")
+	@Operation(summary = "Retry failed promo Shorts to complete the batch of 10")
+	public ApiResponse<RelayProductResponse> retryFailed(@PathVariable Long productId) {
+		return promoteService.retryFailed(productId);
+	}
+
 	@PostMapping("/schedule")
-	@Operation(summary = "Schedule 10 completed Shorts one per day (requires reach account; nothing posts without this action)")
+	@Operation(summary = "Schedule completed Shorts one per day (requires reach account; nothing posts without this action)")
 	public ApiResponse<RelayProductResponse> schedule(@PathVariable Long productId) {
 		return promoteService.schedule(productId);
 	}

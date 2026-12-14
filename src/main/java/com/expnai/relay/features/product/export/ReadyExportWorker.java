@@ -202,12 +202,14 @@ public class ReadyExportWorker {
 					: ctx.sections().stream().mapToInt(s -> s.getWords() != null ? s.getWords() : 0).sum();
 			int sectionCount = ctx.sections().size();
 			int actualPages = PageEstimator.countPdfPages(pdfLetter);
+			int a4Pages = PageEstimator.countPdfPages(pdfA4);
 			int displayPages = actualPages > 0 ? actualPages : PageEstimator.estimate(totalWords, sectionCount);
 			String title = (ctx.brand() != null && ctx.brand().getTitle() != null && !ctx.brand().getTitle().isBlank())
 					? ctx.brand().getTitle().trim()
 					: (product.getName() != null && !product.getName().isBlank() ? product.getName().trim() : "Your product");
 
 			product.setPageCount(displayPages);
+			product.setPageCountA4(a4Pages > 0 ? a4Pages : null);
 			product.setBuildStep(6);
 			product.setStepStatus("done");
 			product.setStage(RelayProductStage.PUBLISH);
@@ -216,10 +218,13 @@ public class ReadyExportWorker {
 			product.setLastErrorMessage(null);
 			productRepository.save(product);
 
+			String pagesText = (a4Pages > 0 && a4Pages != displayPages)
+					? displayPages + " pages (US Letter) · " + a4Pages + " pages (A4)"
+					: displayPages + " pages";
 			saveThreadMessage(product, RelayThreadWho.RELAY,
 					"**" + title + "** is ready: "
 							+ sectionCount + (sectionCount == 1 ? " section, " : " sections, ")
-							+ totalWords + " words, " + displayPages + " pages. Files are yours. Next: list it where it sells.");
+							+ totalWords + " words, " + pagesText + ". Files are yours. Next: list it where it sells.");
 		});
 
 		publishTerminalProduct(productId);

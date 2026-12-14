@@ -96,6 +96,10 @@ public class RelayWhopCommerceReader {
 					.orElse(null);
 			Map<String, Object> entry = new LinkedHashMap<>();
 			entry.put("url", whop.getCheckoutUrl());
+			String deliveryUrl = buildDeliveryUrl(whop.getDeliveryToken());
+			if (deliveryUrl != null) {
+				entry.put("deliveryUrl", deliveryUrl);
+			}
 			if (storeUrl != null) {
 				entry.put("storeUrl", storeUrl);
 			}
@@ -129,6 +133,20 @@ public class RelayWhopCommerceReader {
 		BigDecimal revenue = orders.stream().map(RelayOrder::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
 		MetricsDto metrics = new MetricsDto(orders.size(), revenue.doubleValue(), 0, 0);
 		return response.withCommerce(orderDtos, publish, metrics);
+	}
+
+	private String buildDeliveryUrl(String deliveryToken) {
+		if (deliveryToken == null || deliveryToken.isBlank() || publicApiUrl == null || publicApiUrl.isBlank()) {
+			return null;
+		}
+		String base = publicApiUrl.trim();
+		if (!base.startsWith("http")) {
+			return null;
+		}
+		while (base.endsWith("/")) {
+			base = base.substring(0, base.length() - 1);
+		}
+		return base.isEmpty() ? null : base + "/api/public/deliveries/" + deliveryToken.trim();
 	}
 
 	public static String buildStoreUrl(String route) {

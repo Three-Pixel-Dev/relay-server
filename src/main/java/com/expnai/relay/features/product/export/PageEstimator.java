@@ -13,7 +13,7 @@ import com.expnai.relay.features.product.ingest.ManuscriptBudgetService.Manuscri
 public final class PageEstimator {
 
 	public static final int WORDS_PER_PAGE = 250;
-	public static final int MIN_ESTIMATED_PAGES = 8;
+	public static final int MIN_ESTIMATED_PAGES = 3;
 
 	private PageEstimator() {
 	}

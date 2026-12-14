@@ -12,6 +12,7 @@ import com.expnai.relay.common.web.ApiResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.whop.dto.request.RelayWhopDraftRequest;
 import com.expnai.relay.features.whop.dto.request.RelayWhopPublishRequest;
+import com.expnai.relay.features.whop.dto.response.RelayWhopAccessLinkSyncResponse;
 import com.expnai.relay.features.whop.dto.response.RelayWhopDraftResponse;
 import com.expnai.relay.features.whop.service.RelayWhopService;
 
@@ -54,5 +55,13 @@ public class RelayWhopController {
 			@PathVariable Long productId,
 			@RequestBody @Valid RelayWhopPublishRequest request) {
 		return whopService.publish(productId, request);
+	}
+
+	@PostMapping("/products/{productId}/access-link/sync")
+	@Operation(
+			summary = "Sync the buyer access link footer onto a live Whop listing",
+			description = "Reads the live Whop product description and appends or updates the buyer access link footer if needed.")
+	public ApiResponse<RelayWhopAccessLinkSyncResponse> syncAccessLink(@PathVariable Long productId) {
+		return whopService.syncAccessLink(productId);
 	}
 }

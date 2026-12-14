@@ -103,6 +103,9 @@ public class RelayProduct extends MasterEntity {
 	@Column(name = "page_count")
 	private Integer pageCount;
 
+	@Column(name = "page_count_a4")
+	private Integer pageCountA4;
+
 	@Column(name = "last_error_code", length = 64)
 	private String lastErrorCode;
 

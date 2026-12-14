@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 import javax.imageio.ImageIO;
 
@@ -23,6 +24,10 @@ import com.expnai.relay.domain.entity.RelaySection;
 public final class WhopListingContentBuilder {
 
 	public static final int WHOP_DESCRIPTION_LIMIT = 1500;
+	public static final String ACCESS_FOOTER_MARKER = "Already bought?";
+	public static final int DEFAULT_ACCESS_FOOTER_RESERVE = 160;
+	private static final Pattern ACCESS_FOOTER_BLOCK = Pattern.compile(
+			"(?m)^Already bought\\? Get your files anytime:[^\\n]*(?:\\n\\(Sign in[^\\n]*\\))?");
 	private static final int SAMPLE_MAX_CHARS = 520;
 	private static final int SAMPLE_MIN_SOURCE_CHARS = 60;
 	private static final double SAMPLE_MAX_PRODUCT_SHARE = 0.35;
@@ -53,55 +58,135 @@ public final class WhopListingContentBuilder {
 		return List.copyOf(titles);
 	}
 
-	/**
-	 * Returns the maximum character length allowed for the user's description intro
-	 * so that appending the "What's inside:" section block never exceeds Whop's 1,500-char limit.
-	 */
-	public static int maxIntroLengthForSections(List<String> sectionTitles) {
-		if (sectionTitles == null || sectionTitles.isEmpty()) {
-			return WHOP_DESCRIPTION_LIMIT;
+	public static String accessFooter(String deliveryUrl) {
+		if (deliveryUrl == null || deliveryUrl.isBlank()) {
+			return "";
 		}
-		String sectionBlock = buildSectionBlock(sectionTitles, Math.min(750, WHOP_DESCRIPTION_LIMIT));
-		return Math.max(0, WHOP_DESCRIPTION_LIMIT - 2 - sectionBlock.length());
+		return "\n\n" + ACCESS_FOOTER_MARKER + " Get your files anytime: " + deliveryUrl.trim()
+				+ "\n(Sign in with the same Whop account you used to buy.)";
+	}
+
+	public static int accessFooterReserve(String deliveryUrl) {
+		if (deliveryUrl == null || deliveryUrl.isBlank()) {
+			return DEFAULT_ACCESS_FOOTER_RESERVE;
+		}
+		return accessFooter(deliveryUrl).length();
+	}
+
+	public static int effectiveDescriptionLimit(String deliveryUrl) {
+		return Math.max(0, WHOP_DESCRIPTION_LIMIT - accessFooterReserve(deliveryUrl));
+	}
+
+	public static String stripAccessFooter(String description) {
+		if (description == null || description.isBlank()) {
+			return "";
+		}
+		String normalized = description.replace("\r\n", "\n").replace("\r", "\n");
+		String stripped = ACCESS_FOOTER_BLOCK.matcher(normalized).replaceAll("");
+		return stripped.replaceAll("\n{3,}", "\n\n").trim();
 	}
 
 	/**
-	 * Validates and builds the exact description sent to Whop (max 1,500 chars) without silently
-	 * truncating user-written text. Throws {@link BusinessRuleException} if the combined description
-	 * and section list exceed Whop's 1,500-character limit.
+	 * Appends the buyer access footer to a Whop listing description idempotently, replacing any older
+	 * access footer block and shortening only the body at a word boundary if needed so the footer
+	 * always fits within Whop's 1,500-character limit.
+	 */
+	public static String withAccessFooter(String description, String deliveryUrl) {
+		if (deliveryUrl == null || deliveryUrl.isBlank()) {
+			return description;
+		}
+		String footer = accessFooter(deliveryUrl);
+		String footerTrimmed = footer.trim();
+		String normalized = normalizeMultiline(description);
+		if (normalized.length() <= WHOP_DESCRIPTION_LIMIT) {
+			int first = normalized.indexOf(footerTrimmed);
+			if (first >= 0 && normalized.indexOf(footerTrimmed, first + footerTrimmed.length()) < 0) {
+				String withoutThis = normalized.substring(0, first)
+						+ normalized.substring(first + footerTrimmed.length());
+				if (!ACCESS_FOOTER_BLOCK.matcher(withoutThis).find()) {
+					return normalized;
+				}
+			}
+		}
+		String body = stripAccessFooter(normalized);
+		if (body.isEmpty()) {
+			return footerTrimmed;
+		}
+		int maxBody = WHOP_DESCRIPTION_LIMIT - footer.length();
+		if (maxBody <= 0) {
+			return footerTrimmed;
+		}
+		if (body.length() > maxBody) {
+			body = clampAtWordBoundary(body, maxBody);
+		}
+		return body + footer;
+	}
+
+	/**
+	 * Returns the maximum character length allowed for the user's description intro
+	 * so that appending the "What's inside:" section block and buyer access footer
+	 * never exceeds Whop's 1,500-char limit.
+	 */
+	public static int maxIntroLengthForSections(List<String> sectionTitles) {
+		return maxIntroLengthForSections(sectionTitles, null);
+	}
+
+	public static int maxIntroLengthForSections(List<String> sectionTitles, String deliveryUrl) {
+		int limit = effectiveDescriptionLimit(deliveryUrl);
+		if (sectionTitles == null || sectionTitles.isEmpty()) {
+			return limit;
+		}
+		String sectionBlock = buildSectionBlock(sectionTitles, Math.min(750, limit));
+		return Math.max(0, limit - 2 - sectionBlock.length());
+	}
+
+	/**
+	 * Validates and builds the seller description + section list while reserving room for the
+	 * buyer access footer within Whop's 1,500-char limit without silently truncating user-written text.
 	 */
 	public static String validateAndBuildWhopDescription(String rawDescription, List<String> sectionTitles) {
+		return validateAndBuildWhopDescription(rawDescription, sectionTitles, null);
+	}
+
+	public static String validateAndBuildWhopDescription(
+			String rawDescription,
+			List<String> sectionTitles,
+			String deliveryUrl) {
+		int limit = effectiveDescriptionLimit(deliveryUrl);
 		String intro = normalizeMultiline(rawDescription);
 		if (sectionTitles == null || sectionTitles.isEmpty()) {
-			if (intro.length() > WHOP_DESCRIPTION_LIMIT) {
+			if (intro.length() > limit) {
 				throw new BusinessRuleException(
-						"Description is " + intro.length() + " characters, which exceeds Whop's "
-								+ WHOP_DESCRIPTION_LIMIT + "-character limit. Shorten it before saving or publishing.");
+						"Description is " + intro.length() + " characters, which exceeds the "
+								+ limit + "-character limit (Whop allows " + WHOP_DESCRIPTION_LIMIT
+								+ " characters including the buyer access link). Shorten it before saving or publishing.");
 			}
 			return intro;
 		}
 		boolean alreadyHasSections = intro.toLowerCase().contains("what's inside");
 		if (alreadyHasSections) {
-			if (intro.length() > WHOP_DESCRIPTION_LIMIT) {
+			if (intro.length() > limit) {
 				throw new BusinessRuleException(
-						"Description is " + intro.length() + " characters, which exceeds Whop's "
-								+ WHOP_DESCRIPTION_LIMIT + "-character limit. Shorten it before saving or publishing.");
+						"Description is " + intro.length() + " characters, which exceeds the "
+								+ limit + "-character limit (Whop allows " + WHOP_DESCRIPTION_LIMIT
+								+ " characters including the buyer access link). Shorten it before saving or publishing.");
 			}
 			return intro;
 		}
 
-		String sectionBlock = buildSectionBlock(sectionTitles, Math.min(750, WHOP_DESCRIPTION_LIMIT));
+		String sectionBlock = buildSectionBlock(sectionTitles, Math.min(750, limit));
 		if (intro.isEmpty()) {
 			return sectionBlock;
 		}
 		String combined = intro + "\n\n" + sectionBlock;
-		if (combined.length() > WHOP_DESCRIPTION_LIMIT) {
-			int maxIntro = maxIntroLengthForSections(sectionTitles);
+		if (combined.length() > limit) {
+			int maxIntro = maxIntroLengthForSections(sectionTitles, deliveryUrl);
 			throw new BusinessRuleException(
 					"Description plus included sections is " + combined.length()
-							+ " characters, exceeding Whop's " + WHOP_DESCRIPTION_LIMIT
-							+ "-character limit. Keep the description at or under " + maxIntro
-							+ " characters so nothing is shortened on Whop.");
+							+ " characters, exceeding the " + limit
+							+ "-character limit (Whop allows " + WHOP_DESCRIPTION_LIMIT
+							+ " characters including the buyer access link). Keep the description at or under "
+							+ maxIntro + " characters so nothing is shortened on Whop.");
 		}
 		return combined;
 	}
@@ -110,23 +195,31 @@ public final class WhopListingContentBuilder {
 	 * Builds a non-throwing preview of the Whop description (for initial draft load before user edits).
 	 */
 	public static String buildWhopDescription(String rawDescription, List<String> sectionTitles) {
+		return buildWhopDescription(rawDescription, sectionTitles, null);
+	}
+
+	public static String buildWhopDescription(
+			String rawDescription,
+			List<String> sectionTitles,
+			String deliveryUrl) {
+		int limit = effectiveDescriptionLimit(deliveryUrl);
 		String intro = normalizeMultiline(rawDescription);
 		if (sectionTitles == null || sectionTitles.isEmpty()) {
-			return clamp(intro, WHOP_DESCRIPTION_LIMIT);
+			return clamp(intro, limit);
 		}
 		boolean alreadyHasSections = intro.toLowerCase().contains("what's inside");
 		if (alreadyHasSections) {
-			return clamp(intro, WHOP_DESCRIPTION_LIMIT);
+			return clamp(intro, limit);
 		}
 
-		String sectionBlock = buildSectionBlock(sectionTitles, Math.min(750, WHOP_DESCRIPTION_LIMIT));
+		String sectionBlock = buildSectionBlock(sectionTitles, Math.min(750, limit));
 		if (intro.isEmpty()) {
-			return clamp(sectionBlock, WHOP_DESCRIPTION_LIMIT);
+			return clamp(sectionBlock, limit);
 		}
 		String separator = "\n\n";
-		int maxIntro = WHOP_DESCRIPTION_LIMIT - separator.length() - sectionBlock.length();
+		int maxIntro = limit - separator.length() - sectionBlock.length();
 		if (maxIntro <= 40) {
-			return clamp(sectionBlock, WHOP_DESCRIPTION_LIMIT);
+			return clamp(sectionBlock, limit);
 		}
 		return clamp(intro, maxIntro) + separator + sectionBlock;
 	}
@@ -342,7 +435,14 @@ public final class WhopListingContentBuilder {
 		if (text.length() <= maxChars) {
 			return text;
 		}
-		int cut = text.lastIndexOf(' ', Math.max(1, maxChars - 1));
+		int limit = Math.max(1, maxChars - 1);
+		int cut = -1;
+		for (int i = limit; i >= 0; i--) {
+			if (Character.isWhitespace(text.charAt(i))) {
+				cut = i;
+				break;
+			}
+		}
 		if (cut < maxChars / 2) {
 			cut = maxChars - 1;
 		}

@@ -14,6 +14,8 @@ public interface RelayPromoteService {
 
 	ApiResponse<RelayProductResponse> redo(Long productId);
 
+	ApiResponse<RelayProductResponse> retryFailed(Long productId);
+
 	ApiResponse<RelayProductResponse> schedule(Long productId);
 
 	ApiResponse<RelayProductResponse> generatePins(Long productId);

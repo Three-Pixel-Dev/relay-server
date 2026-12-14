@@ -241,6 +241,7 @@ public class RelayProductMapper {
 				sectionDtos,
 				product.getWordCount() != null ? product.getWordCount() : 0,
 				product.getPageCount(),
+				product.getPageCountA4(),
 				brand != null ? toBrandDto(product, brand) : null,
 				fileDtos,
 				stage,

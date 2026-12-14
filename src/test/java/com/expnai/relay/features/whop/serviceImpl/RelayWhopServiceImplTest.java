@@ -3,6 +3,7 @@ package com.expnai.relay.features.whop.serviceImpl;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -19,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
 
@@ -36,6 +38,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.common.exception.ResourceConflictException;
+import com.expnai.relay.common.exception.ResourceNotFoundException;
 import com.expnai.relay.common.security.CredentialEncryptionService;
 import com.expnai.relay.domain.entity.RelayBrand;
 import com.expnai.relay.domain.entity.RelayListing;
@@ -67,7 +70,9 @@ import com.expnai.relay.features.whop.client.WhopApiClient.WhopUploadedFile;
 import com.expnai.relay.features.whop.client.WhopBuyerOAuthClient;
 import com.expnai.relay.features.whop.dto.request.RelayWhopDraftRequest;
 import com.expnai.relay.features.whop.dto.request.RelayWhopPublishRequest;
+import com.expnai.relay.features.whop.dto.response.RelayWhopAccessLinkSyncResponse;
 import com.expnai.relay.features.whop.dto.response.RelayWhopDraftResponse;
+import com.expnai.relay.features.whop.service.WhopListingContentBuilder;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 @SuppressWarnings({ "unchecked", "rawtypes" })
@@ -225,6 +230,22 @@ class RelayWhopServiceImplTest {
 		assertTrue(draft.sampleExcerpt().length() < 600);
 		assertTrue(draft.whopDescriptionPreview().contains("What's inside:"));
 		assertTrue(draft.whopDescriptionPreview().length() <= 1500);
+		assertNull(draft.deliveryUrl());
+	}
+
+	@Test
+	void getDraftExposesDeliveryUrlWhenLive() {
+		RelayWhopProduct live = new RelayWhopProduct();
+		live.setCheckoutUrl("https://whop.com/checkout/plan_1");
+		live.setExternalProductId("prod_1");
+		live.setDeliveryToken("tok_live_123");
+		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(live));
+
+		RelayWhopDraftResponse draft = service.getDraft(5L).getData();
+
+		assertNotNull(draft);
+		assertTrue(draft.isLive());
+		assertEquals("https://api.example.com/api/public/deliveries/tok_live_123", draft.deliveryUrl());
 	}
 
 	@Test
@@ -270,6 +291,8 @@ class RelayWhopServiceImplTest {
 		assertEquals(0, BigDecimal.ZERO.compareTo(sent.affiliatePercent()));
 		assertTrue(sent.description().contains("Fix your home Wi-Fi in one afternoon."));
 		assertTrue(sent.description().contains("1. Router placement"));
+		assertTrue(sent.description().contains(WhopListingContentBuilder.ACCESS_FOOTER_MARKER));
+		assertTrue(sent.description().contains(sent.redirectPurchaseUrl()));
 		assertTrue(sent.description().length() <= 1500);
 		assertEquals(2, sent.galleryImages().size());
 		assertEquals("file_cover_1", sent.galleryImages().get(0).id());
@@ -294,7 +317,9 @@ class RelayWhopServiceImplTest {
 		service.publish(5L, request("29"));
 
 		verify(client, never()).createProduct(anyString(), any(WhopProductRequest.class));
-		verify(client).updateProduct(eq("whop-key-123"), eq("prod_existing"), any(WhopProductRequest.class));
+		ArgumentCaptor<WhopProductRequest> cap = ArgumentCaptor.forClass(WhopProductRequest.class);
+		verify(client).updateProduct(eq("whop-key-123"), eq("prod_existing"), cap.capture());
+		assertTrue(cap.getValue().description().contains("https://api.example.com/api/public/deliveries/tok_existing"));
 		verify(client).createPlan(eq("whop-key-123"), any(), eq("prod_existing"), anyString(), eq(new BigDecimal("29.00")), eq("USD"));
 	}
 
@@ -458,5 +483,94 @@ class RelayWhopServiceImplTest {
 		verify(client, never()).createPlan(anyString(), any(), anyString(), anyString(), any(), anyString());
 		assertEquals("plan_adopted", currentRow.getExternalPlanId());
 		assertEquals("https://whop.com/checkout/plan_adopted", currentRow.getCheckoutUrl());
+	}
+
+	@Test
+	void syncAccessLinkPatchesWhopDescriptionWhenFooterMissing() {
+		RelayWhopProduct live = new RelayWhopProduct();
+		live.setProduct(product);
+		live.setExternalCompanyId("biz_1");
+		live.setExternalProductId("prod_live");
+		live.setCheckoutUrl("https://whop.com/checkout/plan_1");
+		live.setDeliveryToken("tok_sync_1");
+		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(live));
+		when(client.getProductDescription("whop-key-123", "prod_live")).thenReturn("Existing live description.");
+
+		RelayWhopAccessLinkSyncResponse res = service.syncAccessLink(5L).getData();
+
+		assertNotNull(res);
+		assertTrue(res.synced());
+		assertEquals("https://api.example.com/api/public/deliveries/tok_sync_1", res.deliveryUrl());
+		ArgumentCaptor<Map<String, Object>> fieldsCap = ArgumentCaptor.forClass(Map.class);
+		verify(client).updateProduct(eq("whop-key-123"), eq("prod_live"), fieldsCap.capture());
+		String patched = String.valueOf(fieldsCap.getValue().get("description"));
+		assertTrue(patched.startsWith("Existing live description."));
+		assertTrue(patched.contains("https://api.example.com/api/public/deliveries/tok_sync_1"));
+	}
+
+	@Test
+	void syncAccessLinkSkipsPatchWhenFooterAlreadyPresent() {
+		RelayWhopProduct live = new RelayWhopProduct();
+		live.setProduct(product);
+		live.setExternalCompanyId("biz_1");
+		live.setExternalProductId("prod_live");
+		live.setCheckoutUrl("https://whop.com/checkout/plan_1");
+		live.setDeliveryToken("tok_sync_2");
+		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(live));
+		String alreadySynced = WhopListingContentBuilder.withAccessFooter(
+				"Existing live description.",
+				"https://api.example.com/api/public/deliveries/tok_sync_2");
+		when(client.getProductDescription("whop-key-123", "prod_live")).thenReturn(alreadySynced);
+
+		RelayWhopAccessLinkSyncResponse res = service.syncAccessLink(5L).getData();
+
+		assertNotNull(res);
+		assertTrue(res.synced());
+		verify(client, never()).updateProduct(anyString(), anyString(), any(Map.class));
+	}
+
+	@Test
+	void syncAccessLinkRejectsNotLiveNotOwnerAndDisconnectedWhop() {
+		// Not owner / not found
+		when(products.findByIdAndUserId(999L, 7L)).thenReturn(Optional.empty());
+		assertThrows(ResourceNotFoundException.class, () -> service.syncAccessLink(999L));
+
+		// Not live
+		when(whopProducts.findByProductId(5L)).thenReturn(Optional.empty());
+		BusinessRuleException notLive = assertThrows(BusinessRuleException.class, () -> service.syncAccessLink(5L));
+		assertTrue(notLive.getMessage().toLowerCase().contains("live"));
+
+		// Live but Whop not connected
+		RelayWhopProduct live = new RelayWhopProduct();
+		live.setExternalProductId("prod_live");
+		live.setCheckoutUrl("https://whop.com/checkout/plan_1");
+		live.setDeliveryToken("tok_sync_3");
+		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(live));
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				7L, "whop", RelayServiceStatus.CONNECTED)).thenReturn(Optional.empty());
+		BusinessRuleException noConn = assertThrows(BusinessRuleException.class, () -> service.syncAccessLink(5L));
+		assertTrue(noConn.getMessage().toLowerCase().contains("connect whop"));
+	}
+
+	@Test
+	void publishWhenAlreadyLiveBestEffortSyncsFooterWithoutFailingRequest() {
+		RelayWhopProduct live = new RelayWhopProduct();
+		live.setId(77L);
+		live.setExternalCompanyId("biz_1");
+		live.setExternalProductId("prod_live");
+		live.setCheckoutUrl("https://whop.com/checkout/plan_1");
+		live.setDeliveryToken("tok_live_sync");
+		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(live));
+		when(client.getProductDescription("whop-key-123", "prod_live")).thenReturn("Old live copy.");
+
+		service.publish(5L, request("29"));
+
+		verify(client).updateProduct(eq("whop-key-123"), eq("prod_live"), any(Map.class));
+		verify(productService).getProduct(5L);
+
+		// Failure in Whop API never fails the publish call
+		when(client.getProductDescription("whop-key-123", "prod_live")).thenThrow(new RuntimeException("Whop timeout"));
+		service.publish(5L, request("29"));
+		verify(productService, org.mockito.Mockito.times(2)).getProduct(5L);
 	}
 }

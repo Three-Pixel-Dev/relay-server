@@ -5,6 +5,7 @@ import com.expnai.relay.domain.entity.RelayServiceConnection;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.whop.dto.request.RelayWhopDraftRequest;
 import com.expnai.relay.features.whop.dto.request.RelayWhopPublishRequest;
+import com.expnai.relay.features.whop.dto.response.RelayWhopAccessLinkSyncResponse;
 import com.expnai.relay.features.whop.dto.response.RelayWhopDraftResponse;
 
 public interface RelayWhopService {
@@ -23,4 +24,7 @@ public interface RelayWhopService {
 
 	/** Creates the Whop product and checkout link for a finished product and records the listing. */
 	ApiResponse<RelayProductResponse> publish(Long productId, RelayWhopPublishRequest request);
+
+	/** Ensures the live Whop listing description includes the buyer access link footer. */
+	ApiResponse<RelayWhopAccessLinkSyncResponse> syncAccessLink(Long productId);
 }

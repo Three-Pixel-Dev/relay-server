@@ -169,6 +169,7 @@ class RelayWhopDeliveryServiceTest {
 		ResponseEntity<String> page = deliveryService.page(TOKEN, buyerCookieValue);
 		assertEquals(HttpStatus.OK, page.getStatusCode());
 		assertTrue(page.getBody().contains("/api/public/deliveries/" + TOKEN + "/files/99"));
+		assertTrue(page.getBody().contains("Bookmark this page — you can come back anytime and sign in with Whop to download again."));
 
 		ResponseEntity<Resource> file = deliveryService.file(TOKEN, 99L, buyerCookieValue);
 		assertEquals(HttpStatus.OK, file.getStatusCode());

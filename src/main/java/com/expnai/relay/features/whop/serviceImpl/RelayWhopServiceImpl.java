@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
@@ -68,6 +69,7 @@ import com.expnai.relay.features.whop.client.WhopApiClient.WhopUploadedFile;
 import com.expnai.relay.features.whop.client.WhopApiClient.WhopWebhook;
 import com.expnai.relay.features.whop.dto.request.RelayWhopDraftRequest;
 import com.expnai.relay.features.whop.dto.request.RelayWhopPublishRequest;
+import com.expnai.relay.features.whop.dto.response.RelayWhopAccessLinkSyncResponse;
 import com.expnai.relay.features.whop.dto.response.RelayWhopDraftResponse;
 import com.expnai.relay.features.whop.service.RelayWhopCommerceReader;
 import com.expnai.relay.features.whop.service.RelayWhopService;
@@ -189,7 +191,8 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 			List<String> sectionTitles = WhopListingContentBuilder.extractSectionTitles(
 					sectionRepository.findByProductIdOrderBySortOrderAscIdAsc(productId));
 			if (request.getDescription() != null) {
-				WhopListingContentBuilder.validateAndBuildWhopDescription(request.getDescription(), sectionTitles);
+				WhopListingContentBuilder.validateAndBuildWhopDescription(
+						request.getDescription(), sectionTitles, deliveryUrlForLimit(whop));
 			}
 
 			RelayListing listing = listingRepository
@@ -238,16 +241,18 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 				throw new IllegalStateException("Publish preparation returned nothing");
 			}
 			if (plan.alreadyLive()) {
+				syncAccessLinkBestEffort(productId, plan);
 				transactionTemplate.executeWithoutResult(status -> ensureDistributeStage(productId));
 				return productService.getProduct(productId);
 			}
 
 			List<WhopUploadedFile> gallery = uploadGalleryMedia(plan);
 			String redirect = publicBaseUrl() + "/api/public/deliveries/" + plan.deliveryToken();
+			String descriptionWithFooter = WhopListingContentBuilder.withAccessFooter(plan.whopDescription(), redirect);
 			WhopProductRequest productRequest = new WhopProductRequest(
 					plan.title(),
 					plan.headline(),
-					plan.whopDescription(),
+					descriptionWithFooter,
 					redirect,
 					plan.affiliatePercent(),
 					gallery,
@@ -332,6 +337,48 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 		}
 	}
 
+	@Override
+	public ApiResponse<RelayWhopAccessLinkSyncResponse> syncAccessLink(Long productId) {
+		Long userId = currentUserId();
+		AccessLinkSyncTarget target = transactionTemplate.execute(status -> {
+			productRepository.findByIdAndUserId(productId, userId)
+					.orElseThrow(() -> new ResourceNotFoundException("Product not found"));
+			RelayWhopProduct whop = whopProductRepository.findByProductId(productId).orElse(null);
+			if (whop == null
+					|| whop.getCheckoutUrl() == null || whop.getCheckoutUrl().isBlank()
+					|| whop.getExternalProductId() == null || whop.getExternalProductId().isBlank()) {
+				throw new BusinessRuleException("This product isn't live on Whop yet.");
+			}
+			RelayServiceConnection connection = connectionRepository
+					.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+							userId, SERVICE_ID, RelayServiceStatus.CONNECTED)
+					.orElseThrow(() -> new BusinessRuleException("Connect Whop first."));
+			if (whop.getExternalCompanyId() != null
+					&& connection.getExternalAccountId() != null
+					&& !whop.getExternalCompanyId().equals(connection.getExternalAccountId())) {
+				throw new BusinessRuleException(
+						"This product is published under a different Whop account ("
+								+ whop.getExternalCompanyId() + ").");
+			}
+			String apiKey = decryptQuietly(connection.getEncryptedCredential());
+			if (apiKey == null) {
+				throw new BusinessRuleException("Your Whop connection has no API key. Reconnect Whop in Connections.");
+			}
+			String deliveryUrl = buildDeliveryUrl(whop.getDeliveryToken());
+			if (deliveryUrl == null) {
+				throw new BusinessRuleException("Buyer access link is not available for this product yet.");
+			}
+			return new AccessLinkSyncTarget(apiKey, whop.getExternalProductId(), deliveryUrl);
+		});
+		if (target == null) {
+			throw new IllegalStateException("Access link sync preparation returned nothing");
+		}
+		syncDescriptionAccessFooter(target.apiKey(), target.externalProductId(), target.deliveryUrl());
+		return ApiResponse.ok(
+				"Access link synced to Whop listing",
+				new RelayWhopAccessLinkSyncResponse(target.deliveryUrl(), true));
+	}
+
 	private RelayWhopDraftResponse buildDraftResponse(Long userId, Long productId) {
 		RelayProduct product = productRepository.findByIdAndUserId(productId, userId)
 				.orElseThrow(() -> new ResourceNotFoundException("Product not found"));
@@ -374,8 +421,11 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 
 		List<String> sectionTitles = WhopListingContentBuilder.extractSectionTitles(sections);
 		SamplePreview sample = WhopListingContentBuilder.buildSamplePreview(sections);
-		String whopDescriptionPreview = WhopListingContentBuilder.buildWhopDescription(description, sectionTitles);
-		int maxIntroLength = WhopListingContentBuilder.maxIntroLengthForSections(sectionTitles);
+		String limitDeliveryUrl = deliveryUrlForLimit(whop);
+		String whopDescriptionPreview = WhopListingContentBuilder.buildWhopDescription(
+				description, sectionTitles, limitDeliveryUrl);
+		int maxIntroLength = WhopListingContentBuilder.maxIntroLengthForSections(sectionTitles, limitDeliveryUrl);
+		String deliveryUrl = isLive ? buildDeliveryUrl(whop.getDeliveryToken()) : null;
 
 		String coverKey = resolveSelectedCoverKey(brand);
 		boolean coverReadable = coverKey != null && isStoredFileReadable(coverKey);
@@ -396,6 +446,7 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 				hasSavedDraft,
 				isLive,
 				whop != null ? whop.getCheckoutUrl() : null,
+				deliveryUrl,
 				whop != null ? whop.getExternalProductId() : null,
 				affiliateVerified,
 				incompleteSetup,
@@ -442,7 +493,7 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 								+ existing.getExternalCompanyId()
 								+ "). Account migration requires a separate decision.");
 			}
-			return PublishPlan.live(existing.getId());
+			return PublishPlan.live(existing.getId(), apiKey, existing.getExternalProductId(), existing.getDeliveryToken());
 		}
 		if (existing != null
 				&& existing.getExternalProductId() != null
@@ -472,7 +523,8 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 		String title = resolveTitle(request, savedListing, brand, product);
 		String headline = resolveHeadline(request, savedListing);
 		String rawDescription = resolveDescription(request, savedListing);
-		String whopDescription = WhopListingContentBuilder.validateAndBuildWhopDescription(rawDescription, sectionTitles);
+		String whopDescription = WhopListingContentBuilder.validateAndBuildWhopDescription(
+				rawDescription, sectionTitles, deliveryUrlForLimit(existing));
 
 		if (request.getPrice() == null || request.getPrice().compareTo(BigDecimal.ONE) < 0) {
 			throw new BusinessRuleException("Price must be at least 1.00.");
@@ -913,6 +965,56 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 		return trimmed.length() > maxLen ? trimmed.substring(0, maxLen) : trimmed;
 	}
 
+	private void syncAccessLinkBestEffort(Long productId, PublishPlan plan) {
+		if (plan.apiKey() == null || plan.apiKey().isBlank()
+				|| plan.externalProductId() == null || plan.externalProductId().isBlank()) {
+			return;
+		}
+		String deliveryUrl = buildDeliveryUrl(plan.deliveryToken());
+		if (deliveryUrl == null) {
+			return;
+		}
+		try {
+			syncDescriptionAccessFooter(plan.apiKey(), plan.externalProductId(), deliveryUrl);
+		}
+		catch (RuntimeException ex) {
+			log.warn("Best-effort Whop access link sync failed for product {}: {}", productId, ex.getMessage());
+		}
+	}
+
+	private void syncDescriptionAccessFooter(String apiKey, String externalProductId, String deliveryUrl) {
+		String current = whopApiClient.getProductDescription(apiKey, externalProductId);
+		String updated = WhopListingContentBuilder.withAccessFooter(current, deliveryUrl);
+		String currentNormalized = current == null
+				? ""
+				: current.replace("\r\n", "\n").replace("\r", "\n").replaceAll("\n{3,}", "\n\n").trim();
+		if (!updated.equals(currentNormalized)) {
+			whopApiClient.updateProduct(apiKey, externalProductId, Map.of("description", updated));
+		}
+	}
+
+	private String buildDeliveryUrl(String deliveryToken) {
+		String base = publicBaseUrl();
+		if (base == null || deliveryToken == null || deliveryToken.isBlank()) {
+			return null;
+		}
+		return base + "/api/public/deliveries/" + deliveryToken.trim();
+	}
+
+	private String deliveryUrlForLimit(RelayWhopProduct whop) {
+		if (whop != null && whop.getDeliveryToken() != null && !whop.getDeliveryToken().isBlank()) {
+			String real = buildDeliveryUrl(whop.getDeliveryToken());
+			if (real != null) {
+				return real;
+			}
+		}
+		String base = publicBaseUrl();
+		if (base != null) {
+			return base + "/api/public/deliveries/" + "0".repeat(48);
+		}
+		return null;
+	}
+
 	private String publicBaseUrl() {
 		String url = publicApiUrl == null ? "" : publicApiUrl.trim();
 		if (url.isEmpty() || !url.startsWith("http")) {
@@ -958,6 +1060,9 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 		return principal.getId();
 	}
 
+	private record AccessLinkSyncTarget(String apiKey, String externalProductId, String deliveryUrl) {
+	}
+
 	private record PublishPlan(
 			boolean alreadyLive,
 			boolean retryingWithoutExternalId,
@@ -977,8 +1082,8 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 			SamplePreview samplePreview,
 			String accountId) {
 
-		static PublishPlan live(Long whopRowId) {
-			return new PublishPlan(true, false, whopRowId, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+		static PublishPlan live(Long whopRowId, String apiKey, String externalProductId, String deliveryToken) {
+			return new PublishPlan(true, false, whopRowId, apiKey, externalProductId, deliveryToken, null, null, null, null, null, null, null, null, null, null, null);
 		}
 	}
 }

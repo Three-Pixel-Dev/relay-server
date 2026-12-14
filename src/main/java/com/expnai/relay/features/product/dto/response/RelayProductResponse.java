@@ -28,6 +28,7 @@ public record RelayProductResponse(
 		List<SectionDto> structure,
 		int words,
 		Integer pageCount,
+		Integer pageCountA4,
 		BrandDto brand,
 		List<ProductFileDto> files,
 		String stage,
@@ -51,7 +52,7 @@ public record RelayProductResponse(
 	public RelayProductResponse withCommerce(List<Object> newOrders, PublishStateDto newPublish, MetricsDto newMetrics) {
 		return new RelayProductResponse(
 				id, name, input, mode, forElse, client, authorName, partnerId, sources, profile, instagramCoverage,
-				newOrders, pockets, pocket, marketCoverage, type, typePriceSuggestions, structure, words, pageCount, brand, files, stage, cur, steps, thread,
+				newOrders, pockets, pocket, marketCoverage, type, typePriceSuggestions, structure, words, pageCount, pageCountA4, brand, files, stage, cur, steps, thread,
 				newPublish, distribute, promote, newMetrics, spend, remainingEstimate, pricingAvailable,
 				pricingMessage, qualityWarning, lastError, cancelled, created, updated);
 	}
@@ -65,7 +66,7 @@ public record RelayProductResponse(
 		MetricsDto merged = new MetricsDto(base.sales(), base.revenue(), leads, visits);
 		return new RelayProductResponse(
 				id, name, input, mode, forElse, client, authorName, partnerId, sources, profile, instagramCoverage,
-				orders, pockets, pocket, marketCoverage, type, typePriceSuggestions, structure, words, pageCount, brand, files, stage, cur, steps, thread,
+				orders, pockets, pocket, marketCoverage, type, typePriceSuggestions, structure, words, pageCount, pageCountA4, brand, files, stage, cur, steps, thread,
 				publish, newDistribute, newPromote, merged, spend, remainingEstimate, pricingAvailable,
 				pricingMessage, qualityWarning, lastError, cancelled, created, updated);
 	}
@@ -364,10 +365,11 @@ public record RelayProductResponse(
 			String lastError,
 			PromotePinsDto pins,
 			String engine,
-			Boolean requiresHiggsfield
+			Boolean requiresHiggsfield,
+			Integer total
 	) {
 		public PromoteStateDto(List<PromoVideoDto> videos, String status, boolean scheduled) {
-			this(videos, status, scheduled, null, null, null, null, null, null, null);
+			this(videos, status, scheduled, null, null, null, null, null, null, null, 10);
 		}
 
 		public PromoteStateDto(
@@ -376,7 +378,7 @@ public record RelayProductResponse(
 				boolean scheduled,
 				BigDecimal estimateUsd,
 				BigDecimal nextSpendUsd) {
-			this(videos, status, scheduled, estimateUsd, nextSpendUsd, null, null, null, null, null);
+			this(videos, status, scheduled, estimateUsd, nextSpendUsd, null, null, null, null, null, 10);
 		}
 
 		public PromoteStateDto(
@@ -388,7 +390,21 @@ public record RelayProductResponse(
 				String groundingSummary,
 				String lastError,
 				PromotePinsDto pins) {
-			this(videos, status, scheduled, estimateUsd, nextSpendUsd, groundingSummary, lastError, pins, null, null);
+			this(videos, status, scheduled, estimateUsd, nextSpendUsd, groundingSummary, lastError, pins, null, null, 10);
+		}
+
+		public PromoteStateDto(
+				List<PromoVideoDto> videos,
+				String status,
+				boolean scheduled,
+				BigDecimal estimateUsd,
+				BigDecimal nextSpendUsd,
+				String groundingSummary,
+				String lastError,
+				PromotePinsDto pins,
+				String engine,
+				Boolean requiresHiggsfield) {
+			this(videos, status, scheduled, estimateUsd, nextSpendUsd, groundingSummary, lastError, pins, engine, requiresHiggsfield, 10);
 		}
 	}
 

@@ -244,31 +244,103 @@ class RelayPromoteServiceImplTest {
 	}
 
 	@Test
-	void scheduleRequiresExactlyTenDoneVideosWithHttpsUrlsAndIsIdempotent() {
+	void scheduleSchedulesOnlyDonePlayableVideosAndIsIdempotent() {
 		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
 				eq(7L), eq("youtube"), eq(RelayServiceStatus.CONNECTED)))
 				.thenReturn(Optional.of(mock(RelayServiceConnection.class)));
 
-		// 9 videos -> rejected
-		for (int i = 0; i < 9; i++) {
-			storedVideos.add(doneVideo(i, "https://cdn.example.com/v" + i + ".mp4"));
-		}
+		// No videos -> rejected
 		assertThrows(BusinessRuleException.class, () -> service.schedule(5L));
 
-		// 10th with non-HTTPS URL -> rejected
-		RelayPromoAsset badUrl = doneVideo(9, "http://insecure.example.com/v9.mp4");
+		// Only non-HTTPS URL -> rejected
+		RelayPromoAsset badUrl = doneVideo(0, "http://insecure.example.com/v0.mp4");
 		storedVideos.add(badUrl);
 		assertThrows(BusinessRuleException.class, () -> service.schedule(5L));
 
-		// Fix 10th to HTTPS -> succeeds
-		badUrl.setUrl("https://cdn.example.com/v9.mp4");
+		// 6 playable + 1 non-HTTPS -> schedules only the 6 playable ones
+		for (int i = 1; i <= 6; i++) {
+			storedVideos.add(doneVideo(i, "https://cdn.example.com/v" + i + ".mp4"));
+		}
 		service.schedule(5L);
-		assertTrue(storedVideos.stream().allMatch(v -> v.getStatus() == RelayPromoAssetStatus.SCHEDULED));
-		assertTrue(storedVideos.stream().allMatch(v -> v.getScheduledFor() != null));
+
+		long scheduledCount = storedVideos.stream()
+				.filter(v -> v.getStatus() == RelayPromoAssetStatus.SCHEDULED)
+				.count();
+		assertEquals(6, scheduledCount);
+		assertEquals(RelayPromoAssetStatus.DONE, badUrl.getStatus());
+		assertTrue(storedVideos.stream()
+				.filter(v -> v.getStatus() == RelayPromoAssetStatus.SCHEDULED)
+				.allMatch(v -> v.getScheduledFor() != null));
 
 		// Duplicate schedule is idempotent (no additional audit event)
 		service.schedule(5L);
 		verify(audits, org.mockito.Mockito.times(1)).save(any());
+	}
+
+	@Test
+	void scheduleRejectsWhenAnyVideoRunningOrAtGate() {
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				eq(7L), eq("youtube"), eq(RelayServiceStatus.CONNECTED)))
+				.thenReturn(Optional.of(mock(RelayServiceConnection.class)));
+
+		storedVideos.add(doneVideo(1, "https://cdn.example.com/v1.mp4"));
+		RelayPromoAsset running = doneVideo(2, null);
+		running.setStatus(RelayPromoAssetStatus.RUNNING);
+		storedVideos.add(running);
+
+		BusinessRuleException exRunning = assertThrows(BusinessRuleException.class, () -> service.schedule(5L));
+		assertTrue(exRunning.getMessage().contains("Wait until generation finishes"));
+
+		running.setStatus(RelayPromoAssetStatus.GATE);
+		BusinessRuleException exGate = assertThrows(BusinessRuleException.class, () -> service.schedule(5L));
+		assertTrue(exGate.getMessage().contains("Wait until generation finishes"));
+	}
+
+	@Test
+	void retryFailedCreatesExactlyMissingCountAndReusesUnusedTitles() {
+		storedVideos.add(doneVideoWithTitle(1, "3 things inside", "https://cdn.example.com/v1.mp4"));
+		storedVideos.add(doneVideoWithTitle(2, "The one decision first", "https://cdn.example.com/v2.mp4"));
+		storedVideos.add(doneVideoWithTitle(3, "Set the distance", "https://cdn.example.com/v3.mp4"));
+		storedVideos.add(doneVideoWithTitle(4, "Read the light", "https://cdn.example.com/v4.mp4"));
+		storedVideos.add(doneVideoWithTitle(5, "Ask for space", "https://cdn.example.com/v5.mp4"));
+		storedVideos.add(doneVideoWithTitle(6, "Leave early", "https://cdn.example.com/v6.mp4"));
+
+		service.retryFailed(5L);
+
+		assertEquals(10, storedVideos.size());
+		List<RelayPromoAsset> created = storedVideos.subList(6, 10);
+		assertTrue(created.stream().allMatch(a -> a.getStatus() == RelayPromoAssetStatus.RUNNING));
+		assertEquals(
+				List.of("Recover the walk", "14-day plan", "Decision sheet", "Worksheet tour"),
+				created.stream().map(RelayPromoAsset::getTitle).toList());
+		verify(worker, org.mockito.Mockito.times(4)).generateAsync(eq(5L), eq(7L), anyLong(), eq(false));
+		verify(audits, org.mockito.Mockito.times(1)).save(any());
+	}
+
+	@Test
+	void retryFailedRejectsWhenGateRunningEmptyOrFull() {
+		// Empty
+		assertThrows(BusinessRuleException.class, () -> service.retryFailed(5L));
+
+		// Gate
+		storedVideos.add(gateVideo());
+		assertThrows(BusinessRuleException.class, () -> service.retryFailed(5L));
+
+		// Running
+		storedVideos.clear();
+		RelayPromoAsset running = doneVideo(1, null);
+		running.setStatus(RelayPromoAssetStatus.RUNNING);
+		storedVideos.add(running);
+		assertThrows(BusinessRuleException.class, () -> service.retryFailed(5L));
+
+		// All 10 present
+		storedVideos.clear();
+		for (int i = 0; i < 10; i++) {
+			storedVideos.add(doneVideo(i, "https://cdn.example.com/v" + i + ".mp4"));
+		}
+		BusinessRuleException fullEx = assertThrows(BusinessRuleException.class, () -> service.retryFailed(5L));
+		assertEquals("Nothing to retry — all 10 Shorts are there.", fullEx.getMessage());
+		verify(worker, never()).generateAsync(anyLong(), anyLong(), anyLong(), anyBoolean());
 	}
 
 	@Test
@@ -295,12 +367,16 @@ class RelayPromoteServiceImplTest {
 	}
 
 	private RelayPromoAsset doneVideo(int idx, String url) {
+		return doneVideoWithTitle(idx, "Clip " + idx, url);
+	}
+
+	private RelayPromoAsset doneVideoWithTitle(int idx, String title, String url) {
 		RelayPromoAsset v = new RelayPromoAsset();
 		v.setId(10L + idx);
 		v.setProduct(product);
 		v.setAssetType(RelayPromoAssetType.VIDEO);
 		v.setStatus(RelayPromoAssetStatus.DONE);
-		v.setTitle("Clip " + idx);
+		v.setTitle(title);
 		v.setDuration("0:20");
 		v.setUrl(url);
 		return v;

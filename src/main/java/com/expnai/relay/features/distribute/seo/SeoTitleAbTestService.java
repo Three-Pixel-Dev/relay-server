@@ -10,6 +10,7 @@ import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -27,6 +28,7 @@ import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
 import com.expnai.relay.features.distribute.config.DistributeSeoProperties;
 import com.expnai.relay.features.whop.client.WhopApiClient;
+import com.expnai.relay.features.whop.service.WhopListingContentBuilder;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -51,6 +53,9 @@ public class SeoTitleAbTestService {
 	private final WhopApiClient whopApiClient;
 	private final MarketplaceClickRedirectService marketplaceClickRedirectService;
 	private final ObjectMapper objectMapper;
+
+	@Value("${relay.public-api-url:}")
+	private String publicApiUrl;
 
 	@Transactional
 	public void startIfNeeded(RelayChannel channel) {
@@ -240,7 +245,7 @@ public class SeoTitleAbTestService {
 			Map<String, Object> fields = new LinkedHashMap<>();
 			fields.put("title", title);
 			fields.put("headline", title);
-			String description = trackingDescription(product, apiKey, whop.getExternalProductId(), true);
+			String description = trackingDescription(product, whop, apiKey, whop.getExternalProductId(), true);
 			if (description != null) {
 				fields.put("description", description);
 			}
@@ -275,7 +280,7 @@ public class SeoTitleAbTestService {
 		}
 		try {
 			String apiKey = credentialEncryptionService.decrypt(conn.getEncryptedCredential());
-			String description = trackingDescription(product, apiKey, whop.getExternalProductId(), includePixel);
+			String description = trackingDescription(product, whop, apiKey, whop.getExternalProductId(), includePixel);
 			if (description == null) {
 				return;
 			}
@@ -286,7 +291,12 @@ public class SeoTitleAbTestService {
 		}
 	}
 
-	private String trackingDescription(RelayProduct product, String apiKey, String externalProductId, boolean includePixel) {
+	private String trackingDescription(
+			RelayProduct product,
+			RelayWhopProduct whop,
+			String apiKey,
+			String externalProductId,
+			boolean includePixel) {
 		String current;
 		try {
 			current = whopApiClient.getProductDescription(apiKey, externalProductId);
@@ -304,13 +314,32 @@ public class SeoTitleAbTestService {
 				pixel = marketplaceClickRedirectService.pixelUrl(channel.getId());
 			}
 		}
+		String withoutPixel = MarketplaceClickRedirectService.stripTrackingPixel(current);
+		String deliveryUrl = resolveDeliveryUrl(whop);
+		String withFooter = deliveryUrl != null
+				? WhopListingContentBuilder.withAccessFooter(withoutPixel, deliveryUrl)
+				: withoutPixel;
 		String next = includePixel
-				? MarketplaceClickRedirectService.withTrackingPixel(current, pixel)
-				: MarketplaceClickRedirectService.stripTrackingPixel(current);
+				? MarketplaceClickRedirectService.withTrackingPixel(withFooter, pixel)
+				: withFooter;
 		if (next.equals(current == null ? "" : current.trim())) {
 			return null;
 		}
 		return next;
+	}
+
+	private String resolveDeliveryUrl(RelayWhopProduct whop) {
+		if (whop == null || !StringUtils.hasText(whop.getDeliveryToken()) || !StringUtils.hasText(publicApiUrl)) {
+			return null;
+		}
+		String base = publicApiUrl.trim();
+		if (!base.startsWith("http")) {
+			return null;
+		}
+		while (base.endsWith("/")) {
+			base = base.substring(0, base.length() - 1);
+		}
+		return base.isEmpty() ? null : base + "/api/public/deliveries/" + whop.getDeliveryToken().trim();
 	}
 
 	@SuppressWarnings("unchecked")

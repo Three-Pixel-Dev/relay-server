@@ -47,6 +47,7 @@ public class RelayDistributePromoteReader {
 	public static final BigDecimal PROMOTE_FIRST_VIDEO_USD = new BigDecimal("0.76");
 	public static final BigDecimal PROMOTE_REMAINING_USD = new BigDecimal("6.84");
 	public static final BigDecimal PROMOTE_TOTAL_ESTIMATE_USD = new BigDecimal("7.60");
+	public static final int PROMOTE_BATCH_SIZE = 10;
 	private static final int MAX_PIN_SAMPLES = 6;
 
 	private final RelayChannelRepository channelRepository;
@@ -233,7 +234,8 @@ public class RelayDistributePromoteReader {
 					null,
 					pinsDto,
 					engineId,
-					requiresHiggsfield);
+					requiresHiggsfield,
+					PROMOTE_BATCH_SIZE);
 		}
 		List<PromoVideoDto> videoDtos = videos.stream()
 				.map(asset -> new PromoVideoDto(
@@ -260,7 +262,7 @@ public class RelayDistributePromoteReader {
 				.reduce((first, second) -> second)
 				.orElse(null);
 
-		return new PromoteStateDto(videoDtos, status, scheduled, estimate, nextSpend, groundingSummary, lastError, pinsDto, engineId, requiresHiggsfield);
+		return new PromoteStateDto(videoDtos, status, scheduled, estimate, nextSpend, groundingSummary, lastError, pinsDto, engineId, requiresHiggsfield, PROMOTE_BATCH_SIZE);
 	}
 
 	private PromotePinsDto toPins(Long productId, List<RelayPromoAsset> pins) {

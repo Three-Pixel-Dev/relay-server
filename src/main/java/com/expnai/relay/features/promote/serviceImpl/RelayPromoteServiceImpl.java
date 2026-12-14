@@ -7,6 +7,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -214,42 +215,106 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 
 	@Override
 	@Transactional
+	public ApiResponse<RelayProductResponse> retryFailed(Long productId) {
+		RelayProduct product = requirePromoteUnlocked(productId);
+		requireRenderEngineReady(product.getUser().getId(), false);
+		List<RelayPromoAsset> existing = videos(productId);
+		if (existing.isEmpty()) {
+			throw new BusinessRuleException("Start and approve the first Short before retrying failed ones.");
+		}
+		boolean hasGate = existing.stream().anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.GATE
+				|| a.getStatus() == RelayPromoAssetStatus.REVIEW);
+		if (hasGate) {
+			throw new BusinessRuleException("Approve the first Short before retrying failed ones.");
+		}
+		boolean hasRunning = existing.stream().anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.RUNNING);
+		if (hasRunning) {
+			throw new BusinessRuleException("Wait until the current Shorts finish rendering before retrying.");
+		}
+
+		int missing = REQUIRED_SCHEDULE_VIDEOS - existing.size();
+		if (missing <= 0) {
+			throw new BusinessRuleException("Nothing to retry — all 10 Shorts are there.");
+		}
+
+		GroundedMedia media = mediaSelector.selectForProduct(productId);
+		RelayUser user = requireCurrentUser();
+		recordAudit(user, product, "PROMOTE_RETRY_FAILED",
+				"Retry " + missing + (missing == 1 ? " failed Short" : " failed Shorts")
+						+ " (" + media.summary() + ")");
+
+		Set<String> usedTitles = existing.stream()
+				.map(RelayPromoAsset::getTitle)
+				.filter(t -> t != null && !t.isBlank())
+				.collect(Collectors.toSet());
+		List<String> availableTitles = REST_TITLES.stream()
+				.filter(t -> !usedTitles.contains(t))
+				.toList();
+
+		List<Long> retryIds = new ArrayList<>();
+		for (int i = 0; i < missing; i++) {
+			String title = i < availableTitles.size()
+					? availableTitles.get(i)
+					: "Short " + (existing.size() + i + 1);
+			int seconds = 18 + ((existing.size() + i) % 10);
+			RelayPromoAsset retry = newVideo(
+					product,
+					title,
+					"0:" + String.format(Locale.ROOT, "%02d", seconds),
+					RelayPromoAssetStatus.RUNNING,
+					media.sourceMediaJson());
+			promoAssetRepository.save(retry);
+			retryIds.add(retry.getId());
+		}
+
+		Long uid = user.getId();
+		Long pid = product.getId();
+		runAfterCommit(() -> {
+			for (Long assetId : retryIds) {
+				promoteVideoWorker.generateAsync(pid, uid, assetId, false);
+			}
+		});
+
+		return productService.getProduct(productId);
+	}
+
+	@Override
+	@Transactional
 	public ApiResponse<RelayProductResponse> schedule(Long productId) {
 		RelayProduct product = requirePromoteUnlocked(productId);
 		List<RelayPromoAsset> existing = videos(productId);
 		if (existing.isEmpty()) {
-			throw new BusinessRuleException("Make and approve the promo videos before scheduling.");
-		}
-		boolean allScheduled = existing.size() == REQUIRED_SCHEDULE_VIDEOS
-				&& existing.stream().allMatch(a -> a.getStatus() == RelayPromoAssetStatus.SCHEDULED);
-		if (allScheduled) {
-			return productService.getProduct(productId);
+			throw new BusinessRuleException("No finished Shorts to schedule yet.");
 		}
 		boolean anyScheduled = existing.stream().anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.SCHEDULED);
 		if (anyScheduled) {
 			return productService.getProduct(productId);
 		}
-		boolean allDone = existing.stream().allMatch(a -> a.getStatus() == RelayPromoAssetStatus.DONE);
-		if (!allDone || existing.size() != REQUIRED_SCHEDULE_VIDEOS) {
-			throw new BusinessRuleException(
-					"Approve the first video and finish the full set of 10 before scheduling.");
+		boolean busy = existing.stream().anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.RUNNING
+				|| a.getStatus() == RelayPromoAssetStatus.GATE
+				|| a.getStatus() == RelayPromoAssetStatus.REVIEW);
+		if (busy) {
+			throw new BusinessRuleException("Wait until generation finishes before scheduling.");
 		}
-		for (RelayPromoAsset asset : existing) {
-			if (!HiggsfieldClient.isPlayableHttpsUrl(asset.getUrl())) {
-				throw new BusinessRuleException(
-						"Every Short needs a completed HTTPS video URL before scheduling. Wait for generation to finish.");
-			}
+		List<RelayPromoAsset> ready = existing.stream()
+				.filter(a -> a.getStatus() == RelayPromoAssetStatus.DONE
+						&& HiggsfieldClient.isPlayableHttpsUrl(a.getUrl()))
+				.toList();
+		if (ready.isEmpty()) {
+			throw new BusinessRuleException("No finished Shorts to schedule yet.");
 		}
 		List<String> platforms = requireReachAccount(product.getUser().getId());
 
 		RelayUser user = requireCurrentUser();
+		int count = ready.size();
 		recordAudit(user, product, "PROMOTE_SCHEDULE",
-				"Schedule 10 Shorts one per day to " + String.join(", ", platforms)
+				"Schedule " + count + (count == 1 ? " Short" : " Shorts") + " one per day to "
+						+ String.join(", ", platforms)
 						+ " (nothing posts without this Schedule action)");
 
 		Instant start = Instant.now().truncatedTo(ChronoUnit.DAYS);
 		int day = 0;
-		for (RelayPromoAsset asset : existing) {
+		for (RelayPromoAsset asset : ready) {
 			asset.setStatus(RelayPromoAssetStatus.SCHEDULED);
 			asset.setScheduledFor(start.plus(day, ChronoUnit.DAYS));
 			asset.setPostedAt(null);

@@ -13,6 +13,7 @@ public record RelayWhopDraftResponse(
 		boolean hasSavedDraft,
 		boolean isLive,
 		String checkoutUrl,
+		String deliveryUrl,
 		String externalProductId,
 		Boolean affiliateVerified,
 		boolean incompleteSetup,

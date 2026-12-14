@@ -13,8 +13,9 @@ import com.expnai.relay.features.product.ingest.SourceQualityService.SourceMass;
 class PageEstimatorTest {
 
 	@Test
-	void estimatesPagesWith250WordsPerPageAndMin8() {
-		assertEquals(8, PageEstimator.estimate(100, 3));
+	void estimatesPagesWith250WordsPerPageAndMin3() {
+		assertEquals(3, PageEstimator.estimate(0, 0));
+		assertEquals(5, PageEstimator.estimate(100, 3));
 		assertEquals(20, PageEstimator.estimate(2500, 8)); // 10 + 8 + 2 = 20
 	}
 

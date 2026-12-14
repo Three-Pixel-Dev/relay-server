@@ -382,6 +382,7 @@ public class RelayWhopDeliveryService {
 				<h1>%s</h1>
 				<p>Purchase verified with Whop. Download your files below.</p>
 				<ul>%s</ul>
+				<p class="sub">Bookmark this page — you can come back anytime and sign in with Whop to download again.</p>
 				<p class="sub"><a class="inline" href="/api/public/deliveries/%s/logout">Sign out</a></p>
 				""".formatted(safeTitle, items, safeToken));
 	}
