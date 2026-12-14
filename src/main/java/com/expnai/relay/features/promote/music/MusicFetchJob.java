@@ -10,16 +10,21 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -57,28 +62,38 @@ public class MusicFetchJob {
 		MOOD_QUERIES.put(MusicMoodMatcher.Mood.PLAYFUL, List.of("playful", "ukulele", "whistle", "cartoon music", "happy kids"));
 	}
 
+	static final long SEARCH_DELAY_MS = 1000;
+	static final long DOWNLOAD_DELAY_MS = 500;
+
 	private final MusicProperties properties;
 	private final MusicLibrary library;
 	private final OpenverseAudioClient client;
 	private final PromoteRenderProperties renderProperties;
 	private final Clock clock;
 	private final AudioValidator audioValidator;
+	private final Sleeper sleeper;
+	private final AtomicBoolean fillRunning = new AtomicBoolean(false);
+	private volatile boolean rateLimited;
 
 	@Autowired
 	public MusicFetchJob(MusicProperties properties, MusicLibrary library,
 			OpenverseAudioClient client, PromoteRenderProperties renderProperties) {
-		this(properties, library, client, renderProperties, Clock.systemDefaultZone(), null);
+		this(properties, library, client, renderProperties, Clock.systemDefaultZone(), null,
+				ms -> {
+					try { Thread.sleep(ms); } catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
+				});
 	}
 
 	MusicFetchJob(MusicProperties properties, MusicLibrary library,
 			OpenverseAudioClient client, PromoteRenderProperties renderProperties,
-			Clock clock, AudioValidator audioValidator) {
+			Clock clock, AudioValidator audioValidator, Sleeper sleeper) {
 		this.properties = properties;
 		this.library = library;
 		this.client = client;
 		this.renderProperties = renderProperties;
 		this.clock = clock;
 		this.audioValidator = audioValidator != null ? audioValidator : this::ffprobeValidate;
+		this.sleeper = sleeper != null ? sleeper : ms -> {};
 	}
 
 	@FunctionalInterface
@@ -86,38 +101,85 @@ public class MusicFetchJob {
 		boolean isValid(Path file) throws IOException, InterruptedException;
 	}
 
+	@FunctionalInterface
+	interface Sleeper {
+		void sleep(long millis);
+	}
+
+	/** Fill-on-startup entry point: runs once in a background thread, non-blocking. */
+	@EventListener(ApplicationReadyEvent.class)
+	public void onApplicationReady() {
+		startFillInBackground("startup");
+	}
+
 	@Scheduled(cron = "0 15 * * * *")
 	public void run() {
+		startFillInBackground("hourly retry");
+	}
+
+	/**
+	 * Returns immediately unless a background fill is needed; never runs the fill on the
+	 * caller's thread so the shared scheduler thread is never blocked.
+	 */
+	private void startFillInBackground(String reason) {
 		if (!properties.isEnabled() || !properties.isFetchEnabled()) return;
 		int totalTracks = library.totalTrackCount();
-		if (totalTracks >= properties.getFetchMaxTotal()) return;
-		String todayStr = LocalDate.now(clock).format(DateTimeFormatter.ISO_LOCAL_DATE);
-		MusicLibrary.FetchState state = library.getFetchState();
-		int fetchedToday = todayStr.equals(state.lastFetchDate()) ? state.fetchedOnLastDate() : 0;
-		if (fetchedToday >= properties.getFetchPerDay()) return;
-		int budget = Math.min(properties.getFetchPerDay() - fetchedToday, properties.getFetchMaxTotal() - totalTracks);
-		if (budget <= 0) return;
-		log.info("Music fetch starting: budget={}, total={}", budget, totalTracks);
-		Map<MusicMoodMatcher.Mood, Integer> accepted = new LinkedHashMap<>();
-		for (MusicMoodMatcher.Mood m : MusicMoodMatcher.Mood.values()) {
-			if (m == MusicMoodMatcher.Mood.DEFAULT) continue;
-			accepted.put(m, 0);
+		if (totalTracks >= properties.getFetchMaxTotal()) {
+			log.info("Music library full ({} tracks), skipping {}", totalTracks, reason);
+			return;
 		}
-		List<MusicMoodMatcher.Mood> moodsByNeed = computeMoodOrder();
-		int remaining = budget;
-		for (MusicMoodMatcher.Mood mood : moodsByNeed) {
-			if (remaining <= 0) break;
-			int targetPerMood = Math.max(1, properties.getFetchMaxTotal() / 5);
-			int currentForMood = library.countByMood(mood.name());
-			int needForMood = Math.max(0, targetPerMood - currentForMood);
-			int moodBudget = Math.min(remaining, Math.max(1, needForMood));
-			int got = fetchForMood(mood, moodBudget, todayStr);
-			accepted.put(mood, got);
-			remaining -= got;
-			if (got < moodBudget) break;
+		if (fillRunning.get()) return;
+		Thread t = new Thread(this::fillLibrary, "music-library-fill");
+		t.setDaemon(true);
+		t.start();
+		log.info("Music library fill started in background ({})", reason);
+	}
+
+	/** Fills the library to max-total, evenly across moods. Returns immediately when full or already running. */
+	void fillLibrary() {
+		if (!properties.isEnabled() || !properties.isFetchEnabled()) return;
+		int totalTracks = library.totalTrackCount();
+		if (totalTracks >= properties.getFetchMaxTotal()) {
+			log.info("Music library full ({} tracks), skipping", totalTracks);
+			return;
+		}
+		if (!fillRunning.compareAndSet(false, true)) return;
+		try {
+			doFill(totalTracks);
+		} finally {
+			fillRunning.set(false);
+		}
+	}
+
+	private void doFill(int totalAtStart) {
+		int maxTotal = properties.getFetchMaxTotal();
+		int targetPerMood = Math.max(1, maxTotal / 5);
+		String todayStr = LocalDate.now(clock).format(DateTimeFormatter.ISO_LOCAL_DATE);
+		rateLimited = false;
+		Map<MusicMoodMatcher.Mood, Integer> accepted = new LinkedHashMap<>();
+		LinkedHashSet<MusicMoodMatcher.Mood> active = new LinkedHashSet<>(computeMoodOrder());
+		int remaining = maxTotal - totalAtStart;
+		while (remaining > 0 && !active.isEmpty() && !rateLimited) {
+			boolean progress = false;
+			for (Iterator<MusicMoodMatcher.Mood> it = active.iterator();
+					it.hasNext() && remaining > 0 && !rateLimited; ) {
+				MusicMoodMatcher.Mood mood = it.next();
+				int need = targetPerMood - library.countByMood(mood.name());
+				if (need <= 0) {
+					it.remove();
+					continue;
+				}
+				int batch = Math.min(4, Math.min(need, remaining));
+				int got = fetchForMood(mood, batch, todayStr);
+				accepted.merge(mood, got, Integer::sum);
+				remaining -= got;
+				if (got > 0) progress = true;
+				if (got < batch) it.remove(); // mood ran out of acceptable results
+			}
+			if (!progress) break;
 		}
 		int totalAccepted = accepted.values().stream().mapToInt(Integer::intValue).sum();
-		log.info("Music fetch complete: accepted={} ({}), total library size={}", totalAccepted, accepted, library.totalTrackCount());
+		log.info("Music fill complete: accepted={} ({}), total library size={}", totalAccepted, accepted, library.totalTrackCount());
 	}
 	private List<MusicMoodMatcher.Mood> computeMoodOrder() {
 		List<Map.Entry<MusicMoodMatcher.Mood, Integer>> entries = new ArrayList<>();
@@ -135,20 +197,23 @@ public class MusicFetchJob {
 		List<String> queries = MOOD_QUERIES.get(mood);
 		int accepted = 0;
 		for (String query : queries) {
-			if (accepted >= budget) break;
-			for (int page = 1; page <= 5 && accepted < budget; page++) {
+			if (accepted >= budget || rateLimited) break;
+			for (int page = 1; page <= 10 && accepted < budget && !rateLimited; page++) {
+				sleeper.sleep(SEARCH_DELAY_MS);
 				try {
 					OpenverseAudioClient.SearchResponse resp = client.search(query, page);
 					if (resp.results() == null || resp.results().isEmpty()) break;
 					for (AudioResult r : resp.results()) {
-						if (accepted >= budget) break;
+						if (accepted >= budget || rateLimited) break;
 						if (!isAcceptable(r)) continue;
 						if (library.containsByIdOrUrl(r.id(), r.url())) continue;
 						Path target = resolveTrackPath(mood, r);
+						sleeper.sleep(DOWNLOAD_DELAY_MS);
 						try {
 							client.download(r.url(), target);
 						} catch (DefaultOpenverseAudioClient.RateLimitException ex) {
-							log.warn("Rate limited during download, stopping fetch for today");
+							log.warn("Rate limited during download, stopping this fill (hourly retry resumes)");
+							rateLimited = true;
 							return accepted;
 						} catch (IOException ex) {
 							log.warn("Download failed for {}: {}", r.id(), ex.getMessage());
@@ -175,7 +240,8 @@ public class MusicFetchJob {
 						accepted++;
 					}
 				} catch (DefaultOpenverseAudioClient.RateLimitException ex) {
-					log.warn("Rate limited during search, stopping fetch for today");
+					log.warn("Rate limited during search, stopping this fill (hourly retry resumes)");
+					rateLimited = true;
 					return accepted;
 				} catch (IOException ex) {
 					log.warn("Search failed for query '{}' page {}: {}", query, page, ex.getMessage());

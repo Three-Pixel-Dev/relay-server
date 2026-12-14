@@ -19,9 +19,6 @@ public class MusicProperties {
 	@Value("${relay.promote.music.fetch.enabled:true}")
 	private boolean fetchEnabled = true;
 
-	@Value("${relay.promote.music.fetch.per-day:20}")
-	private int fetchPerDay = 20;
-
 	@Value("${relay.promote.music.fetch.max-total:100}")
 	private int fetchMaxTotal = 100;
 
@@ -56,14 +53,6 @@ public class MusicProperties {
 
 	public void setFetchEnabled(boolean fetchEnabled) {
 		this.fetchEnabled = fetchEnabled;
-	}
-
-	public int getFetchPerDay() {
-		return Math.max(1, fetchPerDay);
-	}
-
-	public void setFetchPerDay(int fetchPerDay) {
-		this.fetchPerDay = fetchPerDay;
 	}
 
 	public int getFetchMaxTotal() {

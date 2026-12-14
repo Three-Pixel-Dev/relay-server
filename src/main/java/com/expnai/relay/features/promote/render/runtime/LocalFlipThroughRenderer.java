@@ -241,16 +241,23 @@ public class LocalFlipThroughRenderer {
 		String productTopic = media != null ? media.productTopic() : null;
 		MusicMoodMatcher.Mood mood = musicMoodMatcher.match(productTitle, productTopic, clipTitle);
 		List<MusicLibrary.Track> candidates = new ArrayList<>(musicLibrary.enabledTracks(mood.name()));
-		if (candidates.isEmpty() && mood == MusicMoodMatcher.Mood.DEFAULT) {
+		MusicMoodMatcher.Mood poolMood = mood;
+		if (candidates.isEmpty()) {
+			// Fallback for ANY mood with an empty pool (not just DEFAULT): UPBEAT -> CALM -> any enabled
 			candidates = new ArrayList<>(musicLibrary.enabledTracks(MusicMoodMatcher.Mood.UPBEAT.name()));
+			poolMood = MusicMoodMatcher.Mood.UPBEAT;
 			if (candidates.isEmpty()) {
 				candidates = new ArrayList<>(musicLibrary.enabledTracks(MusicMoodMatcher.Mood.CALM.name()));
+				poolMood = MusicMoodMatcher.Mood.CALM;
 			}
 			if (candidates.isEmpty()) {
 				candidates = new ArrayList<>(musicLibrary.enabledTracks(null));
+				poolMood = null;
 			}
 		}
 		if (candidates.isEmpty()) return null;
+		log.info("Music mood matched '{}' for asset {}, using pool '{}'",
+				mood, assetId, poolMood != null ? poolMood.name() : "any");
 		candidates.sort(java.util.Comparator.comparing(MusicLibrary.Track::openverseId));
 		int index = Math.floorMod(assetId.intValue(), candidates.size());
 		return candidates.get(index);

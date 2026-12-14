@@ -574,6 +574,39 @@ class FlipThroughRenderTest {
 		assertFalse(cmd.contains("-an"), "Music command must NOT contain -an");
 	}
 
+	// --- Mood fallback tests ---
+
+	@Test
+	void resolveMusicTrackFallsBackToCalmForAnyEmptyMoodPool() throws Exception {
+		MusicProperties musicProps = new MusicProperties();
+		musicProps.setEnabled(true);
+		musicProps.setDir(tempDir.resolve("music-fallback").toString());
+		MusicLibrary musicLib = new MusicLibrary(musicProps, new ObjectMapper());
+		musicLib.ensureDirectories();
+		Files.writeString(musicLib.getDir().resolve("calm/c1.mp3"), "audio");
+		musicLib.addTrack(new MusicLibrary.Track("c1", "CALM", "C1", "c", "cc0", "1.0", "fs", "", "",
+				"calm/c1.mp3", 60000, "2026-01-01T00:00:00Z", true), "2026-01-15");
+
+		PromoteRenderProperties props = new PromoteRenderProperties();
+		LocalRenderProcessExecutor executor = mock(LocalRenderProcessExecutor.class);
+		FileStorageService storage = mock(FileStorageService.class);
+		PromoteMediaTokenService tokenService = mock(PromoteMediaTokenService.class);
+		LocalFlipThroughRenderer renderer = new LocalFlipThroughRenderer(
+				props, executor, storage, tokenService, musicProps, musicLib, new MusicMoodMatcher());
+
+		// TECH title ("agent" keyword) with an empty TECH pool -> must fall back to CALM
+		GroundedMedia media = new GroundedMedia("Surviving the Autonomous Agent Swarm", "ai agents",
+				null, null, null, List.of(), null, null);
+		java.lang.reflect.Method method = LocalFlipThroughRenderer.class.getDeclaredMethod(
+				"resolveMusicTrack", Long.class, GroundedMedia.class, String.class);
+		method.setAccessible(true);
+		MusicLibrary.Track track = (MusicLibrary.Track) method.invoke(renderer, 42L, media,
+				"Surviving the Autonomous Agent Swarm");
+
+		assertNotNull(track, "TECH match with empty pool must not produce a silent video");
+		assertEquals("CALM", track.mood(), "Fallback pool should be CALM");
+	}
+
 	// --- Integration test with music (guarded by ffmpeg+ffprobe availability) ---
 
 	@Test
