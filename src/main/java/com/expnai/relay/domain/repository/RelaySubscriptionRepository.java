@@ -93,21 +93,24 @@ public interface RelaySubscriptionRepository extends BaseRepository<RelaySubscri
 			select coalesce(sum(
 			  case
 			    when s.refunded_at is not null then 0
-			    when upper(coalesce(s.payment_provider, '')) in ('PADDLE', 'STRIPE') and s.amount_usd is not null
+			    when s.amount_usd is not null
+			      and (
+			        upper(coalesce(s.payment_provider, '')) in ('PADDLE', 'STRIPE')
+			        or s.stripe_subscription_id like 'txn_%'
+			        or s.stripe_subscription_id like 'cs_%'
+			        or s.stripe_subscription_id like 'sub_%'
+			        or s.payment_reference like 'txn_%'
+			        or s.payment_reference like 'cs_%'
+			        or s.payment_reference like 'sub_%'
+			      )
 			      then s.amount_usd
-			    when upper(coalesce(s.payment_provider, '')) in ('PADDLE', 'STRIPE')
-			      or s.stripe_subscription_id like 'txn_%'
-			      or s.stripe_subscription_id like 'cs_%'
-			      or s.stripe_subscription_id like 'sub_%'
-			      or s.payment_reference like 'txn_%'
-			      or s.payment_reference like 'cs_%'
-			      or s.payment_reference like 'sub_%'
-			      then case when s.plan = 'YEARLY' then :yearly else :six end
 			    else 0
 			  end
 			), 0)
 			from relay_subscription s
 			where s.is_enable = true
 			""", nativeQuery = true)
-	BigDecimal sumPaidRevenueUsd(@Param("six") BigDecimal sixMonthsPrice, @Param("yearly") BigDecimal yearlyPrice);
+	BigDecimal sumPaidRevenueUsd();
+
+	List<RelaySubscription> findTop50ByAmountUsdIsNullOrderByCreatedAtDesc();
 }

@@ -255,22 +255,8 @@ public class RelaySubscriptionServiceImpl
 				return ApiResponse.ok("OK", Map.of("activated", false, "reason", ex.getMessage()));
 			}
 		}
-		if ("subscription.activated".equals(eventType) || "subscription.created".equals(eventType)) {
-			try {
-				RelayPaidCheckoutPayload payload = resolvePaddleSubscriptionPayload(data);
-				activateFromPaidCheckout(payload);
-				return ApiResponse.ok(
-						"OK",
-						Map.of(
-								"activated", true,
-								"provider", "paddle",
-								"sessionId", payload.providerCheckoutId() != null ? payload.providerCheckoutId() : ""));
-			}
-			catch (BusinessRuleException ex) {
-				log.info("Paddle subscription webhook not activated yet: {}", ex.getMessage());
-				return ApiResponse.ok("OK", Map.of("activated", false, "reason", ex.getMessage()));
-			}
-		}
+		// subscription.* events repeat a purchase that the transaction event records. They arrive in
+		// the same second, so handling both stored it twice.
 		return ApiResponse.ok("OK", Map.of("accepted", true, "type", eventType != null ? eventType : ""));
 	}
 
@@ -457,49 +443,6 @@ public class RelaySubscriptionServiceImpl
 			throw new InvalidSessionException("Not authenticated");
 		}
 		return principal.getId();
-	}
-
-	private RelayPaidCheckoutPayload resolvePaddleSubscriptionPayload(JsonNode subscription) {
-		String txnId = text(subscription, "transaction_id");
-		if (StringUtils.hasText(txnId)) {
-			try {
-				return paddleCheckoutService.requirePaidPayload(paddleCheckoutService.getTransaction(txnId));
-			}
-			catch (BusinessRuleException ex) {
-				log.info("Paddle subscription txn lookup skipped: {}", ex.getMessage());
-			}
-		}
-		JsonNode custom = subscription.path("custom_data");
-		String userIdRaw = text(custom, "user_id");
-		String planRaw = text(custom, "plan");
-		if (!StringUtils.hasText(userIdRaw) || !StringUtils.hasText(planRaw)) {
-			throw new BusinessRuleException("Paddle subscription custom_data is incomplete.");
-		}
-		RelaySubscriptionPlan plan;
-		try {
-			plan = RelaySubscriptionPlan.valueOf(planRaw.trim());
-		}
-		catch (IllegalArgumentException ex) {
-			throw new BusinessRuleException("Unknown plan in Paddle subscription custom_data: " + planRaw);
-		}
-		Long userId;
-		try {
-			userId = Long.parseLong(userIdRaw.trim());
-		}
-		catch (NumberFormatException ex) {
-			throw new BusinessRuleException("Invalid user_id in Paddle subscription custom_data.");
-		}
-		String providerRef = text(subscription, "id");
-		if (!StringUtils.hasText(providerRef)) {
-			providerRef = txnId;
-		}
-		return new RelayPaidCheckoutPayload(
-				RelayPaymentProvider.PADDLE,
-				userId,
-				plan,
-				providerRef,
-				text(subscription, "customer_id"),
-				null);
 	}
 
 	private static String text(JsonNode node, String field) {

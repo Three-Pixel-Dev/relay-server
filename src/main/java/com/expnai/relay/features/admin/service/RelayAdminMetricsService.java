@@ -6,7 +6,6 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -44,8 +43,6 @@ public class RelayAdminMetricsService {
 	private final RelayReplyRepository replyRepository;
 	private final RelayWhopProductRepository whopProductRepository;
 	private final RelayDiscoveryDigestRepository discoveryDigestRepository;
-	private final BigDecimal sixMonthsPriceUsd;
-	private final BigDecimal yearlyPriceUsd;
 
 	public RelayAdminMetricsService(
 			RelaySubscriptionRepository subscriptionRepository,
@@ -56,9 +53,7 @@ public class RelayAdminMetricsService {
 			RelayOutreachMessageRepository outreachMessageRepository,
 			RelayReplyRepository replyRepository,
 			RelayWhopProductRepository whopProductRepository,
-			RelayDiscoveryDigestRepository discoveryDigestRepository,
-			@Value("${relay.billing.six-months-price-usd:99}") BigDecimal sixMonthsPriceUsd,
-			@Value("${relay.billing.yearly-price-usd:149}") BigDecimal yearlyPriceUsd) {
+			RelayDiscoveryDigestRepository discoveryDigestRepository) {
 		this.subscriptionRepository = subscriptionRepository;
 		this.productRepository = productRepository;
 		this.sourceRepository = sourceRepository;
@@ -68,8 +63,6 @@ public class RelayAdminMetricsService {
 		this.replyRepository = replyRepository;
 		this.whopProductRepository = whopProductRepository;
 		this.discoveryDigestRepository = discoveryDigestRepository;
-		this.sixMonthsPriceUsd = sixMonthsPriceUsd;
-		this.yearlyPriceUsd = yearlyPriceUsd;
 	}
 
 	@Transactional(readOnly = true)
@@ -98,10 +91,15 @@ public class RelayAdminMetricsService {
 		String replyRate = rate(prospectsReplied, prospectsContacted);
 
 		long partnerLive = whopProductRepository.countPartnerProductsLive();
-		BigDecimal revenue = subscriptionRepository.sumPaidRevenueUsd(sixMonthsPriceUsd, yearlyPriceUsd);
+		BigDecimal revenue = subscriptionRepository.sumPaidRevenueUsd();
 		String subscriptionRevenue = "$" + (revenue == null
 				? "0.00"
 				: revenue.setScale(2, RoundingMode.HALF_UP).toPlainString());
+		BigDecimal whop = orderRepository.sumAmount();
+		long whopSales = orderRepository.count();
+		String whopRevenue = "$" + (whop == null
+				? "0.00"
+				: whop.setScale(2, RoundingMode.HALF_UP).toPlainString());
 
 		long youtubeSources = sourceRepository.countByKind(RelaySourceKind.YOUTUBE);
 		long productsWithYoutube = sourceRepository.countDistinctProductsByKind(RelaySourceKind.YOUTUBE);
@@ -137,6 +135,8 @@ public class RelayAdminMetricsService {
 				replyRate,
 				partnerLive,
 				subscriptionRevenue,
+				whopSales,
+				whopRevenue,
 				youtube);
 	}
 

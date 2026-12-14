@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -40,8 +41,7 @@ class RelayAdminSubscribersServiceTest {
 		users = mock(RelayUserRepository.class);
 		subscriptions = mock(RelaySubscriptionRepository.class);
 		paddle = mock(RelayPaddleCheckoutService.class);
-		service = new RelayAdminSubscribersService(
-				subscriptions, users, paddle, new BigDecimal("99"), new BigDecimal("149"));
+		service = new RelayAdminSubscribersService(subscriptions, users, paddle);
 		when(users.count()).thenReturn(2L);
 		when(users.countWithoutSubscription()).thenReturn(1L);
 		when(subscriptions.countUsersByLatestStatus(any())).thenReturn(0L);
@@ -62,8 +62,8 @@ class RelayAdminSubscribersServiceTest {
 
 		assertEquals(2, page.items().size());
 		assertEquals("YEARLY", page.items().get(0).plan());
-		assertEquals("149.00", page.items().get(0).amountUsd());
-		assertEquals("list", page.items().get(0).amountKind());
+		assertNull(page.items().get(0).amountUsd());
+		assertEquals("none", page.items().get(0).amountKind());
 		assertEquals("PADDLE", page.items().get(0).paymentProvider());
 		assertEquals("txn_01h", page.items().get(0).paymentReference());
 		assertEquals("", page.items().get(1).plan());
@@ -105,6 +105,114 @@ class RelayAdminSubscribersServiceTest {
 		assertEquals(4L, plain.getTokenVersion());
 		assertTrue(outcome.detail().current().blocked());
 		verify(users).save(plain);
+	}
+
+	@Test
+	void paddleSubscriptionIdIsNotLabeledStripe() {
+		RelayUser buyer = user(1L, "Buyer", "buyer@example.com");
+		RelaySubscription paid = subscription(buyer, "sub_01hpaddle", RelaySubscriptionPlan.SIX_MONTHS);
+		paid.setPaymentProvider("STRIPE");
+		paid.setAmountUsd(new BigDecimal("79.00"));
+		when(users.searchAdmin(eq(null), eq("ALL"), eq(null), eq(null), any(Pageable.class)))
+				.thenReturn(new PageImpl<>(List.of(buyer)));
+		when(subscriptions.findLatestForUsers(anyCollection())).thenReturn(List.of(paid));
+		when(subscriptions.countGroupedByUserId(anyCollection()))
+				.thenReturn(List.<Object[]>of(new Object[] { 1L, 1L }));
+
+		var page = service.list(null, null, null, 0, 25);
+
+		assertEquals("PADDLE", page.items().get(0).paymentProvider());
+		assertEquals("79.00", page.items().get(0).amountUsd());
+		assertEquals("paid", page.items().get(0).amountKind());
+	}
+
+	@Test
+	void cancelStopsThePaddleSubscription() {
+		RelayUser buyer = user(1L, "Buyer", "buyer@example.com");
+		RelaySubscription paid = subscription(buyer, "sub_01hpaddle", RelaySubscriptionPlan.SIX_MONTHS);
+		paid.setPaymentProvider("PADDLE");
+		when(users.findById(1L)).thenReturn(Optional.of(buyer));
+		when(subscriptions.findFirstByUserIdOrderByCreatedAtDesc(1L)).thenReturn(Optional.of(paid));
+		when(subscriptions.findByUserIdOrderByCreatedAtDesc(1L)).thenReturn(List.of(paid));
+
+		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("cancel", null, null));
+
+		verify(paddle).cancelSubscription("sub_01hpaddle");
+		assertTrue(outcome.message().contains("Paddle subscription canceled"));
+		assertEquals("CANCELED", outcome.detail().current().status());
+	}
+
+	@Test
+	void cancelFindsTheSubscriptionBehindACheckoutTransaction() {
+		givenBuyerWith("txn_01h");
+		when(paddle.subscriptionIdFor("txn_01h")).thenReturn("sub_01abc");
+
+		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("cancel", null, null));
+
+		verify(paddle).cancelSubscription("sub_01abc");
+		assertTrue(outcome.message().contains("Paddle subscription canceled"));
+	}
+
+	@Test
+	void extendMovesTheNextPaddleBill() {
+		RelaySubscription paid = givenBuyerWith("txn_01h");
+		paid.setCurrentPeriodEnd(Instant.parse("2099-01-01T00:00:00.123456Z"));
+		when(paddle.subscriptionIdFor("txn_01h")).thenReturn("sub_01abc");
+
+		service.apply(1L, new RelayAdminSubscriberActionRequest("extend", 30, null));
+
+		verify(paddle).postponeNextBill("sub_01abc", Instant.parse("2099-01-31T00:00:00Z"));
+	}
+
+	@Test
+	void refundTakesTheLatestChargeAndStopsRenewal() {
+		givenBuyerWith("txn_01h");
+		when(paddle.subscriptionIdFor("txn_01h")).thenReturn("sub_01abc");
+		when(paddle.latestTransactionId("sub_01abc")).thenReturn("txn_02renewal");
+		when(paddle.refundTransaction("txn_02renewal")).thenReturn("adj_2");
+
+		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("refund", null, null));
+
+		verify(paddle).cancelSubscription("sub_01abc");
+		verify(paddle).refundTransaction("txn_02renewal");
+		assertTrue(outcome.message().contains("adj_2"));
+	}
+
+	@Test
+	void amountFetchedFromPaddleIsKeptOnTheSubscription() {
+		RelaySubscription paid = givenBuyerWith("txn_01h");
+		when(paddle.transactionAmountUsd("txn_01h")).thenReturn(new BigDecimal("105.93"));
+
+		var detail = service.detail(1L);
+
+		assertEquals("105.93", detail.current().amountUsd());
+		assertEquals(new BigDecimal("105.93"), paid.getAmountUsd());
+	}
+
+	@Test
+	void aPurchaseStoredTwiceIsCountedAndRefundedOnce() {
+		RelaySubscription bySubscription = givenBuyerWith("sub_01abc");
+		RelaySubscription byTransaction = subscription(bySubscription.getUser(), "txn_01h", RelaySubscriptionPlan.SIX_MONTHS);
+		when(subscriptions.findFirstByStripeSubscriptionId("txn_01h")).thenReturn(Optional.of(byTransaction));
+		when(paddle.latestTransactionId("sub_01abc")).thenReturn("txn_01h");
+		when(paddle.transactionAmountUsd("txn_01h")).thenReturn(new BigDecimal("105.93"));
+		when(paddle.refundTransaction("txn_01h")).thenReturn("adj_3");
+
+		assertEquals("105.93", service.detail(1L).current().amountUsd());
+		assertNull(bySubscription.getAmountUsd());
+
+		service.apply(1L, new RelayAdminSubscriberActionRequest("refund", null, null));
+
+		assertTrue(byTransaction.getRefundedAt() != null);
+	}
+
+	private RelaySubscription givenBuyerWith(String reference) {
+		RelayUser buyer = user(1L, "Buyer", "buyer@example.com");
+		RelaySubscription paid = subscription(buyer, reference, RelaySubscriptionPlan.SIX_MONTHS);
+		when(users.findById(1L)).thenReturn(Optional.of(buyer));
+		when(subscriptions.findFirstByUserIdOrderByCreatedAtDesc(1L)).thenReturn(Optional.of(paid));
+		when(subscriptions.findByUserIdOrderByCreatedAtDesc(1L)).thenReturn(List.of(paid));
+		return paid;
 	}
 
 	private static RelayUser user(Long id, String name, String email) {
