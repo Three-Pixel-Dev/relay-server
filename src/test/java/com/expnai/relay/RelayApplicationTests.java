@@ -15,7 +15,11 @@ import com.expnai.relay.common.security.TokenEncryptionService;
  */
 @SpringBootTest(
 		classes = TokenEncryptionService.class,
-		webEnvironment = SpringBootTest.WebEnvironment.NONE)
+		webEnvironment = SpringBootTest.WebEnvironment.NONE,
+		properties = {
+				"relay.promote.music.fetch.enabled=false",
+				"relay.promote.music.dir=target/test-music"
+		})
 @TestPropertySource(properties = {
 		"relay.token-encryption.key=AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
 		"relay.token-encryption.key-version=1"

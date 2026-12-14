@@ -30,6 +30,9 @@ import org.springframework.stereotype.Component;
 
 import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.features.product.storage.FileStorageService;
+import com.expnai.relay.features.promote.music.MusicLibrary;
+import com.expnai.relay.features.promote.music.MusicMoodMatcher;
+import com.expnai.relay.features.promote.music.MusicProperties;
 import com.expnai.relay.features.promote.render.PromoteRenderProperties;
 import com.expnai.relay.features.promote.render.runtime.FlipThroughTimeline.Segment;
 import com.expnai.relay.features.promote.render.runtime.FlipThroughTimeline.Timeline;
@@ -57,6 +60,9 @@ public class LocalFlipThroughRenderer {
 	private final LocalRenderProcessExecutor processExecutor;
 	private final FileStorageService fileStorageService;
 	private final PromoteMediaTokenService mediaTokenService;
+	private final MusicProperties musicProperties;
+	private final MusicLibrary musicLibrary;
+	private final MusicMoodMatcher musicMoodMatcher;
 	private final Semaphore concurrencyGate;
 
 	@Value("${relay.public-api-url:}")
@@ -66,11 +72,17 @@ public class LocalFlipThroughRenderer {
 			PromoteRenderProperties properties,
 			LocalRenderProcessExecutor processExecutor,
 			FileStorageService fileStorageService,
-			PromoteMediaTokenService mediaTokenService) {
+			PromoteMediaTokenService mediaTokenService,
+			MusicProperties musicProperties,
+			MusicLibrary musicLibrary,
+			MusicMoodMatcher musicMoodMatcher) {
 		this.properties = properties;
 		this.processExecutor = processExecutor;
 		this.fileStorageService = fileStorageService;
 		this.mediaTokenService = mediaTokenService;
+		this.musicProperties = musicProperties;
+		this.musicLibrary = musicLibrary;
+		this.musicMoodMatcher = musicMoodMatcher;
 		this.concurrencyGate = new Semaphore(properties.getCinematicMaxConcurrency(), true);
 	}
 
@@ -78,12 +90,18 @@ public class LocalFlipThroughRenderer {
 	}
 
 	public FlipRenderOutput render(Long productId, Long assetId, GroundedMedia media) {
+		return render(productId, assetId, media, null);
+	}
+
+	public FlipRenderOutput render(Long productId, Long assetId, GroundedMedia media, String clipTitle) {
 		String baseHttpsUrl = requireHttpsPublicApiUrl();
 		List<Path> imagePaths = collectImagePaths(media);
 		if (imagePaths.size() < 2) {
 			throw new BusinessRuleException(
 					"Flip-through requires at least 2 readable product images (cover + pages). Found " + imagePaths.size());
 		}
+
+		MusicLibrary.Track selectedTrack = resolveMusicTrack(assetId, media, clipTitle);
 
 		boolean acquired;
 		try {
@@ -115,7 +133,7 @@ public class LocalFlipThroughRenderer {
 
 			Path outputMp4 = jobDir.resolve("output.mp4");
 			long ffmpegStart = System.currentTimeMillis();
-			runFfmpegEncode(jobId, jobDir, framesDir, outputMp4);
+			runFfmpegEncode(jobId, jobDir, framesDir, outputMp4, selectedTrack, timeline.totalFrames());
 			long ffmpegMs = System.currentTimeMillis() - ffmpegStart;
 			log.info("Flip-through ffmpeg encode completed for job {}: {}ms", jobId, ffmpegMs);
 
@@ -217,23 +235,41 @@ public class LocalFlipThroughRenderer {
 		}
 	}
 
-	private void runFfmpegEncode(String jobId, Path jobDir, Path framesDir, Path outputMp4) {
+	private MusicLibrary.Track resolveMusicTrack(Long assetId, GroundedMedia media, String clipTitle) {
+		if (!musicProperties.isEnabled() || assetId == null) return null;
+		String productTitle = media != null ? media.productTitle() : null;
+		String productTopic = media != null ? media.productTopic() : null;
+		MusicMoodMatcher.Mood mood = musicMoodMatcher.match(productTitle, productTopic, clipTitle);
+		List<MusicLibrary.Track> candidates = new ArrayList<>(musicLibrary.enabledTracks(mood.name()));
+		if (candidates.isEmpty() && mood == MusicMoodMatcher.Mood.DEFAULT) {
+			candidates = new ArrayList<>(musicLibrary.enabledTracks(MusicMoodMatcher.Mood.UPBEAT.name()));
+			if (candidates.isEmpty()) {
+				candidates = new ArrayList<>(musicLibrary.enabledTracks(MusicMoodMatcher.Mood.CALM.name()));
+			}
+			if (candidates.isEmpty()) {
+				candidates = new ArrayList<>(musicLibrary.enabledTracks(null));
+			}
+		}
+		if (candidates.isEmpty()) return null;
+		candidates.sort(java.util.Comparator.comparing(MusicLibrary.Track::openverseId));
+		int index = Math.floorMod(assetId.intValue(), candidates.size());
+		return candidates.get(index);
+	}
+
+	private void runFfmpegEncode(String jobId, Path jobDir, Path framesDir, Path outputMp4,
+			MusicLibrary.Track track, int totalFrames) {
 		int maxAttempts = properties.getCinematicMaxAttempts();
 		Duration timeout = Duration.ofSeconds(properties.getCinematicTimeoutSeconds());
 		BusinessRuleException lastFailure = null;
 
+		boolean useMusic = track != null;
 		for (int attempt = 1; attempt <= maxAttempts; attempt++) {
-			List<String> cmd = List.of(
-					properties.getFfmpegBin(), "-y",
-					"-framerate", String.valueOf(FPS),
-					"-i", framesDir.resolve("f_%05d.jpg").toAbsolutePath().toString(),
-					"-c:v", "libx264",
-					"-pix_fmt", "yuv420p",
-					"-preset", "veryfast",
-					"-crf", "20",
-					"-movflags", "+faststart",
-					"-an",
-					outputMp4.toAbsolutePath().toString());
+			List<String> cmd;
+			if (useMusic) {
+				cmd = buildMusicCommand(framesDir, outputMp4, track, totalFrames);
+			} else {
+				cmd = buildSilentCommand(framesDir, outputMp4);
+			}
 			try {
 				ProcessResult result = processExecutor.execute(cmd, jobDir, timeout);
 				if (result.succeeded()) {
@@ -244,14 +280,70 @@ public class LocalFlipThroughRenderer {
 								+ (result.stderr() == null || result.stderr().isBlank() ? "no details" : result.stderr()));
 				log.warn("Flip-through ffmpeg attempt {}/{} failed for job {}: exit={}",
 						attempt, maxAttempts, jobId, result.exitCode());
+				if (useMusic) {
+					log.warn("Music encode failed for job {}, retrying without music", jobId);
+					useMusic = false;
+				}
 			}
 			catch (BusinessRuleException ex) {
 				lastFailure = ex;
 				log.warn("Flip-through ffmpeg attempt {}/{} failed for job {}: {}",
 						attempt, maxAttempts, jobId, ex.getMessage());
+				if (useMusic) {
+					log.warn("Music encode failed for job {}, retrying without music", jobId);
+					useMusic = false;
+				}
 			}
 		}
 		throw lastFailure != null ? lastFailure : new BusinessRuleException("Flip-through render failed.");
+	}
+
+	private List<String> buildSilentCommand(Path framesDir, Path outputMp4) {
+		return List.of(
+				properties.getFfmpegBin(), "-y",
+				"-framerate", String.valueOf(FPS),
+				"-i", framesDir.resolve("f_%05d.jpg").toAbsolutePath().toString(),
+				"-c:v", "libx264",
+				"-pix_fmt", "yuv420p",
+				"-preset", "veryfast",
+				"-crf", "20",
+				"-movflags", "+faststart",
+				"-an",
+				outputMp4.toAbsolutePath().toString());
+	}
+
+	private List<String> buildMusicCommand(Path framesDir, Path outputMp4, MusicLibrary.Track track, int totalFrames) {
+		double durationSec = (double) totalFrames / FPS;
+		String durationStr = String.format(Locale.US, "%.3f", durationSec);
+		double fadeIn = musicProperties.getFadeInSec();
+		double fadeOut = musicProperties.getFadeOutSec();
+		double fadeOutStart = Math.max(0, durationSec - fadeOut);
+		String fadeOutStartStr = String.format(Locale.US, "%.3f", fadeOutStart);
+		double vol = musicProperties.getVolume();
+		Path trackPath = musicLibrary.getDir().resolve(track.file()).toAbsolutePath();
+		String filter = String.format(Locale.US,
+				"[1:a]atrim=0:%s,asetpts=PTS-STARTPTS,loudnorm=I=-16:TP=-1.5:LRA=11,volume=%.2f,afade=t=in:st=0:d=%.1f,afade=t=out:st=%s:d=%.1f[a]",
+				durationStr, vol, fadeIn, fadeOutStartStr, fadeOut);
+		return List.of(
+				properties.getFfmpegBin(), "-y",
+				"-framerate", String.valueOf(FPS),
+				"-i", framesDir.resolve("f_%05d.jpg").toAbsolutePath().toString(),
+				"-stream_loop", "-1",
+				"-i", trackPath.toString(),
+				"-filter_complex", filter,
+				"-map", "0:v",
+				"-map", "[a]",
+				"-c:v", "libx264",
+				"-pix_fmt", "yuv420p",
+				"-preset", "veryfast",
+				"-crf", "20",
+				"-c:a", "aac",
+				"-b:a", "128k",
+				"-ar", "44100",
+				"-ac", "2",
+				"-shortest",
+				"-movflags", "+faststart",
+				outputMp4.toAbsolutePath().toString());
 	}
 
 	private List<Path> collectImagePaths(GroundedMedia media) {

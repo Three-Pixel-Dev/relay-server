@@ -33,6 +33,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.features.product.storage.FileStorageService;
+import com.expnai.relay.features.promote.music.MusicLibrary;
+import com.expnai.relay.features.promote.music.MusicMoodMatcher;
+import com.expnai.relay.features.promote.music.MusicProperties;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderRequest;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderResult;
 import com.expnai.relay.features.promote.render.PromoteRenderProperties.EngineMode;
@@ -270,7 +273,11 @@ class FlipThroughRenderTest {
 		LocalRenderProcessExecutor executor = mock(LocalRenderProcessExecutor.class);
 		FileStorageService storage = mock(FileStorageService.class);
 		PromoteMediaTokenService tokenService = mock(PromoteMediaTokenService.class);
-		LocalFlipThroughRenderer renderer = new LocalFlipThroughRenderer(props, executor, storage, tokenService);
+		MusicProperties musicProps = new MusicProperties();
+		musicProps.setEnabled(false);
+		MusicLibrary musicLib = mock(MusicLibrary.class);
+		MusicMoodMatcher moodMatcher = new MusicMoodMatcher();
+		LocalFlipThroughRenderer renderer = new LocalFlipThroughRenderer(props, executor, storage, tokenService, musicProps, musicLib, moodMatcher);
 		assertEquals(0, renderer.computeDurationSeconds(0));
 		assertEquals(0, renderer.computeDurationSeconds(1));
 		for (int n = 2; n <= 9; n++) {
@@ -323,7 +330,11 @@ class FlipThroughRenderTest {
 		LocalRenderProcessExecutor executor =
 				new com.expnai.relay.features.promote.render.runtime.DefaultLocalRenderProcessExecutor();
 
-		LocalFlipThroughRenderer renderer = new LocalFlipThroughRenderer(props, executor, storage, tokenService);
+		MusicProperties musicProps = new MusicProperties();
+		musicProps.setEnabled(false);
+		MusicLibrary musicLib = mock(MusicLibrary.class);
+		MusicMoodMatcher moodMatcher = new MusicMoodMatcher();
+		LocalFlipThroughRenderer renderer = new LocalFlipThroughRenderer(props, executor, storage, tokenService, musicProps, musicLib, moodMatcher);
 		org.springframework.test.util.ReflectionTestUtils.setField(renderer, "publicApiUrl", "https://api.example.com");
 
 		Path coverFile = storageRoot.resolve("products/1/graphics/cover.png");
@@ -504,5 +515,149 @@ class FlipThroughRenderTest {
 		List<RelaySection> picked = PromoteMediaSelector.pickRepresentativeSections(sections, 8);
 		assertEquals(5, picked.size(), "Should return all 5 when count exceeds size");
 		assertEquals(sections, picked);
+	}
+
+	// --- Music command tests ---
+
+	@Test
+	void silentCommandContainsAn() throws Exception {
+		PromoteRenderProperties props = new PromoteRenderProperties();
+		MusicProperties musicProps = new MusicProperties();
+		musicProps.setEnabled(false);
+		LocalRenderProcessExecutor executor = mock(LocalRenderProcessExecutor.class);
+		FileStorageService storage = mock(FileStorageService.class);
+		PromoteMediaTokenService tokenService = mock(PromoteMediaTokenService.class);
+		MusicLibrary musicLib = mock(MusicLibrary.class);
+		MusicMoodMatcher moodMatcher = new MusicMoodMatcher();
+		LocalFlipThroughRenderer renderer = new LocalFlipThroughRenderer(props, executor, storage, tokenService, musicProps, musicLib, moodMatcher);
+
+		java.lang.reflect.Method method = LocalFlipThroughRenderer.class.getDeclaredMethod("buildSilentCommand", Path.class, Path.class);
+		method.setAccessible(true);
+		@SuppressWarnings("unchecked")
+		List<String> cmd = (List<String>) method.invoke(renderer, Path.of("/tmp/frames"), Path.of("/tmp/out.mp4"));
+		assertTrue(cmd.contains("-an"), "Silent command must contain -an");
+		assertFalse(cmd.contains("-stream_loop"), "Silent command must not contain -stream_loop");
+	}
+
+	@Test
+	void musicCommandContainsAudioFilters() throws Exception {
+		PromoteRenderProperties props = new PromoteRenderProperties();
+		MusicProperties musicProps = new MusicProperties();
+		musicProps.setEnabled(true);
+		musicProps.setVolume(0.8);
+		musicProps.setFadeInSec(1.0);
+		musicProps.setFadeOutSec(1.5);
+		LocalRenderProcessExecutor executor = mock(LocalRenderProcessExecutor.class);
+		FileStorageService storage = mock(FileStorageService.class);
+		PromoteMediaTokenService tokenService = mock(PromoteMediaTokenService.class);
+		MusicLibrary musicLib = mock(MusicLibrary.class);
+		when(musicLib.getDir()).thenReturn(Path.of("/tmp/music"));
+		MusicMoodMatcher moodMatcher = new MusicMoodMatcher();
+		LocalFlipThroughRenderer renderer = new LocalFlipThroughRenderer(props, executor, storage, tokenService, musicProps, musicLib, moodMatcher);
+
+		MusicLibrary.Track track = new MusicLibrary.Track("t1", "CALM", "T1", "c", "cc0", "1.0", "fs", "", "", "calm/t1.mp3", 60000, "2026-01-01T00:00:00Z", true);
+
+		java.lang.reflect.Method method = LocalFlipThroughRenderer.class.getDeclaredMethod("buildMusicCommand", Path.class, Path.class, MusicLibrary.Track.class, int.class);
+		method.setAccessible(true);
+		@SuppressWarnings("unchecked")
+		List<String> cmd = (List<String>) method.invoke(renderer, Path.of("/tmp/frames"), Path.of("/tmp/out.mp4"), track, 570);
+
+		assertTrue(cmd.contains("-stream_loop"), "Music command must contain -stream_loop");
+		assertTrue(cmd.stream().anyMatch(a -> a.contains("afade=t=in")), "Must contain afade=t=in");
+		assertTrue(cmd.stream().anyMatch(a -> a.contains("afade=t=out")), "Must contain afade=t=out");
+		assertTrue(cmd.contains("-c:a"), "Must contain -c:a");
+		assertTrue(cmd.contains("aac"), "Must contain aac codec");
+		assertTrue(cmd.contains("-shortest"), "Must contain -shortest");
+		int acIdx = cmd.indexOf("-ac");
+		assertTrue(acIdx >= 0 && acIdx + 1 < cmd.size() && "2".equals(cmd.get(acIdx + 1)),
+				"Music command must contain -ac 2 for stereo output");
+		assertFalse(cmd.contains("-an"), "Music command must NOT contain -an");
+	}
+
+	// --- Integration test with music (guarded by ffmpeg+ffprobe availability) ---
+
+	@Test
+	void integrationRenderWithMusicProducesAacAudio() throws Exception {
+ boolean ffmpegAvailable;
+ try { Process p = new ProcessBuilder("ffmpeg", "-version").start(); p.waitFor(); ffmpegAvailable = (p.exitValue() == 0); } catch (Exception e) { ffmpegAvailable = false; }
+ boolean ffprobeAvailable;
+ try { Process p = new ProcessBuilder("ffprobe", "-version").start(); p.waitFor(); ffprobeAvailable = (p.exitValue() == 0); } catch (Exception e) { ffprobeAvailable = false; }
+ Assumptions.assumeTrue(ffmpegAvailable && ffprobeAvailable, "ffmpeg/ffprobe not available; skipping music integration test");
+
+ Path workRoot = tempDir.resolve("work-music-integration");
+ Path storageRoot = tempDir.resolve("storage-music-integration");
+ Path musicDir = tempDir.resolve("music-integration");
+ Files.createDirectories(musicDir.resolve("calm"));
+
+ Path musicFile = musicDir.resolve("calm/test-track.mp3");
+ Process genProc = new ProcessBuilder("ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=10", "-b:a", "128k", musicFile.toAbsolutePath().toString()).redirectErrorStream(true).start();
+ genProc.getInputStream().readAllBytes();
+ genProc.waitFor();
+ Assumptions.assumeTrue(Files.exists(musicFile) && Files.size(musicFile) > 0, "Could not generate test music");
+
+ PromoteRenderProperties props = new PromoteRenderProperties();
+ props.setCinematicWorkDir(workRoot.toString());
+ props.setCinematicMaxAttempts(1);
+ props.setCinematicMaxConcurrency(1);
+ props.setCinematicTimeoutSeconds(120);
+
+ MusicProperties musicProps = new MusicProperties();
+ musicProps.setEnabled(true);
+ musicProps.setDir(musicDir.toString());
+ musicProps.setVolume(0.8);
+ musicProps.setFadeInSec(1.0);
+ musicProps.setFadeOutSec(1.5);
+
+ ObjectMapper om = new ObjectMapper();
+ MusicLibrary musicLib = new MusicLibrary(musicProps, om);
+ musicLib.ensureDirectories();
+ musicLib.addTrack(new MusicLibrary.Track("test-track", "CALM", "Test Track", "tester", "cc0", "1.0", "test", "", "", "calm/test-track.mp3", 10000, "2026-01-01T00:00:00Z", true), "2026-01-15");
+
+ MusicMoodMatcher moodMatcher = new MusicMoodMatcher();
+ FileStorageService storage = new FileStorageService(storageRoot.toString());
+ PromoteMediaTokenService tokenService = new PromoteMediaTokenService(om, "test-secret");
+ LocalRenderProcessExecutor executor = new com.expnai.relay.features.promote.render.runtime.DefaultLocalRenderProcessExecutor();
+
+ LocalFlipThroughRenderer renderer = new LocalFlipThroughRenderer(props, executor, storage, tokenService, musicProps, musicLib, moodMatcher);
+ org.springframework.test.util.ReflectionTestUtils.setField(renderer, "publicApiUrl", "https://api.example.com");
+
+ Path coverFile = storageRoot.resolve("products/2/graphics/cover.png");
+ Path page1File = storageRoot.resolve("products/2/graphics/p1.png");
+ Path page2File = storageRoot.resolve("products/2/graphics/p2.png");
+ Files.createDirectories(coverFile.getParent());
+ createDistinctTestPng(coverFile, 800, 1200, new Color(180, 60, 60), "circle");
+ createDistinctTestPng(page1File, 1200, 800, new Color(60, 120, 60), "rect");
+ createDistinctTestPng(page2File, 600, 900, new Color(60, 60, 150), "triangle");
+
+ GroundedMedia media = new GroundedMedia("Calm Journal", "mindfulness", "products/2/graphics/cover.png", null, null,
+ List.of(new PageMedia(1L, "Page 1", "excerpt1", "products/2/graphics/p1.png", null, null),
+ new PageMedia(2L, "Page 2", "excerpt2", "products/2/graphics/p2.png", null, null)),
+ "cover + 2 pages", null);
+
+ LocalFlipThroughRenderer.FlipRenderOutput output = renderer.render(2L, 200L, media, "Calm Journal Demo");
+ assertNotNull(output);
+ Path storedMp4 = storageRoot.resolve("products/2/exports/promo-200.mp4");
+ assertTrue(Files.exists(storedMp4), "Stored MP4 should exist at " + storedMp4);
+ assertTrue(Files.size(storedMp4) > 0, "Stored MP4 should be non-empty");
+
+ ProcessBuilder probePb = new ProcessBuilder("ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "default=noprint_wrappers=1:nokey=1", storedMp4.toAbsolutePath().toString());
+ Process probeProc = probePb.start();
+ String codec = new String(probeProc.getInputStream().readAllBytes()).trim();
+ probeProc.waitFor();
+ assertEquals("aac", codec, "Audio codec should be aac, got: " + codec);
+
+ ProcessBuilder durPb = new ProcessBuilder("ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", storedMp4.toAbsolutePath().toString());
+ Process durProc = durPb.start();
+ String durStr = new String(durProc.getInputStream().readAllBytes()).trim();
+ durProc.waitFor();
+ double actualDuration = Double.parseDouble(durStr);
+ assertTrue(actualDuration >= 17.5 && actualDuration <= 20.5, "MP4 duration should be within [17.5,20.5] but was " + actualDuration);
+
+ String sampleOut = System.getProperty("flip.sample.out");
+ if (sampleOut != null && !sampleOut.isBlank()) {
+ Path samplePath = Path.of(sampleOut);
+ Files.createDirectories(samplePath.getParent());
+ Files.copy(storedMp4, samplePath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+ }
 	}
 }

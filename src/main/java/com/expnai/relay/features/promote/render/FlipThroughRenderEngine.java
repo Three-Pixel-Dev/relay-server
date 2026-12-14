@@ -35,7 +35,7 @@ public class FlipThroughRenderEngine implements PromoteRenderEngine {
 		if (onProgress != null) {
 			onProgress.accept(new RenderProgress(null, "rendering"));
 		}
-		FlipRenderOutput output = renderer.render(request.productId(), request.assetId(), request.media());
+		FlipRenderOutput output = renderer.render(request.productId(), request.assetId(), request.media(), request.clipTitle());
 		String summary = request.media() != null && request.media().summary() != null
 				? request.media().summary()
 				: "product pages";
