@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -108,7 +109,7 @@ public class SeoTitleAbTestService {
 	}
 
 	@Transactional
-	public int processDue() {
+	public int processDue(Set<Long> changedProductIds) {
 		List<RelayChannel> channels = channelRepository.findByChannelTypeIgnoreCaseAndEnabledTrue("seo");
 		int progressed = 0;
 		Instant now = Instant.now();
@@ -116,6 +117,9 @@ public class SeoTitleAbTestService {
 			try {
 				if (tickOne(channel, now)) {
 					progressed++;
+					if (channel.getProduct() != null) {
+						changedProductIds.add(channel.getProduct().getId());
+					}
 				}
 			}
 			catch (Exception ex) {
@@ -192,8 +196,7 @@ public class SeoTitleAbTestService {
 					+ " kept (no click signal yet during the window). Applied to your listing.");
 		}
 		else {
-			settings.put("note", "Title " + winner + " won (A " + clicksA + " vs B " + clicksB
-					+ " clicks). Applied to your listing.");
+			settings.put("note", "Title " + winner + " won. Applied to your listing.");
 		}
 		log.info("SEO title A/B complete channelId={} winner={} A={} B={}",
 				channel.getId(), winner, clicksA, clicksB);

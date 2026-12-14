@@ -17,9 +17,11 @@ import com.expnai.relay.domain.enums.RelayPromoAssetType;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayMetricRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
+import com.expnai.relay.features.distribute.seo.SeoTitleInterest;
 import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ChannelStateDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.TitleInterestDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoPinDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoVideoDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromotePinsDto;
@@ -86,20 +88,19 @@ public class RelayDistributePromoteReader {
 					clickUrl = String.valueOf(settings.get("clickUrl"));
 				}
 			}
-			Integer searchInterest = null;
-			String searchInterestDirection = null;
-			String searchInterestError = null;
+			TitleInterestDto titleAInterest = null;
+			TitleInterestDto titleBInterest = null;
 			String titleA = null;
 			String titleB = null;
 			String titlePhase = null;
 			String titleSwitchAt = null;
 			String titleEndsAt = null;
 			if ("seo".equals(key)) {
-				searchInterest = interestScore(settings.get("searchInterest"));
-				searchInterestDirection = direction(settings.get("searchInterestDirection"));
-				if (searchInterest == null) {
-					searchInterestError = text(settings.get("searchInterestError"));
+				if (channel.isEnabled()) {
+					titleAInterest = titleInterest(settings, "A");
+					titleBInterest = titleInterest(settings, "B");
 				}
+				note = withoutClickCounts(note);
 				titleA = variantTitle(settings.get("titleVariants"), "A");
 				titleB = variantTitle(settings.get("titleVariants"), "B");
 				Map<String, Object> ab = asMap(settings.get("abTest"));
@@ -114,9 +115,8 @@ public class RelayDistributePromoteReader {
 					channel.getClicks() != null ? channel.getClicks() : (channel.isEnabled() ? 0 : null),
 					note,
 					clickUrl,
-					searchInterest,
-					searchInterestDirection,
-					searchInterestError,
+					titleAInterest,
+					titleBInterest,
 					titleA,
 					titleB,
 					titlePhase,
@@ -139,6 +139,25 @@ public class RelayDistributePromoteReader {
 		catch (Exception ignored) {
 			return Map.of();
 		}
+	}
+
+	/** Null until the title has been live, so nothing shows for a title still waiting its turn. */
+	private static TitleInterestDto titleInterest(Map<String, Object> settings, String id) {
+		String title = SeoTitleInterest.liveTitle(settings, id);
+		if (title == null) {
+			return null;
+		}
+		Map<?, ?> entry = SeoTitleInterest.stored(settings, id, title);
+		Integer score = interestScore(entry.get("score"));
+		if (score != null) {
+			return new TitleInterestDto(score, direction(entry.get("direction")), null);
+		}
+		return new TitleInterestDto(null, null, entry.get("error") == null ? "PENDING" : "UNAVAILABLE");
+	}
+
+	/** Notes saved before click counts were hidden still carry "(A 2 vs B 1 clicks)". */
+	private static String withoutClickCounts(String note) {
+		return note == null ? null : note.replaceFirst(" \\(A \\d+ vs B \\d+ clicks\\)", "");
 	}
 
 	private static Integer interestScore(Object value) {

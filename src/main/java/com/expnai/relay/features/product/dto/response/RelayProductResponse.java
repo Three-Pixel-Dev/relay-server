@@ -277,6 +277,17 @@ public record RelayProductResponse(
 	}
 
 	@JsonInclude(JsonInclude.Include.NON_NULL)
+	public record TitleInterestDto(
+			/** Google Trends latest interest, 0–100. */
+			Integer score,
+			/** rising, steady, or declining. */
+			String direction,
+			/** PENDING or UNAVAILABLE while there is no score. */
+			String status
+	) {
+	}
+
+	@JsonInclude(JsonInclude.Include.NON_NULL)
 	public record ChannelStateDto(
 			Boolean on,
 			Boolean setting,
@@ -285,12 +296,10 @@ public record RelayProductResponse(
 			String note,
 			/** Public track URL for Marketplace SEO ({@code /api/go/{channelId}}); null for other channels. */
 			String clickUrl,
-			/** Google Trends latest interest, 0–100. Marketplace search only. */
-			Integer searchInterest,
-			/** rising, steady, or declining. Marketplace search only. */
-			String searchInterestDirection,
-			/** Set when the last Trends lookup failed and no score is available. */
-			String searchInterestError,
+			/** Google Trends interest for title A; null until it has been live. */
+			TitleInterestDto titleAInterest,
+			/** Google Trends interest for title B; null until it has been live. */
+			TitleInterestDto titleBInterest,
 			/** Marketplace search title A. */
 			String titleA,
 			/** Marketplace search title B. */
@@ -303,11 +312,11 @@ public record RelayProductResponse(
 			String titleEndsAt
 	) {
 		public ChannelStateDto(Boolean on, Boolean setting, Integer week, Integer clicks) {
-			this(on, setting, week, clicks, null, null, null, null, null, null, null, null, null, null);
+			this(on, setting, week, clicks, null, null, null, null, null, null, null, null, null);
 		}
 
 		public ChannelStateDto(Boolean on, Boolean setting, Integer week, Integer clicks, String note) {
-			this(on, setting, week, clicks, note, null, null, null, null, null, null, null, null, null);
+			this(on, setting, week, clicks, note, null, null, null, null, null, null, null, null);
 		}
 
 		public ChannelStateDto(
@@ -317,7 +326,7 @@ public record RelayProductResponse(
 				Integer clicks,
 				String note,
 				String clickUrl) {
-			this(on, setting, week, clicks, note, clickUrl, null, null, null, null, null, null, null, null);
+			this(on, setting, week, clicks, note, clickUrl, null, null, null, null, null, null, null);
 		}
 	}
 
