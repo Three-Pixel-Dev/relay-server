@@ -2,10 +2,12 @@ package com.expnai.relay.features.distribute.controller;
 
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.expnai.relay.common.web.ApiResponse;
+import com.expnai.relay.features.distribute.dto.DistributeChannelOnRequest;
 import com.expnai.relay.features.distribute.service.RelayDistributeService;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 
@@ -25,8 +27,9 @@ public class RelayDistributeController {
 	@Operation(summary = "Turn on a distribute channel (validates Connections needs; Phase A stubs for seo/relay/affiliates)")
 	public ApiResponse<RelayProductResponse> turnOn(
 			@PathVariable Long productId,
-			@PathVariable String channel) {
-		return distributeService.turnOn(productId, channel);
+			@PathVariable String channel,
+			@RequestBody(required = false) DistributeChannelOnRequest request) {
+		return distributeService.turnOn(productId, channel, request);
 	}
 
 	@PostMapping("/{channel}/off")

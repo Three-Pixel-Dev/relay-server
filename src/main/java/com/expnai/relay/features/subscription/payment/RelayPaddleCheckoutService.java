@@ -180,6 +180,73 @@ public class RelayPaddleCheckoutService {
 	}
 
 	/**
+	 * Charged total in major units, or null when Paddle has no total for this transaction.
+	 */
+	public java.math.BigDecimal transactionAmountUsd(String transactionId) {
+		if (!StringUtils.hasText(transactionId)) {
+			return null;
+		}
+		try {
+			JsonNode transaction = getTransaction(transactionId.trim());
+			if (transaction == null || transaction.isMissingNode() || transaction.isNull()) {
+				return null;
+			}
+			return usdAmount(transaction);
+		}
+		catch (RuntimeException ex) {
+			log.info("Paddle amount lookup skipped for {}: {}", transactionId, ex.getMessage());
+			return null;
+		}
+	}
+
+	/** Subscription that a transaction started or renewed, or null for a one-time charge. */
+	public String subscriptionIdFor(String transactionId) {
+		return text(getTransaction(transactionId), "subscription_id");
+	}
+
+	public boolean isSubscriptionCanceled(String subscriptionId) {
+		return "canceled".equalsIgnoreCase(text(get("/subscriptions/" + subscriptionId.trim()), "status"));
+	}
+
+	/** Newest completed transaction id on a Paddle subscription, or null. */
+	public String latestTransactionId(String subscriptionId) {
+		if (!StringUtils.hasText(subscriptionId)) {
+			return null;
+		}
+		try {
+			JsonNode data = get("/transactions?subscription_id=" + subscriptionId.trim()
+					+ "&status=completed&order_by=billed_at%5BDESC%5D&per_page=1");
+			if (data != null && data.isArray() && !data.isEmpty()) {
+				return text(data.get(0), "id");
+			}
+			return text(data, "id");
+		}
+		catch (RuntimeException ex) {
+			log.info("Paddle transaction lookup skipped for {}: {}", subscriptionId, ex.getMessage());
+			return null;
+		}
+	}
+
+	/** Cancels a Paddle subscription immediately so it stops renewing. */
+	public void cancelSubscription(String subscriptionId) {
+		if (!StringUtils.hasText(subscriptionId)) {
+			throw new BusinessRuleException("Paddle subscription id is required.");
+		}
+		post("/subscriptions/" + subscriptionId.trim() + "/cancel", java.util.Map.of(
+				"effective_from", "immediately"));
+	}
+
+	/** Moves the next Paddle bill to {@code nextBilledAt} without a proration charge. */
+	public void postponeNextBill(String subscriptionId, Instant nextBilledAt) {
+		if (!StringUtils.hasText(subscriptionId) || nextBilledAt == null) {
+			throw new BusinessRuleException("Paddle subscription id and next bill date are required.");
+		}
+		patch("/subscriptions/" + subscriptionId.trim(), java.util.Map.of(
+				"next_billed_at", nextBilledAt.toString(),
+				"proration_billing_mode", "do_not_bill"));
+	}
+
+	/**
 	 * Full refund of a completed Paddle transaction. Returns the adjustment id.
 	 */
 	public String refundTransaction(String transactionId) {
@@ -211,6 +278,14 @@ public class RelayPaddleCheckoutService {
 
 	private static java.math.BigDecimal usdAmount(JsonNode transaction) {
 		JsonNode totals = transaction.path("details").path("totals");
+		String currency = text(transaction, "currency_code");
+		if (currency != null && !"USD".equalsIgnoreCase(currency)) {
+			// Localized checkout: only the payout totals can give a real USD figure.
+			totals = transaction.path("details").path("payout_totals");
+			if (!"USD".equalsIgnoreCase(text(totals, "currency_code"))) {
+				return null;
+			}
+		}
 		String raw = text(totals, "grand_total");
 		if (raw == null) {
 			raw = text(totals, "total");
@@ -297,6 +372,10 @@ public class RelayPaddleCheckoutService {
 
 	private JsonNode post(String path, Object body) {
 		return call("POST", path, body);
+	}
+
+	private JsonNode patch(String path, Object body) {
+		return call("PATCH", path, body);
 	}
 
 	private JsonNode get(String path) {

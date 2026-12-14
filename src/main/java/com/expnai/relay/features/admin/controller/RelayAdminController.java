@@ -15,7 +15,9 @@ import com.expnai.relay.features.admin.dto.RelayAdminSubscriberActionRequest;
 import com.expnai.relay.features.admin.dto.RelayAdminSubscriberDetailResponse;
 import com.expnai.relay.features.admin.service.RelayAdminSubscribersService.ActionOutcome;
 import com.expnai.relay.features.admin.dto.RelayAdminSubscribersResponse;
+import com.expnai.relay.features.admin.dto.RelayAdminSalesResponse;
 import com.expnai.relay.features.admin.service.RelayAdminMetricsService;
+import com.expnai.relay.features.admin.service.RelayAdminSalesService;
 import com.expnai.relay.features.admin.service.RelayAdminSubscribersService;
 
 import io.swagger.v3.oas.annotations.Operation;
@@ -30,12 +32,21 @@ public class RelayAdminController {
 
 	private final RelayAdminMetricsService adminMetricsService;
 	private final RelayAdminSubscribersService adminSubscribersService;
+	private final RelayAdminSalesService adminSalesService;
 
 	@GetMapping("/metrics")
 	@PreAuthorize("hasRole('ADMIN')")
 	@Operation(summary = "Platform admin KPIs (PRD §12)")
 	public ApiResponse<RelayAdminMetricsResponse> metrics() {
+		adminSubscribersService.fillMissingPaddleAmounts();
 		return ApiResponse.ok("Admin metrics", adminMetricsService.load());
+	}
+
+	@GetMapping("/sales")
+	@PreAuthorize("hasRole('ADMIN')")
+	@Operation(summary = "Whop product sales recorded from payment webhooks")
+	public ApiResponse<RelayAdminSalesResponse> sales() {
+		return ApiResponse.ok("Whop sales", adminSalesService.list());
 	}
 
 	@GetMapping("/subscribers")
