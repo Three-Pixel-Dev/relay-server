@@ -35,6 +35,7 @@ import com.expnai.relay.domain.repository.RelayUserRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.auth.security.RelayUserPrincipal;
 import com.expnai.relay.features.distribute.catalog.DistributeChannelDef;
+import com.expnai.relay.features.distribute.dto.DistributeChannelOnRequest;
 import com.expnai.relay.features.distribute.service.RelayDistributeService;
 import com.expnai.relay.features.distribute.setup.DistributeChannelSetupStub;
 import com.expnai.relay.features.distribute.seo.SeoSearchInterestWorker;
@@ -71,7 +72,7 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 
 	@Override
 	@Transactional
-	public ApiResponse<RelayProductResponse> turnOn(Long productId, String channelId) {
+	public ApiResponse<RelayProductResponse> turnOn(Long productId, String channelId, DistributeChannelOnRequest request) {
 		RelayProduct product = requireDistributeUnlocked(productId);
 		DistributeChannelDef def = DistributeChannelDef.find(channelId)
 				.orElseThrow(() -> new BusinessRuleException(
@@ -100,7 +101,7 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		channel.setSettingsJson("{\"setting\":true}");
 		channel = channelRepository.saveAndFlush(channel);
 
-		setupStub.setup(product, channel);
+		setupStub.setup(product, channel, "seo".equalsIgnoreCase(def.id()) ? request : null);
 		channel.setEnabled(true);
 		channelRepository.save(channel);
 		if ("seo".equalsIgnoreCase(def.id())) {

@@ -31,6 +31,7 @@ import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.ai.ListingLlmService;
 import com.expnai.relay.features.beehiiv.BeehiivClient;
 import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
+import com.expnai.relay.features.distribute.dto.DistributeChannelOnRequest;
 import com.expnai.relay.features.distribute.config.DistributeSeoProperties;
 import com.expnai.relay.features.pinterest.PinterestApiClient;
 import com.expnai.relay.features.pinterest.PinterestApiClient.AdAccount;
@@ -71,13 +72,17 @@ public class DistributeChannelSetupStub {
 	private final ObjectMapper objectMapper;
 
 	public void setup(RelayProduct product, RelayChannel channel) {
+		setup(product, channel, null);
+	}
+
+	public void setup(RelayProduct product, RelayChannel channel, DistributeChannelOnRequest request) {
 		String type = channel.getChannelType() != null
 				? channel.getChannelType().toLowerCase(Locale.ROOT)
 				: "";
 		Map<String, Object> settings = new LinkedHashMap<>();
 		settings.put("setupAt", Instant.now().toString());
 		switch (type) {
-			case "seo" -> setupSeo(product, channel, settings);
+			case "seo" -> setupSeo(product, channel, settings, request);
 			case "relay" -> setupRelay(product, settings);
 			case "affiliates" -> setupAffiliates(product, settings);
 			case "pinterest" -> setupPinterest(product, settings);
@@ -162,35 +167,45 @@ public class DistributeChannelSetupStub {
 		return actions;
 	}
 
-	private void setupSeo(RelayProduct product, RelayChannel channel, Map<String, Object> settings) {
-		RelayBrand brand = brandRepository.findByProductId(product.getId()).orElse(null);
-		String storedTitle = brand != null && brand.getTitle() != null && !brand.getTitle().isBlank()
-				? brand.getTitle()
-				: (product.getName() != null && !product.getName().isBlank() ? product.getName() : "Product");
-		String baseTitle = ListingLlmService.stripStartHereSuffix(storedTitle);
-		if (baseTitle.isBlank()) {
-			baseTitle = "Product";
+	private void setupSeo(
+			RelayProduct product,
+			RelayChannel channel,
+			Map<String, Object> settings,
+			DistributeChannelOnRequest request) {
+		String[] custom = customSeoTitles(request != null ? request.titleA() : null, request != null ? request.titleB() : null);
+		String variantA;
+		String variantB;
+		if (custom != null) {
+			variantA = custom[0];
+			variantB = custom[1];
 		}
-		if (brand != null && brand.getTitle() != null && !baseTitle.equals(brand.getTitle().trim())) {
-			brand.setTitle(baseTitle);
-			brandRepository.save(brand);
-		}
-		RelayPocket pocket = resolvePocket(product);
-		String listingHeadline = listingRepository
-				.findFirstByProductIdAndPlatformIgnoreCase(product.getId(), "whop")
-				.map(RelayListing::getHeadline)
-				.orElse(null);
-		String variantA = baseTitle;
-		String variantB = null;
-		if (variantB == null || !distinct(variantA, variantB)) {
+		else {
+			RelayBrand brand = brandRepository.findByProductId(product.getId()).orElse(null);
+			String storedTitle = brand != null && brand.getTitle() != null && !brand.getTitle().isBlank()
+					? brand.getTitle()
+					: (product.getName() != null && !product.getName().isBlank() ? product.getName() : "Product");
+			String baseTitle = ListingLlmService.stripStartHereSuffix(storedTitle);
+			if (baseTitle.isBlank()) {
+				baseTitle = "Product";
+			}
+			if (brand != null && brand.getTitle() != null && !baseTitle.equals(brand.getTitle().trim())) {
+				brand.setTitle(baseTitle);
+				brandRepository.save(brand);
+			}
+			RelayPocket pocket = resolvePocket(product);
+			String listingHeadline = listingRepository
+					.findFirstByProductIdAndPlatformIgnoreCase(product.getId(), "whop")
+					.map(RelayListing::getHeadline)
+					.orElse(null);
+			variantA = baseTitle;
 			variantB = firstDistinct(variantA,
 					listingHeadline,
 					pocket != null ? pocket.getHeadline() : null,
 					pocket != null ? pocket.getProblem() : null,
 					pocket != null ? pocket.getNiche() : null);
-		}
-		if (variantB == null) {
-			variantB = variantA;
+			if (variantB == null) {
+				variantB = variantA;
+			}
 		}
 		var window = seoProperties.getTitleTestWindow();
 		settings.put("status", "ready");
@@ -218,8 +233,29 @@ public class DistributeChannelSetupStub {
 		return pocket;
 	}
 
-	private static boolean distinct(String left, String right) {
-		return firstDistinct(left, right) != null;
+	static String[] customSeoTitles(String titleA, String titleB) {
+		String a = cleanTitle(titleA);
+		String b = cleanTitle(titleB);
+		if (a.isEmpty() && b.isEmpty()) {
+			return null;
+		}
+		if (a.isEmpty() || b.isEmpty()) {
+			throw new BusinessRuleException("Enter both Title A and Title B.");
+		}
+		if (a.length() > 80 || b.length() > 80) {
+			throw new BusinessRuleException("Each title must be 80 characters or fewer.");
+		}
+		if (normalizeTitle(a).equals(normalizeTitle(b))) {
+			throw new BusinessRuleException("Title A and Title B need to be different.");
+		}
+		return new String[] { a, b };
+	}
+
+	private static String cleanTitle(String value) {
+		if (value == null) {
+			return "";
+		}
+		return value.trim().replaceAll("\\s+", " ");
 	}
 
 	static String firstDistinct(String baseTitle, String... candidates) {
