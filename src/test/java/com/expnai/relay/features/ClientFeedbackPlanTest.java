@@ -222,7 +222,8 @@ class ClientFeedbackPlanTest {
 		assertEquals(58, scores.get(1).power(), "$10.20 median without spread bonus should stay exact 58 (no rank offset)");
 		assertEquals(72, scores.get(2).power(), "$18.31 median with $30 spread bonus should be 68 + 4 = 72");
 		assertTrue(scores.get(2).powerWhy().contains("+4 wide price spread"));
-		assertTrue(scores.get(0).worseWhy().contains("not enough search volume"));
+		assertTrue(scores.get(0).worseWhy().contains("too little search volume"));
+		assertTrue(scores.get(0).worseWhy().contains("sponsor playbook"));
 	}
 
 	@Test

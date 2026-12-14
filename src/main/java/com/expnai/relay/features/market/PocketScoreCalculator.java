@@ -116,8 +116,22 @@ public class PocketScoreCalculator {
 				long totalResults = google.totalResults();
 				String formattedResults = String.format(Locale.US, "%,d", totalResults);
 				if (totalResults <= 0) {
-					painWhy[i] = "No Google results found for \""
-							+ google.keyword() + "\" — no search demand signal yet.";
+					int organicCount = google.effectiveOrganicCount();
+					boolean hasRelated = google.relatedQueries() != null && !google.relatedQueries().isEmpty();
+					if (organicCount > 0) {
+						String resultNoun = organicCount == 1 ? "result" : "results";
+						painWhy[i] = "Google shows " + organicCount + " " + resultNoun + " on page 1 for \""
+								+ google.keyword() + "\" (total volume not reported) — some search demand signal."
+								+ (hasRelated ? " People also search related terms." : "");
+					}
+					else if (hasRelated) {
+						painWhy[i] = "Google lists related searches for \""
+								+ google.keyword() + "\" but no page-1 results — weak search demand signal.";
+					}
+					else {
+						painWhy[i] = "No Google results found for \""
+								+ google.keyword() + "\" — no search demand signal yet.";
+					}
 				}
 				else if (totalResults < GOOGLE_PAIN_LOW_THRESHOLD) {
 					String resultNoun = totalResults == 1 ? "result" : "results";
@@ -163,14 +177,16 @@ public class PocketScoreCalculator {
 				rawWorse = 42 + (int) Math.round(Math.log10(listings + 1.0) * 6.0) + (urgencySignal(pocket.prob()) / 2);
 				rawWorse = Math.min(rawWorse, 68);
 				worseWhy[i] = (trends != null && trends.insufficientData())
-						? "Google Trends: not enough search volume — score uses Etsy competition and your sources only."
-						: "Trends data unavailable — score uses Etsy competition and your sources only.";
+						? "Google Trends has too little search volume for \"" + trends.keyword()
+								+ "\" to show a trend — score uses Etsy competition and your sources."
+						: "Trends data unavailable — score uses Etsy competition and your sources.";
 			}
 			else {
 				rawWorse = Math.min(58, 44 + urgencySignal(pocket.prob()));
 				worseWhy[i] = (trends != null && trends.insufficientData())
-						? "Google Trends: not enough search volume — estimated from your sources only."
-						: "Trends data unavailable — estimated from your sources only.";
+						? "Google Trends has too little search volume for \"" + trends.keyword()
+								+ "\" to show a trend — momentum estimated from your sources."
+						: "Trends data unavailable — estimated from your sources.";
 			}
 			worse[i] = clamp(rawWorse);
 
