@@ -190,6 +190,15 @@ public class WhopApiClient {
 		call("PATCH", "/products/" + encodeSegment(productId), apiKey, fields);
 	}
 
+	public String getProductDescription(String apiKey, String productId) {
+		if (productId == null || productId.isBlank()) {
+			return "";
+		}
+		JsonNode node = call("GET", "/products/" + encodeSegment(productId.trim()), apiKey, null);
+		String description = text(node, "description");
+		return description == null ? "" : description;
+	}
+
 	public java.util.Optional<WhopProduct> findProductById(String apiKey, String productId) {
 		if (productId == null || productId.isBlank()) {
 			return java.util.Optional.empty();

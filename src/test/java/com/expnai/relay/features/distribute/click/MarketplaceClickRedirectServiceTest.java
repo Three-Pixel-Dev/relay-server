@@ -83,6 +83,15 @@ class MarketplaceClickRedirectServiceTest {
 	}
 
 	@Test
+	void trackingPixelIsAddedOnceAndRemoved() {
+		String url = "https://portal.relayguy.com/api/go/17/pixel";
+		String once = MarketplaceClickRedirectService.withTrackingPixel("A short guide.", url);
+		assertEquals("A short guide.\n\n![](" + url + ")", once);
+		assertEquals(once, MarketplaceClickRedirectService.withTrackingPixel(once, url));
+		assertEquals("A short guide.", MarketplaceClickRedirectService.stripTrackingPixel(once));
+	}
+
+	@Test
 	void redirectMissingChannelIs404() {
 		when(channels.findById(99L)).thenReturn(Optional.empty());
 		ResponseEntity<Void> response = service.redirect(99L);
