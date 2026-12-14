@@ -105,6 +105,7 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		channelRepository.save(channel);
 		if ("seo".equalsIgnoreCase(def.id())) {
 			seoTitleAbTestService.startIfNeeded(channel);
+			seoTitleAbTestService.syncStorefrontPixel(product, true);
 			if (seoSearchInterestWorker != null) {
 				Long pid = product.getId();
 				runAfterCommit(() -> seoSearchInterestWorker.refreshIfStale(pid));
@@ -144,6 +145,9 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 			channel.setSettingsJson(settings.replace("\"setting\":true", "\"setting\":false"));
 		}
 		channelRepository.save(channel);
+		if ("seo".equalsIgnoreCase(def.id())) {
+			seoTitleAbTestService.syncStorefrontPixel(product, false);
+		}
 		return productService.getProduct(productId);
 	}
 

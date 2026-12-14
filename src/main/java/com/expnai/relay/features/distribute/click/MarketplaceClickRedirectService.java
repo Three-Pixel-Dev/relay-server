@@ -75,10 +75,7 @@ public class MarketplaceClickRedirectService {
 			return ResponseEntity.notFound().build();
 		}
 
-		String type = channel.getChannelType() != null
-				? channel.getChannelType().toLowerCase(Locale.ROOT)
-				: "";
-		if (!"seo".equals(type)) {
+		if (!isSeo(channel)) {
 			return ResponseEntity.notFound().build();
 		}
 
@@ -101,6 +98,71 @@ public class MarketplaceClickRedirectService {
 		return ResponseEntity.status(HttpStatus.FOUND)
 				.header(HttpHeaders.LOCATION, checkout.trim())
 				.build();
+	}
+
+	/**
+	 * One page view of the product on RelayGuy. Same counter as the checkout hop,
+	 * so the title that is live when the page is open gets the visit.
+	 */
+	@Transactional
+	public ResponseEntity<Void> recordPageView(Long channelId) {
+		RelayChannel channel = channelRepository.findById(channelId).orElse(null);
+		if (channel == null || !isSeo(channel)) {
+			return ResponseEntity.notFound().build();
+		}
+		if (!channel.isEnabled()) {
+			return ResponseEntity.status(HttpStatus.GONE).build();
+		}
+		int updated = channelRepository.incrementClicks(channelId);
+		if (updated == 0) {
+			return ResponseEntity.status(HttpStatus.GONE).build();
+		}
+		log.info("Marketplace page view tracked channelId={}", channelId);
+		return ResponseEntity.noContent().build();
+	}
+
+	public String pixelUrl(Long channelId) {
+		String track = publicTrackUrl(channelId);
+		if (track == null) {
+			return null;
+		}
+		return track + "/pixel";
+	}
+
+	/** Whop descriptions stop at 1,500 characters. A pixel that would pass that limit is left off. */
+	static final int WHOP_DESCRIPTION_LIMIT = 1500;
+
+	public static String withTrackingPixel(String description, String pixelUrl) {
+		String base = stripTrackingPixel(description);
+		if (!StringUtils.hasText(pixelUrl)) {
+			return base;
+		}
+		String line = "![](" + pixelUrl.trim() + ")";
+		if (base.isBlank()) {
+			return line;
+		}
+		String next = base + "\n\n" + line;
+		if (next.length() > WHOP_DESCRIPTION_LIMIT) {
+			return base;
+		}
+		return next;
+	}
+
+	public static String stripTrackingPixel(String description) {
+		if (description == null || description.isBlank()) {
+			return "";
+		}
+		String stripped = description
+				.replaceAll("(?m)^!\\[[^\\]]*\\]\\([^)]*/api/go/\\d+/pixel\\)\\s*$", "")
+				.replaceAll("(?i)<img\\b[^>]*\\/api\\/go\\/\\d+\\/pixel[^>]*>", "");
+		return stripped.replaceAll("(?:\\r?\\n){3,}", "\n\n").trim();
+	}
+
+	private static boolean isSeo(RelayChannel channel) {
+		String type = channel.getChannelType() != null
+				? channel.getChannelType().toLowerCase(Locale.ROOT)
+				: "";
+		return "seo".equals(type);
 	}
 
 	private String resolveCheckoutUrl(RelayChannel channel) {
