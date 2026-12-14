@@ -2,6 +2,8 @@ package com.expnai.relay.domain.repository;
 
 import java.util.List;
 
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -14,7 +16,13 @@ public interface RelayOrderRepository extends BaseRepository<RelayOrder> {
 
 	List<RelayOrder> findByProductIdOrderByOrderedAtDesc(Long productId);
 
+	@EntityGraph(attributePaths = { "product", "product.user" })
+	List<RelayOrder> findAllByOrderByOrderedAtDesc(Pageable pageable);
+
 	boolean existsBySourceAndExternalId(String source, String externalId);
+
+	@Query("select coalesce(sum(o.amount), 0) from RelayOrder o")
+	java.math.BigDecimal sumAmount();
 
 	/**
 	 * Products whose earliest order landed within {@code days} of product creation.
