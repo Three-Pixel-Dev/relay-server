@@ -15,10 +15,7 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import com.expnai.relay.domain.entity.RelayBrand;
 import com.expnai.relay.domain.entity.RelayChannel;
-import com.expnai.relay.domain.entity.RelayProduct;
-import com.expnai.relay.domain.repository.RelayBrandRepository;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.features.market.ApifyGoogleMarketClient;
 import com.expnai.relay.features.market.MarketResearchPack.GoogleTrendsResult;
@@ -26,7 +23,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
- * Caches Google Trends interest (0–100) for the Marketplace search channel.
+ * Caches Google Trends interest (0–100) for each Marketplace search title that has been live.
  * Apify runs outside the database transaction so a slow lookup does not hold a connection.
  */
 @Service
@@ -39,7 +36,6 @@ public class SeoSearchInterestWorker {
 	private static final int MAX_ERROR_CHARS = 180;
 
 	private final RelayChannelRepository channelRepository;
-	private final RelayBrandRepository brandRepository;
 	private final ApifyGoogleMarketClient apifyGoogleMarketClient;
 	private final ObjectMapper objectMapper;
 	private final TransactionTemplate transactionTemplate;
@@ -47,12 +43,10 @@ public class SeoSearchInterestWorker {
 
 	public SeoSearchInterestWorker(
 			RelayChannelRepository channelRepository,
-			RelayBrandRepository brandRepository,
 			ApifyGoogleMarketClient apifyGoogleMarketClient,
 			ObjectMapper objectMapper,
 			TransactionTemplate transactionTemplate) {
 		this.channelRepository = channelRepository;
-		this.brandRepository = brandRepository;
 		this.apifyGoogleMarketClient = apifyGoogleMarketClient;
 		this.objectMapper = objectMapper;
 		this.transactionTemplate = transactionTemplate;
@@ -67,52 +61,8 @@ public class SeoSearchInterestWorker {
 			return;
 		}
 		try {
-			Long channelId = transactionTemplate.execute(status -> claimIfStale(productId));
-			if (channelId == null) {
-				return;
-			}
-			try {
-				String keyword = transactionTemplate.execute(status -> keywordFor(channelId));
-				if (keyword == null || keyword.isBlank()) {
-					throw new IllegalStateException("No title to look up on Google Trends");
-				}
-				GoogleTrendsResult result = null;
-				String usedKeyword = null;
-				Exception noTimeline = null;
-				for (String query : trendQueries(keyword)) {
-					try {
-						GoogleTrendsResult got = apifyGoogleMarketClient.fetchGoogleTrends(query);
-						if (got != null && !got.insufficientData()) {
-							result = got;
-							usedKeyword = query;
-							break;
-						}
-						if (result == null) {
-							result = got;
-							usedKeyword = query;
-						}
-					}
-					catch (RuntimeException ex) {
-						if (!isEmptyTimeline(ex)) {
-							throw ex;
-						}
-						noTimeline = ex;
-					}
-				}
-				if (result == null) {
-					String fallback = trendQueries(keyword).get(0);
-					result = new GoogleTrendsResult(fallback, 0, 0, 0, "steady", "", "", false);
-					usedKeyword = fallback;
-					log.info("Google Trends has no history for productId={} keyword='{}': {}",
-							productId, fallback, noTimeline != null ? noTimeline.getMessage() : "empty");
-				}
-				final GoogleTrendsResult storedResult = result;
-				final String storedKeyword = usedKeyword;
-				transactionTemplate.executeWithoutResult(status -> storeSuccess(channelId, storedKeyword, storedResult));
-			}
-			catch (Exception ex) {
-				log.warn("Marketplace search Trends refresh failed productId={}: {}", productId, ex.getMessage());
-				transactionTemplate.executeWithoutResult(status -> storeFailure(channelId, ex));
+			for (String variantId : List.of("A", "B")) {
+				refreshTitle(productId, variantId);
 			}
 		}
 		finally {
@@ -120,11 +70,59 @@ public class SeoSearchInterestWorker {
 		}
 	}
 
+	private void refreshTitle(Long productId, String variantId) {
+		Claim claim = transactionTemplate.execute(status -> claimIfStale(productId, variantId));
+		if (claim == null) {
+			return;
+		}
+		try {
+			GoogleTrendsResult result = null;
+			String usedKeyword = null;
+			Exception noTimeline = null;
+			for (String query : trendQueries(claim.title())) {
+				try {
+					GoogleTrendsResult got = apifyGoogleMarketClient.fetchGoogleTrends(query);
+					if (got != null && !got.insufficientData()) {
+						result = got;
+						usedKeyword = query;
+						break;
+					}
+					if (result == null) {
+						result = got;
+						usedKeyword = query;
+					}
+				}
+				catch (RuntimeException ex) {
+					if (!isEmptyTimeline(ex)) {
+						throw ex;
+					}
+					noTimeline = ex;
+				}
+			}
+			if (result == null) {
+				String fallback = trendQueries(claim.title()).get(0);
+				result = new GoogleTrendsResult(fallback, 0, 0, 0, "steady", "", "", false);
+				usedKeyword = fallback;
+				log.info("Google Trends has no history for productId={} keyword='{}': {}",
+						productId, fallback, noTimeline != null ? noTimeline.getMessage() : "empty");
+			}
+			final GoogleTrendsResult storedResult = result;
+			final String storedKeyword = usedKeyword;
+			transactionTemplate.executeWithoutResult(status -> storeSuccess(claim, storedKeyword, storedResult));
+		}
+		catch (Exception ex) {
+			log.warn("Marketplace search Trends refresh failed productId={} title {}: {}",
+					productId, variantId, ex.getMessage());
+			transactionTemplate.executeWithoutResult(status -> storeFailure(claim, ex));
+		}
+	}
+
 	/**
-	 * Marks an in-flight attempt and returns the SEO channel id when a lookup should run.
-	 * Returns null when the channel is off, a lookup is already in flight, or the cache is fresh.
+	 * Marks an in-flight attempt for one title and returns it when a lookup should run.
+	 * Returns null when the channel is off, the title has not been live yet, a lookup is
+	 * already in flight, or the score is fresh.
 	 */
-	Long claimIfStale(Long productId) {
+	private Claim claimIfStale(Long productId, String variantId) {
 		RelayChannel channel = channelRepository
 				.findByProductIdAndChannelTypeIgnoreCase(productId, "seo")
 				.orElse(null);
@@ -132,86 +130,75 @@ public class SeoSearchInterestWorker {
 			return null;
 		}
 		Map<String, Object> settings = readSettings(channel.getSettingsJson());
+		String title = SeoTitleInterest.liveTitle(settings, variantId);
+		if (title == null) {
+			return null;
+		}
+		Map<?, ?> entry = SeoTitleInterest.stored(settings, variantId, title);
 		Instant now = Instant.now();
-		Instant attempt = parseInstant(settings.get("searchInterestAttemptAt"));
+		Instant attempt = parseInstant(entry.get("attemptAt"));
 		if (attempt != null && attempt.isAfter(now.minus(ATTEMPT_LOCK))) {
 			return null;
 		}
-		if (interestScore(settings.get("searchInterest")) != null) {
-			Instant fetched = parseInstant(settings.get("searchInterestAt"));
+		if (interestScore(entry.get("score")) != null) {
+			Instant fetched = parseInstant(entry.get("at"));
 			if (fetched != null && fetched.isAfter(now.minus(FRESH_FOR))) {
 				return null;
 			}
 		}
-		settings.put("searchInterestAttemptAt", now.toString());
-		channel.setSettingsJson(writeSettings(settings));
-		channelRepository.save(channel);
-		return channel.getId();
+		Claim claim = new Claim(channel.getId(), variantId, title);
+		saveEntry(channel, settings, claim, Map.of("attemptAt", now.toString()));
+		return claim;
 	}
 
-	String keywordFor(Long channelId) {
-		RelayChannel channel = channelRepository.findById(channelId).orElse(null);
-		if (channel == null) {
-			return null;
-		}
-		return resolveKeyword(channel);
-	}
-
-	void storeSuccess(Long channelId, String keyword, GoogleTrendsResult result) {
-		RelayChannel channel = channelRepository.findById(channelId).orElse(null);
+	private void storeSuccess(Claim claim, String keyword, GoogleTrendsResult result) {
+		RelayChannel channel = channelRepository.findById(claim.channelId()).orElse(null);
 		if (channel == null || result == null) {
 			return;
 		}
 		int latest = result.latestInterest();
 		Map<String, Object> settings = readSettings(channel.getSettingsJson());
 		if (latest < 0 || latest > 100) {
-			settings.put("searchInterestError", "Google Trends interest was outside 0–100");
-			channel.setSettingsJson(writeSettings(settings));
-			channelRepository.save(channel);
+			saveEntry(channel, settings, claim, Map.of("error", "Google Trends interest was outside 0–100"));
 			return;
 		}
-		settings.put("searchInterest", latest);
-		settings.put("searchInterestDirection", directionOrSteady(result.trendDirection()));
-		settings.put("searchInterestKeyword", keyword);
-		settings.put("searchInterestAt", Instant.now().toString());
-		settings.remove("searchInterestError");
-		channel.setSettingsJson(writeSettings(settings));
-		channelRepository.save(channel);
+		saveEntry(channel, settings, claim, Map.of(
+				"score", latest,
+				"direction", directionOrSteady(result.trendDirection()),
+				"keyword", keyword,
+				"at", Instant.now().toString()));
 	}
 
-	void storeFailure(Long channelId, Exception ex) {
-		RelayChannel channel = channelRepository.findById(channelId).orElse(null);
+	private void storeFailure(Claim claim, Exception ex) {
+		RelayChannel channel = channelRepository.findById(claim.channelId()).orElse(null);
 		if (channel == null) {
 			return;
 		}
-		Map<String, Object> settings = readSettings(channel.getSettingsJson());
-		settings.put("searchInterestError", shortError(ex));
+		saveEntry(channel, readSettings(channel.getSettingsJson()), claim, Map.of("error", shortError(ex)));
+	}
+
+	/** Merges changes into one title's entry; a success clears the earlier error. */
+	private void saveEntry(RelayChannel channel, Map<String, Object> settings, Claim claim,
+			Map<String, Object> changes) {
+		Map<String, Object> all = new LinkedHashMap<>();
+		if (settings.get(SeoTitleInterest.KEY) instanceof Map<?, ?> existing) {
+			existing.forEach((key, value) -> all.put(String.valueOf(key), value));
+		}
+		Map<String, Object> entry = new LinkedHashMap<>();
+		SeoTitleInterest.stored(settings, claim.variantId(), claim.title())
+				.forEach((key, value) -> entry.put(String.valueOf(key), value));
+		if (changes.containsKey("score")) {
+			entry.remove("error");
+		}
+		entry.put("title", claim.title());
+		entry.putAll(changes);
+		all.put(claim.variantId(), entry);
+		settings.put(SeoTitleInterest.KEY, all);
 		channel.setSettingsJson(writeSettings(settings));
 		channelRepository.save(channel);
 	}
 
-	String resolveKeyword(RelayChannel channel) {
-		Map<String, Object> settings = readSettings(channel.getSettingsJson());
-		String fromVariants = activeTitle(settings.get("titleVariants"));
-		if (fromVariants != null) {
-			return fromVariants;
-		}
-		RelayProduct product = channel.getProduct();
-		Long productId = product != null ? product.getId() : null;
-		if (productId != null) {
-			String brandTitle = brandRepository.findByProductId(productId)
-					.map(RelayBrand::getTitle)
-					.map(String::trim)
-					.filter(title -> !title.isEmpty())
-					.orElse(null);
-			if (brandTitle != null) {
-				return brandTitle;
-			}
-		}
-		if (product != null && product.getName() != null && !product.getName().isBlank()) {
-			return product.getName().trim();
-		}
-		return "Product";
+	private record Claim(Long channelId, String variantId, String title) {
 	}
 
 	static List<String> trendQueries(String title) {
@@ -261,31 +248,6 @@ public class SeoSearchInterestWorker {
 	private static final java.util.Set<String> STOP_WORDS = java.util.Set.of(
 			"the", "a", "an", "to", "for", "of", "and", "or", "in", "on", "with", "your", "my",
 			"help", "without", "under", "from", "that", "this", "into", "over");
-
-	@SuppressWarnings("unchecked")
-	private static String activeTitle(Object raw) {
-		if (!(raw instanceof List<?> list)) {
-			return null;
-		}
-		String first = null;
-		for (Object item : list) {
-			if (!(item instanceof Map<?, ?> map)) {
-				continue;
-			}
-			Object titleRaw = map.get("title");
-			String title = titleRaw instanceof String text ? text.trim() : "";
-			if (title.isEmpty()) {
-				continue;
-			}
-			if (first == null) {
-				first = title;
-			}
-			if (Boolean.TRUE.equals(map.get("active")) || "true".equalsIgnoreCase(String.valueOf(map.get("active")))) {
-				return title;
-			}
-		}
-		return first;
-	}
 
 	private Map<String, Object> readSettings(String json) {
 		if (json == null || json.isBlank()) {

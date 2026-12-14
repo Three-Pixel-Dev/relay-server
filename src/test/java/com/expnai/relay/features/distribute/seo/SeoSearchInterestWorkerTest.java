@@ -2,10 +2,10 @@ package com.expnai.relay.features.distribute.seo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -20,10 +20,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import com.expnai.relay.domain.entity.RelayBrand;
 import com.expnai.relay.domain.entity.RelayChannel;
 import com.expnai.relay.domain.entity.RelayProduct;
-import com.expnai.relay.domain.repository.RelayBrandRepository;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.features.market.ApifyGoogleMarketClient;
 import com.expnai.relay.features.market.MarketResearchPack.GoogleTrendsResult;
@@ -33,7 +31,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 class SeoSearchInterestWorkerTest {
 
 	private RelayChannelRepository channels;
-	private RelayBrandRepository brands;
 	private ApifyGoogleMarketClient apify;
 	private ObjectMapper objectMapper;
 	private SeoSearchInterestWorker worker;
@@ -44,17 +41,15 @@ class SeoSearchInterestWorkerTest {
 	@BeforeEach
 	void setUp() {
 		channels = mock(RelayChannelRepository.class);
-		brands = mock(RelayBrandRepository.class);
 		apify = mock(ApifyGoogleMarketClient.class);
 		objectMapper = new ObjectMapper();
 		PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
 		when(txManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
 		worker = new SeoSearchInterestWorker(
-				channels, brands, apify, objectMapper, new TransactionTemplate(txManager));
+				channels, apify, objectMapper, new TransactionTemplate(txManager));
 
 		product = new RelayProduct();
 		product.setId(9L);
-		product.setName("Fallback name");
 		channel = new RelayChannel();
 		channel.setId(4L);
 		channel.setProduct(product);
@@ -69,42 +64,48 @@ class SeoSearchInterestWorkerTest {
 	}
 
 	@Test
-	void refreshStoresLatestInterestForTheActiveTitle() throws Exception {
-		when(apify.fetchGoogleTrends("The quiet desk rule")).thenReturn(
-				new GoogleTrendsResult("The quiet desk rule", 30, 42, 80, "rising", "Jan – Dec", "2026-12-01"));
+	void titleBGetsItsOwnScoreOnceItGoesLive() throws Exception {
+		channel.setSettingsJson("""
+				{"abTest":{"phase":"A"},"titleVariants":[{"id":"A","title":"Quiet desks","active":true},{"id":"B","title":"The quiet desk rule","active":false}]}
+				""");
+		when(apify.fetchGoogleTrends("Quiet desks")).thenReturn(trend("Quiet desks", 42));
 
 		worker.refreshIfStale(9L);
 
-		verify(apify).fetchGoogleTrends("The quiet desk rule");
-		JsonNode stored = lastSavedSettings();
-		assertEquals(42, stored.path("searchInterest").asInt());
-		assertEquals("rising", stored.path("searchInterestDirection").asText());
-		assertEquals("The quiet desk rule", stored.path("searchInterestKeyword").asText());
-		assertFalse(stored.has("searchInterestError"));
-		assertTrue(stored.has("searchInterestAt"));
+		assertEquals(42, lastSavedSettings().path("titleInterest").path("A").path("score").asInt());
+		verify(apify, never()).fetchGoogleTrends("The quiet desk rule");
+
+		channel.setSettingsJson(channel.getSettingsJson().replace("\"phase\":\"A\"", "\"phase\":\"B\""));
+		when(apify.fetchGoogleTrends("The quiet desk rule")).thenReturn(trend("The quiet desk rule", 7));
+
+		worker.refreshIfStale(9L);
+
+		JsonNode interest = lastSavedSettings().path("titleInterest");
+		assertEquals(42, interest.path("A").path("score").asInt());
+		assertEquals(7, interest.path("B").path("score").asInt());
+		verify(apify, times(1)).fetchGoogleTrends("Quiet desks");
 	}
 
 	@Test
 	void refreshKeepsPreviousScoreWhenTrendsFails() throws Exception {
 		channel.setSettingsJson("""
-				{"searchInterest":40,"searchInterestDirection":"steady","searchInterestAt":"2020-01-01T00:00:00Z","titleVariants":[{"id":"A","title":"Quiet desks","active":true}]}
+				{"titleInterest":{"A":{"title":"Quiet desks","score":40,"at":"2020-01-01T00:00:00Z"}},"titleVariants":[{"id":"A","title":"Quiet desks","active":true}]}
 				""");
 		when(apify.fetchGoogleTrends("Quiet desks"))
 				.thenThrow(new IllegalStateException("Apify account lacks credits (HTTP 402)"));
 
 		worker.refreshIfStale(9L);
 
-		JsonNode stored = lastSavedSettings();
-		assertEquals(40, stored.path("searchInterest").asInt());
-		assertEquals("steady", stored.path("searchInterestDirection").asText());
-		assertEquals("Apify account lacks credits (HTTP 402)", stored.path("searchInterestError").asText());
-		assertEquals("2020-01-01T00:00:00Z", stored.path("searchInterestAt").asText());
+		JsonNode stored = lastSavedSettings().path("titleInterest").path("A");
+		assertEquals(40, stored.path("score").asInt());
+		assertEquals("Apify account lacks credits (HTTP 402)", stored.path("error").asText());
+		assertEquals("2020-01-01T00:00:00Z", stored.path("at").asText());
 	}
 
 	@Test
 	void refreshSkipsAFreshScore() {
 		channel.setSettingsJson("""
-				{"searchInterest":55,"searchInterestAt":"%s"}
+				{"titleInterest":{"A":{"title":"Quiet desks","score":55,"at":"%s"}},"titleVariants":[{"id":"A","title":"Quiet desks","active":true}]}
 				""".formatted(Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()));
 
 		worker.refreshIfStale(9L);
@@ -113,33 +114,24 @@ class SeoSearchInterestWorkerTest {
 	}
 
 	@Test
-	void keywordFallsBackToBrandThenProductName() {
-		channel.setSettingsJson("{}");
-		RelayBrand brand = new RelayBrand();
-		brand.setTitle("Brand title");
-		when(brands.findByProductId(9L)).thenReturn(Optional.of(brand));
-		assertEquals("Brand title", worker.resolveKeyword(channel));
-
-		when(brands.findByProductId(9L)).thenReturn(Optional.empty());
-		assertEquals("Fallback name", worker.resolveKeyword(channel));
-	}
-
-	@Test
 	void longTitleFallsBackToAShorterTrendsPhrase() throws Exception {
 		channel.setSettingsJson("""
-				{"titleVariants":[{"id":"B","title":"I help Engineering Leads orchestrate autonomous coding agent swarms","active":true}]}
+				{"titleVariants":[{"id":"A","title":"I help Engineering Leads orchestrate autonomous coding agent swarms","active":true}]}
 				""");
 		when(apify.fetchGoogleTrends("I help Engineering Leads orchestrate autonomous coding agent swarms"))
 				.thenThrow(new IllegalStateException("Apify Google Trends returned no timeline data for \"phrase\""));
-		when(apify.fetchGoogleTrends("coding agent swarms"))
-				.thenReturn(new GoogleTrendsResult("coding agent swarms", 20, 35, 40, "steady", "Jan – Dec", "2026-12-01"));
+		when(apify.fetchGoogleTrends("coding agent swarms")).thenReturn(trend("coding agent swarms", 35));
 
 		worker.refreshIfStale(9L);
 
-		JsonNode stored = lastSavedSettings();
-		assertEquals(35, stored.path("searchInterest").asInt());
-		assertEquals("coding agent swarms", stored.path("searchInterestKeyword").asText());
-		assertFalse(stored.has("searchInterestError"));
+		JsonNode stored = lastSavedSettings().path("titleInterest").path("A");
+		assertEquals(35, stored.path("score").asInt());
+		assertEquals("coding agent swarms", stored.path("keyword").asText());
+		assertFalse(stored.has("error"));
+	}
+
+	private static GoogleTrendsResult trend(String keyword, int latest) {
+		return new GoogleTrendsResult(keyword, 20, latest, 80, "steady", "Jan – Dec", "2026-12-01");
 	}
 
 	private JsonNode lastSavedSettings() throws Exception {
