@@ -27,6 +27,7 @@ import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderProgress;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderRequest;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderResult;
+import com.expnai.relay.features.promote.render.FlipThroughRenderEngine;
 import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
@@ -62,7 +63,7 @@ public class PromoteVideoWorker {
 		AuditUserContext.setCurrentUserId(userId);
 		RelayTrace.step("promote-video start product={} asset={} firstGate={}", productId, assetId, firstVideoGate);
 		try {
-			RenderContext ctx = loadRenderContext(productId, assetId);
+			RenderContext ctx = loadRenderContext(productId, assetId, firstVideoGate);
 			if (ctx == null) {
 				return;
 			}
@@ -96,14 +97,20 @@ public class PromoteVideoWorker {
 		}
 	}
 
-	private RenderContext loadRenderContext(Long productId, Long assetId) {
+	private static final int FLIP_MAX_INTERIOR_PAGES = 8;
+
+	private RenderContext loadRenderContext(Long productId, Long assetId, boolean firstVideoGate) {
 		return transactionTemplate.execute(status -> {
 			RelayProduct product = productRepository.findById(productId).orElse(null);
 			RelayPromoAsset asset = promoAssetRepository.findById(assetId).orElse(null);
 			if (product == null || asset == null || asset.getStatus() != RelayPromoAssetStatus.RUNNING) {
 				return null;
 			}
-			GroundedMedia media = mediaSelector.selectForProduct(productId);
+			boolean isFlipThrough = FlipThroughRenderEngine.ENGINE_ID.equals(
+					renderEngineSelector.engineIdFor(firstVideoGate));
+			GroundedMedia media = isFlipThrough
+					? mediaSelector.selectForProduct(productId, FLIP_MAX_INTERIOR_PAGES)
+					: mediaSelector.selectForProduct(productId);
 			String clipTitle = asset.getTitle() != null && !asset.getTitle().isBlank()
 					? asset.getTitle().trim()
 					: "Product flip-through";

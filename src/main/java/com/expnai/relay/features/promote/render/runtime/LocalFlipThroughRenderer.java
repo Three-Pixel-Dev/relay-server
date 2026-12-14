@@ -1,5 +1,7 @@
 package com.expnai.relay.features.promote.render.runtime;
 
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -7,12 +9,19 @@ import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageOutputStream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,15 +31,17 @@ import org.springframework.stereotype.Component;
 import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.features.product.storage.FileStorageService;
 import com.expnai.relay.features.promote.render.PromoteRenderProperties;
+import com.expnai.relay.features.promote.render.runtime.FlipThroughTimeline.Segment;
+import com.expnai.relay.features.promote.render.runtime.FlipThroughTimeline.Timeline;
 import com.expnai.relay.features.promote.render.runtime.LocalRenderProcessExecutor.ProcessResult;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.PageMedia;
 import com.expnai.relay.features.promote.service.PromoteMediaTokenService;
 
 /**
- * Local FFmpeg-based flip-through renderer for promo Shorts.
- * Renders cover + page images into a 1080x1920 H.264 MP4 with blurred backgrounds,
- * gentle zoom, and slide transitions — no AI, no external API, zero cost.
+ * Local Java2D + FFmpeg flip-through renderer for promo Shorts.
+ * Generates frames in-process using sub-pixel transforms (no jitter),
+ * then encodes with FFmpeg. No AI, no external API, zero cost.
  */
 @Component
 public class LocalFlipThroughRenderer {
@@ -38,12 +49,9 @@ public class LocalFlipThroughRenderer {
 	private static final Logger log = LoggerFactory.getLogger(LocalFlipThroughRenderer.class);
 	private static final int WIDTH = 1080;
 	private static final int HEIGHT = 1920;
-	private static final int FPS = 30;
-	private static final double COVER_DURATION_SEC = 2.5;
-	private static final double PAGE_DURATION_SEC = 2.0;
-	private static final double TRANSITION_DURATION_SEC = 0.4;
-	private static final int MAX_IMAGES = 12;
+	private static final int FPS = FlipThroughTimeline.FPS;
 	private static final long CONCURRENCY_WAIT_SECONDS = 30L;
+	private static final float JPEG_QUALITY = 0.92f;
 
 	private final PromoteRenderProperties properties;
 	private final LocalRenderProcessExecutor processExecutor;
@@ -93,10 +101,23 @@ public class LocalFlipThroughRenderer {
 		Path jobDir = resolveWorkRoot().resolve(jobId).normalize();
 		try {
 			Files.createDirectories(jobDir);
-			int durationSeconds = computeDurationSeconds(imagePaths.size());
-			Path outputMp4 = jobDir.resolve("output.mp4");
 
-			runFfmpegWithRetries(jobId, jobDir, imagePaths, outputMp4);
+			Timeline timeline = FlipThroughTimeline.build(imagePaths.size());
+			int durationSeconds = (int) Math.round(timeline.durationSeconds());
+
+			long frameGenStart = System.currentTimeMillis();
+			Path framesDir = jobDir.resolve("frames");
+			Files.createDirectories(framesDir);
+			generateFrames(imagePaths, timeline, framesDir);
+			long frameGenMs = System.currentTimeMillis() - frameGenStart;
+			log.info("Flip-through frame generation completed for job {}: {} frames in {}ms",
+					jobId, timeline.totalFrames(), frameGenMs);
+
+			Path outputMp4 = jobDir.resolve("output.mp4");
+			long ffmpegStart = System.currentTimeMillis();
+			runFfmpegEncode(jobId, jobDir, framesDir, outputMp4);
+			long ffmpegMs = System.currentTimeMillis() - ffmpegStart;
+			log.info("Flip-through ffmpeg encode completed for job {}: {}ms", jobId, ffmpegMs);
 
 			if (!Files.exists(outputMp4) || Files.size(outputMp4) == 0L) {
 				throw new BusinessRuleException("Flip-through render produced an empty MP4 output.");
@@ -120,119 +141,99 @@ public class LocalFlipThroughRenderer {
 		}
 	}
 
-	public List<String> buildFfmpegCommand(Path jobDir, List<Path> imagePaths, Path outputMp4) {
-		return buildFfmpegCommandInternal(jobDir, imagePaths, outputMp4, true);
-	}
-
+	/** Public for testing: compute duration from timeline. */
 	public int computeDurationSeconds(int imageCount) {
-		if (imageCount <= 0) {
+		if (imageCount < 2) {
 			return 0;
 		}
-		double total = COVER_DURATION_SEC + (imageCount - 1) * PAGE_DURATION_SEC;
-		total -= (imageCount - 1) * TRANSITION_DURATION_SEC;
-		return Math.max(1, (int) Math.round(total));
+		Timeline t = FlipThroughTimeline.build(imageCount);
+		return (int) Math.round(t.durationSeconds());
 	}
 
-	List<String> buildFfmpegCommandInternal(Path jobDir, List<Path> imagePaths, Path outputMp4, boolean useXfade) {
-		List<String> cmd = new ArrayList<>();
-		cmd.add(properties.getFfmpegBin());
-		cmd.add("-y");
+	private void generateFrames(List<Path> imagePaths, Timeline timeline, Path framesDir) throws IOException {
+		PageTurnFrameComposer composer = new PageTurnFrameComposer();
+		int turnFrames = (int) Math.round(FlipThroughTimeline.TURN_SEC * FPS);
 
-		int n = imagePaths.size();
-		for (int i = 0; i < n; i++) {
-			double dur = (i == 0) ? COVER_DURATION_SEC : PAGE_DURATION_SEC;
-			cmd.add("-loop");
-			cmd.add("1");
-			cmd.add("-framerate");
-			cmd.add(String.valueOf(FPS));
-			cmd.add("-t");
-			cmd.add(String.format(Locale.US, "%.2f", dur));
-			cmd.add("-i");
-			cmd.add(imagePaths.get(i).toAbsolutePath().toString());
+		// Load all source images
+		List<BufferedImage> sources = new ArrayList<>();
+		for (Path p : imagePaths) {
+			sources.add(ImageIO.read(p.toFile()));
 		}
 
-		StringBuilder filter = new StringBuilder();
-		for (int i = 0; i < n; i++) {
-			double dur = (i == 0) ? COVER_DURATION_SEC : PAGE_DURATION_SEC;
-			int frames = (int) Math.round(dur * FPS);
-			filter.append(String.format(Locale.US,
-					"[%d:v]split=2[a%d][b%d];",
-					i, i, i));
-			filter.append(String.format(Locale.US,
-					"[a%d]scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,boxblur=20:5,eq=brightness=-0.12[bg%d];",
-					i, WIDTH, HEIGHT, WIDTH, HEIGHT, i));
-			filter.append(String.format(Locale.US,
-					"[b%d]scale=%d:%d:force_original_aspect_ratio=decrease,setsar=1[fg%d];",
-					i, WIDTH - 80, HEIGHT - 80, i));
-			filter.append(String.format(Locale.US,
-					"[bg%d][fg%d]overlay=(W-w)/2:(H-h)/2,zoompan=z='1+0.06*on/%d':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=%dx%d:fps=%d,setsar=1,format=yuv420p[v%d];",
-					i, i, frames, WIDTH, HEIGHT, FPS, i));
+		// Prepare backgrounds and pages (cache all since MAX_IMAGES=9)
+		List<BufferedImage> bgs = new ArrayList<>();
+		List<BufferedImage> pages = new ArrayList<>();
+		for (BufferedImage src : sources) {
+			bgs.add(composer.prepareBackground(src));
+			pages.add(composer.preparePage(src));
 		}
 
-		if (useXfade && n > 1) {
-			double offset = COVER_DURATION_SEC - TRANSITION_DURATION_SEC;
-			if (n == 2) {
-				filter.append(String.format(Locale.US,
-						"[v0][v1]xfade=transition=slideleft:duration=%.2f:offset=%.2f,format=yuv420p[out]",
-						TRANSITION_DURATION_SEC, offset));
+		ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+		ImageWriteParam writeParam = writer.getDefaultWriteParam();
+		writeParam.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+		writeParam.setCompressionQuality(JPEG_QUALITY);
+
+		int frameIdx = 0;
+		List<Segment> segments = timeline.segments();
+		for (int s = 0; s < segments.size(); s++) {
+			Segment seg = segments.get(s);
+			BufferedImage bg = bgs.get(seg.imageIndex());
+			BufferedImage page = pages.get(seg.imageIndex());
+
+			// Hold frames
+			for (int f = 0; f < seg.holdFrames(); f++) {
+				double progress = seg.holdFrames() > 1 ? (double) f / (seg.holdFrames() - 1) : 1.0;
+				BufferedImage frame = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
+				Graphics2D g = frame.createGraphics();
+				composer.renderHoldFrame(g, bg, page, progress);
+				g.dispose();
+				writeFrame(writer, writeParam, frame, framesDir, frameIdx++);
 			}
-			else {
-				filter.append(String.format(Locale.US,
-						"[v0][v1]xfade=transition=slideleft:duration=%.2f:offset=%.2f[x01];",
-						TRANSITION_DURATION_SEC, offset));
-				double runningDur = COVER_DURATION_SEC + PAGE_DURATION_SEC - TRANSITION_DURATION_SEC;
-				for (int i = 2; i < n; i++) {
-					String prev = "x" + (i - 2) + (i - 1);
-					String label = (i == n - 1) ? "out" : "x" + (i - 1) + i;
-					double off = runningDur - TRANSITION_DURATION_SEC;
-					if (i == n - 1) {
-						filter.append(String.format(Locale.US,
-								"[%s][v%d]xfade=transition=slideleft:duration=%.2f:offset=%.2f,format=yuv420p[%s]",
-								prev, i, TRANSITION_DURATION_SEC, off, label));
-					}
-					else {
-						filter.append(String.format(Locale.US,
-								"[%s][v%d]xfade=transition=slideleft:duration=%.2f:offset=%.2f[%s];",
-								prev, i, TRANSITION_DURATION_SEC, off, label));
-					}
-					runningDur += PAGE_DURATION_SEC - TRANSITION_DURATION_SEC;
+
+			// Turn frames (except after last segment)
+			if (s < segments.size() - 1) {
+				Segment nextSeg = segments.get(s + 1);
+				BufferedImage nextBg = bgs.get(nextSeg.imageIndex());
+				BufferedImage nextPage = pages.get(nextSeg.imageIndex());
+				for (int f = 0; f < turnFrames; f++) {
+					double p = (double) f / (turnFrames - 1);
+					BufferedImage frame = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
+					Graphics2D g = frame.createGraphics();
+					composer.renderTurnFrame(g, bg, nextBg, page, nextPage, p);
+					g.dispose();
+					writeFrame(writer, writeParam, frame, framesDir, frameIdx++);
 				}
 			}
 		}
-		else {
-			for (int i = 0; i < n; i++) {
-				filter.append("[v").append(i).append("]");
-			}
-			filter.append("concat=n=").append(n).append(":v=1:a=0,format=yuv420p[out]");
-		}
-
-		cmd.add("-filter_complex");
-		cmd.add(filter.toString());
-		cmd.add("-map");
-		cmd.add("[out]");
-		cmd.add("-c:v");
-		cmd.add("libx264");
-		cmd.add("-pix_fmt");
-		cmd.add("yuv420p");
-		cmd.add("-preset");
-		cmd.add("veryfast");
-		cmd.add("-crf");
-		cmd.add("23");
-		cmd.add("-movflags");
-		cmd.add("+faststart");
-		cmd.add("-an");
-		cmd.add(outputMp4.toAbsolutePath().toString());
-		return cmd;
+		writer.dispose();
 	}
 
-	private void runFfmpegWithRetries(String jobId, Path jobDir, List<Path> imagePaths, Path outputMp4) {
+	private static void writeFrame(ImageWriter writer, ImageWriteParam param, BufferedImage frame,
+			Path framesDir, int idx) throws IOException {
+		Path framePath = framesDir.resolve(String.format(Locale.US, "f_%05d.jpg", idx));
+		try (ImageOutputStream ios = ImageIO.createImageOutputStream(framePath.toFile())) {
+			writer.setOutput(ios);
+			writer.write(null, new IIOImage(frame, null, null), param);
+		}
+	}
+
+	private void runFfmpegEncode(String jobId, Path jobDir, Path framesDir, Path outputMp4) {
 		int maxAttempts = properties.getCinematicMaxAttempts();
 		Duration timeout = Duration.ofSeconds(properties.getCinematicTimeoutSeconds());
 		BusinessRuleException lastFailure = null;
 
 		for (int attempt = 1; attempt <= maxAttempts; attempt++) {
-			boolean useXfade = (attempt == 1);
-			List<String> cmd = buildFfmpegCommandInternal(jobDir, imagePaths, outputMp4, useXfade);
+			List<String> cmd = List.of(
+					properties.getFfmpegBin(), "-y",
+					"-framerate", String.valueOf(FPS),
+					"-i", framesDir.resolve("f_%05d.jpg").toAbsolutePath().toString(),
+					"-c:v", "libx264",
+					"-pix_fmt", "yuv420p",
+					"-preset", "veryfast",
+					"-crf", "20",
+					"-movflags", "+faststart",
+					"-an",
+					outputMp4.toAbsolutePath().toString());
 			try {
 				ProcessResult result = processExecutor.execute(cmd, jobDir, timeout);
 				if (result.succeeded()) {
@@ -241,12 +242,12 @@ public class LocalFlipThroughRenderer {
 				lastFailure = new BusinessRuleException(
 						"Flip-through render failed (ffmpeg exit " + result.exitCode() + "): "
 								+ (result.stderr() == null || result.stderr().isBlank() ? "no details" : result.stderr()));
-				log.warn("Flip-through render attempt {}/{} failed for job {}: exit={}",
+				log.warn("Flip-through ffmpeg attempt {}/{} failed for job {}: exit={}",
 						attempt, maxAttempts, jobId, result.exitCode());
 			}
 			catch (BusinessRuleException ex) {
 				lastFailure = ex;
-				log.warn("Flip-through render attempt {}/{} failed for job {}: {}",
+				log.warn("Flip-through ffmpeg attempt {}/{} failed for job {}: {}",
 						attempt, maxAttempts, jobId, ex.getMessage());
 			}
 		}
@@ -263,7 +264,7 @@ public class LocalFlipThroughRenderer {
 		}
 		if (media.pages() != null) {
 			for (PageMedia page : media.pages()) {
-				if (paths.size() >= MAX_IMAGES) {
+				if (paths.size() >= FlipThroughTimeline.MAX_IMAGES) {
 					break;
 				}
 				String key = page.graphicStorageKey();

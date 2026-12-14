@@ -94,6 +94,14 @@ public class PromoteMediaSelector {
 	 * Throws {@link BusinessRuleException} if required source media or {@code relay.public-api-url} is missing.
 	 */
 	public GroundedMedia selectForProduct(Long productId) {
+		return selectForProduct(productId, TARGET_INTERIOR_PAGES);
+	}
+
+	/**
+	 * Overload allowing callers to request a different number of interior pages
+	 * (e.g. flip-through renderer uses 8 for longer videos).
+	 */
+	public GroundedMedia selectForProduct(Long productId, int maxInteriorPages) {
 		RelayProduct product = productRepository.findById(productId)
 				.orElseThrow(() -> new BusinessRuleException("Product not found for promo media grounding."));
 		String baseHttpsUrl = requireHttpsPublicApiUrl();
@@ -134,7 +142,7 @@ public class PromoteMediaSelector {
 							+ "Complete the manuscript in Build first.");
 		}
 
-		List<RelaySection> picked = pickRepresentativeSections(usableSections, TARGET_INTERIOR_PAGES);
+		List<RelaySection> picked = pickRepresentativeSections(usableSections, maxInteriorPages);
 		List<PageMedia> pages = new ArrayList<>();
 		for (RelaySection section : picked) {
 			Long sectionId = section.getId();
@@ -261,20 +269,36 @@ public class PromoteMediaSelector {
 		}
 	}
 
-	static List<RelaySection> pickRepresentativeSections(List<RelaySection> sections, int count) {
+	public static List<RelaySection> pickRepresentativeSections(List<RelaySection> sections, int count) {
 		if (sections.size() <= count) {
 			return sections;
 		}
-		List<RelaySection> picked = new ArrayList<>(count);
-		int lastIdx = sections.size() - 1;
-		int midIdx = lastIdx / 2;
-		picked.add(sections.get(0));
-		if (count >= 2) {
-			picked.add(sections.get(midIdx));
+		if (count <= 3) {
+			List<RelaySection> picked = new ArrayList<>(count);
+			int lastIdx = sections.size() - 1;
+			int midIdx = lastIdx / 2;
+			picked.add(sections.get(0));
+			if (count >= 2) {
+				picked.add(sections.get(midIdx));
+			}
+			if (count >= 3) {
+				int thirdIdx = lastIdx > midIdx ? lastIdx : Math.min(2, lastIdx);
+				picked.add(sections.get(thirdIdx));
+			}
+			return picked;
 		}
-		if (count >= 3) {
-			int thirdIdx = lastIdx > midIdx ? lastIdx : Math.min(2, lastIdx);
-			picked.add(sections.get(thirdIdx));
+		// count > 3: evenly spaced indices including first and last, deduped in order.
+		List<Integer> indices = new ArrayList<>(count);
+		int size = sections.size();
+		for (int i = 0; i < count; i++) {
+			int idx = (int) Math.round((double) i * (size - 1) / (count - 1));
+			if (indices.isEmpty() || indices.get(indices.size() - 1) != idx) {
+				indices.add(idx);
+			}
+		}
+		List<RelaySection> picked = new ArrayList<>(indices.size());
+		for (int idx : indices) {
+			picked.add(sections.get(idx));
 		}
 		return picked;
 	}

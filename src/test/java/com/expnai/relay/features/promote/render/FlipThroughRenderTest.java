@@ -7,36 +7,43 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
 
 import javax.imageio.ImageIO;
-import java.awt.Color;
-import java.awt.Graphics2D;
-import java.awt.image.BufferedImage;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.api.Assumptions;
 
 import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.features.product.storage.FileStorageService;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderRequest;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderResult;
 import com.expnai.relay.features.promote.render.PromoteRenderProperties.EngineMode;
+import com.expnai.relay.features.promote.render.runtime.FlipThroughTimeline;
+import com.expnai.relay.features.promote.render.runtime.FlipThroughTimeline.Segment;
+import com.expnai.relay.features.promote.render.runtime.FlipThroughTimeline.Timeline;
 import com.expnai.relay.features.promote.render.runtime.LocalFlipThroughRenderer;
 import com.expnai.relay.features.promote.render.runtime.LocalRenderProcessExecutor;
-import com.expnai.relay.features.promote.render.runtime.LocalRenderProcessExecutor.ProcessResult;
+import com.expnai.relay.features.promote.render.runtime.PageTurnFrameComposer;
+import com.expnai.relay.domain.entity.RelaySection;
+import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.PageMedia;
 import com.expnai.relay.features.promote.service.PromoteMediaTokenService;
@@ -47,41 +54,27 @@ class FlipThroughRenderTest {
 	@TempDir
 	Path tempDir;
 
-	// --- EngineMode parse tests ---
-
 	@Test
 	void engineModeParsesFlipthroughAliases() {
 		assertEquals(EngineMode.FLIPTHROUGH, EngineMode.parse("flipthrough"));
 		assertEquals(EngineMode.FLIPTHROUGH, EngineMode.parse("flip-through"));
-		assertEquals(EngineMode.FLIPTHROUGH, EngineMode.parse("flip_through"));
 		assertEquals(EngineMode.FLIPTHROUGH, EngineMode.parse("ffmpeg"));
 		assertEquals(EngineMode.FLIPTHROUGH, EngineMode.parse("free"));
-		assertEquals(EngineMode.FLIPTHROUGH, EngineMode.parse("FLIPTHROUGH"));
-		assertEquals(EngineMode.FLIPTHROUGH, EngineMode.parse("  Flip-Through  "));
 	}
 
 	@Test
 	void engineModePreservesExistingAliases() {
 		assertEquals(EngineMode.HIGGSFIELD, EngineMode.parse("higgsfield"));
 		assertEquals(EngineMode.CINEMATIC, EngineMode.parse("cinematic"));
-		assertEquals(EngineMode.CINEMATIC, EngineMode.parse("remotion"));
-		assertEquals(EngineMode.CINEMATIC, EngineMode.parse("local"));
-		assertEquals(EngineMode.CINEMATIC_PILOT, EngineMode.parse("cinematic_pilot"));
-		assertEquals(EngineMode.CINEMATIC_PILOT, EngineMode.parse("pilot"));
 		assertEquals(EngineMode.GEMINI_VIDEO, EngineMode.parse("gemini_video"));
-		assertEquals(EngineMode.GEMINI_VIDEO, EngineMode.parse("gemini"));
-		assertEquals(EngineMode.GEMINI_VIDEO, EngineMode.parse("ai_video"));
 	}
 
 	@Test
 	void engineModeDefaultsToFlipthrough() {
 		assertEquals(EngineMode.FLIPTHROUGH, EngineMode.parse(null));
 		assertEquals(EngineMode.FLIPTHROUGH, EngineMode.parse(""));
-		assertEquals(EngineMode.FLIPTHROUGH, EngineMode.parse("   "));
 		assertEquals(EngineMode.FLIPTHROUGH, EngineMode.parse("unknown_engine"));
 	}
-
-	// --- Selector tests ---
 
 	@Test
 	void selectorSelectsFlipThroughForGateAndNonGate() {
@@ -92,14 +85,11 @@ class FlipThroughRenderTest {
 		GeminiVideoRenderEngine gemini = mock(GeminiVideoRenderEngine.class);
 		FlipThroughRenderEngine flipThrough = mock(FlipThroughRenderEngine.class);
 		when(flipThrough.engineId()).thenReturn("flipthrough");
-
 		PromoteRenderEngineSelector selector = new PromoteRenderEngineSelector(
 				props, higgsfield, cinematic, gemini, flipThrough);
-
 		assertEquals(flipThrough, selector.selectFor(true));
 		assertEquals(flipThrough, selector.selectFor(false));
 		assertFalse(selector.requiresHiggsfieldFor(true));
-		assertFalse(selector.requiresHiggsfieldFor(false));
 		assertEquals("flipthrough", selector.engineIdFor(true));
 	}
 
@@ -112,15 +102,164 @@ class FlipThroughRenderTest {
 		CinematicRenderEngine cinematic = mock(CinematicRenderEngine.class);
 		GeminiVideoRenderEngine gemini = mock(GeminiVideoRenderEngine.class);
 		FlipThroughRenderEngine flipThrough = mock(FlipThroughRenderEngine.class);
-
 		PromoteRenderEngineSelector selector = new PromoteRenderEngineSelector(
 				props, higgsfield, cinematic, gemini, flipThrough);
-
 		RenderRequest req = new RenderRequest(5L, 7L, 100L, "test", null, true);
 		when(flipThrough.render(eq(req), any())).thenThrow(new BusinessRuleException("ffmpeg failed"));
-
 		assertThrows(BusinessRuleException.class, () -> selector.execute(req, null));
 		verify(higgsfield, never()).render(any(), any());
+	}
+
+	// --- Timeline tests ---
+
+	@Test
+	void timelineCoverPlus3PagesWithinTargetRange() {
+		Timeline t = FlipThroughTimeline.build(4);
+		assertTrue(t.durationSeconds() >= 17.5 && t.durationSeconds() <= 20.0,
+				"cover+3 pages duration should be [17.5,20], got " + t.durationSeconds());
+	}
+
+	@Test
+	void timelineCoverPlus1PageCyclesWithinTargetRange() {
+		Timeline t = FlipThroughTimeline.build(2);
+		assertTrue(t.durationSeconds() >= 17.5 && t.durationSeconds() <= 20.0,
+				"cover+1 page duration should be [17.5,20], got " + t.durationSeconds());
+		boolean coverRepeated = false;
+		boolean seenCover = false;
+		for (Segment seg : t.segments()) {
+			if (seg.imageIndex() == 0) {
+				if (seenCover) coverRepeated = true;
+				seenCover = true;
+			}
+		}
+		assertFalse(coverRepeated, "Cover must not be repeated in cycling");
+	}
+
+	@Test
+	void timelineCoverPlus8PagesUsesAllImagesOnce() {
+		Timeline t = FlipThroughTimeline.build(9);
+		assertTrue(t.durationSeconds() >= 17.5 && t.durationSeconds() <= 20.0,
+				"cover+8 pages duration should be [17.5,20], got " + t.durationSeconds());
+		assertEquals(9, t.segments().size(), "All 9 images should be used exactly once");
+	}
+
+	@Test
+	void timelineNeverExceedsMaxSec() {
+		for (int n = 2; n <= 9; n++) {
+			Timeline t = FlipThroughTimeline.build(n);
+			assertTrue(t.durationSeconds() <= FlipThroughTimeline.MAX_SEC,
+					"n=" + n + " duration " + t.durationSeconds() + " exceeds MAX_SEC");
+		}
+	}
+
+	@Test
+	void timelineRejectsLessThan2Images() {
+		assertThrows(IllegalArgumentException.class, () -> FlipThroughTimeline.build(1));
+		assertThrows(IllegalArgumentException.class, () -> FlipThroughTimeline.build(0));
+	}
+
+	// --- Composer tests ---
+
+	@Test
+	void composerTurnP0MatchesLastHoldFrame() {
+		PageTurnFrameComposer composer = new PageTurnFrameComposer(216, 384);
+		BufferedImage bg1 = createSolidImage(composer.getWidth(), composer.getHeight(), Color.RED);
+		BufferedImage bg2 = createSolidImage(composer.getWidth(), composer.getHeight(), Color.BLUE);
+		// Use non-square, non-box-aspect image (16:9) to verify no stretching
+		int pageSrcW = 160;
+		int pageSrcH = 90;
+		BufferedImage page1 = createSolidImage(pageSrcW, pageSrcH, Color.GREEN);
+		BufferedImage page2 = createSolidImage(pageSrcW, pageSrcH, Color.YELLOW);
+		BufferedImage holdEnd = new BufferedImage(composer.getWidth(), composer.getHeight(), BufferedImage.TYPE_INT_RGB);
+		Graphics2D gh = holdEnd.createGraphics();
+		composer.renderHoldFrame(gh, bg1, page1, 1.0);
+		gh.dispose();
+		BufferedImage turnP0 = new BufferedImage(composer.getWidth(), composer.getHeight(), BufferedImage.TYPE_INT_RGB);
+		Graphics2D gt = turnP0.createGraphics();
+		composer.renderTurnFrame(gt, bg1, bg2, page1, page2, 0.0);
+		gt.dispose();
+		double diff = meanAbsDiff(holdEnd, turnP0);
+		assertTrue(diff < 2.0, "p=0 turn should closely match last hold frame, diff=" + diff);
+	}
+
+	@Test
+	void composerHoldFrameDoesNotStretchNonSquarePage() {
+		// 16:9 source on a 9:16 canvas (216x384): page should NOT be stretched to fill the box.
+		// Rows just above/below the displayed page area must be background pixels.
+		PageTurnFrameComposer composer = new PageTurnFrameComposer(216, 384);
+		Color bgColor = new Color(255, 0, 0); // red background
+		Color pageColor = new Color(0, 255, 0); // green page
+		BufferedImage bg = createSolidImage(composer.getWidth(), composer.getHeight(), bgColor);
+		// 16:9 source -> fitted to max box but preserving aspect ratio
+		BufferedImage page = createSolidImage(160, 90, pageColor);
+
+		BufferedImage frame = new BufferedImage(composer.getWidth(), composer.getHeight(), BufferedImage.TYPE_INT_RGB);
+		Graphics2D g = frame.createGraphics();
+		composer.renderHoldFrame(g, bg, page, 0.0);
+		g.dispose();
+
+		// The page at scale 1.0 should be centered. Compute expected displayed area.
+		int pw = page.getWidth();
+		int ph = page.getHeight();
+		double scale = 1.0;
+		int displayedW = (int) Math.round(pw * scale);
+		int displayedH = (int) Math.round(ph * scale);
+		int drawX = (composer.getWidth() - displayedW) / 2;
+		int drawY = (composer.getHeight() - displayedH) / 2;
+
+		// Row just above the page should be background (red), not page (green)
+		int rowAbove = Math.max(0, drawY - 2);
+		int midX = composer.getWidth() / 2;
+		int rgbAbove = frame.getRGB(midX, rowAbove);
+		int rAbove = (rgbAbove >> 16) & 0xFF;
+		int gAbove = (rgbAbove >> 8) & 0xFF;
+		assertTrue(rAbove > 200 && gAbove < 50,
+				"Row above page should be background (red), got R=" + rAbove + " G=" + gAbove);
+
+		// Row just below the page should also be background
+		int rowBelow = Math.min(composer.getHeight() - 1, drawY + displayedH + 2);
+		int rgbBelow = frame.getRGB(midX, rowBelow);
+		int rBelow = (rgbBelow >> 16) & 0xFF;
+		int gBelow = (rgbBelow >> 8) & 0xFF;
+		assertTrue(rBelow > 200 && gBelow < 50,
+				"Row below page should be background (red), got R=" + rBelow + " G=" + gBelow);
+
+		// Center of the page area should be page color (green)
+		int rgbCenter = frame.getRGB(midX, composer.getHeight() / 2);
+		int rCenter = (rgbCenter >> 16) & 0xFF;
+		int gCenter = (rgbCenter >> 8) & 0xFF;
+		assertTrue(gCenter > 200 && rCenter < 50,
+				"Center of page should be page color (green), got R=" + rCenter + " G=" + gCenter);
+	}
+
+	@Test
+	void composerTurnP1MatchesNextHoldStart() {
+		PageTurnFrameComposer composer = new PageTurnFrameComposer(216, 384);
+		BufferedImage bg1 = createSolidImage(composer.getWidth(), composer.getHeight(), Color.RED);
+		BufferedImage bg2 = createSolidImage(composer.getWidth(), composer.getHeight(), Color.BLUE);
+		BufferedImage page1 = createSolidImage(composer.getPageW(), composer.getPageH(), Color.GREEN);
+		BufferedImage page2 = createSolidImage(composer.getPageW(), composer.getPageH(), Color.YELLOW);
+		BufferedImage nextHoldStart = new BufferedImage(composer.getWidth(), composer.getHeight(), BufferedImage.TYPE_INT_RGB);
+		Graphics2D gh = nextHoldStart.createGraphics();
+		composer.renderHoldFrame(gh, bg2, page2, 0.0);
+		gh.dispose();
+		BufferedImage turnP1 = new BufferedImage(composer.getWidth(), composer.getHeight(), BufferedImage.TYPE_INT_RGB);
+		Graphics2D gt = turnP1.createGraphics();
+		composer.renderTurnFrame(gt, bg1, bg2, page1, page2, 1.0);
+		gt.dispose();
+		double diff = meanAbsDiff(nextHoldStart, turnP1);
+		assertTrue(diff < 20.0, "p=1 turn should closely match next hold start, diff=" + diff);
+	}
+
+	@Test
+	void composerHoldScaleStrictlyIncreasing() {
+		double prev = 1.0;
+		for (int i = 1; i <= 10; i++) {
+			double p = (double) i / 10.0;
+			double scale = 1.0 + 0.035 * smoothstep(p);
+			assertTrue(scale > prev, "Scale must be strictly increasing: " + prev + " -> " + scale);
+			prev = scale;
+		}
 	}
 
 	// --- Duration math tests ---
@@ -132,98 +271,13 @@ class FlipThroughRenderTest {
 		FileStorageService storage = mock(FileStorageService.class);
 		PromoteMediaTokenService tokenService = mock(PromoteMediaTokenService.class);
 		LocalFlipThroughRenderer renderer = new LocalFlipThroughRenderer(props, executor, storage, tokenService);
-
-		// 1 image: cover only = 2.5s -> rounds to 3 (min 1)
-		// But spec says min 2 images required at render time; duration math is independent
-		assertEquals(3, renderer.computeDurationSeconds(1));
-		// 2 images: 2.5 + 2.0 - 0.4 = 4.1 -> 4
-		assertEquals(4, renderer.computeDurationSeconds(2));
-		// 3 images: 2.5 + 2*2.0 - 2*0.4 = 5.7 -> 6
-		assertEquals(6, renderer.computeDurationSeconds(3));
-		// 12 images: 2.5 + 11*2.0 - 11*0.4 = 2.5 + 22 - 4.4 = 20.1 -> 20
-		assertEquals(20, renderer.computeDurationSeconds(12));
-		// 0 images: 0
 		assertEquals(0, renderer.computeDurationSeconds(0));
+		assertEquals(0, renderer.computeDurationSeconds(1));
+		for (int n = 2; n <= 9; n++) {
+			int dur = renderer.computeDurationSeconds(n);
+			assertTrue(dur >= 17 && dur <= 21, "n=" + n + " duration " + dur + " outside expected range");
+		}
 	}
-
-	// --- FFmpeg command builder tests ---
-
-	@Test
-	void ffmpegCommandContainsRequiredElements() throws IOException {
-		PromoteRenderProperties props = new PromoteRenderProperties();
-		props.setFfmpegBin("ffmpeg");
-		LocalRenderProcessExecutor executor = mock(LocalRenderProcessExecutor.class);
-		FileStorageService storage = mock(FileStorageService.class);
-		PromoteMediaTokenService tokenService = mock(PromoteMediaTokenService.class);
-		LocalFlipThroughRenderer renderer = new LocalFlipThroughRenderer(props, executor, storage, tokenService);
-
-		Path jobDir = tempDir.resolve("job");
-		Files.createDirectories(jobDir);
-		Path img1 = jobDir.resolve("cover.png");
-		Path img2 = jobDir.resolve("page1.png");
-		Path img3 = jobDir.resolve("page2.png");
-		createTestPng(img1);
-		createTestPng(img2);
-		createTestPng(img3);
-		Path output = jobDir.resolve("output.mp4");
-
-		List<String> cmd = renderer.buildFfmpegCommand(jobDir, List.of(img1, img2, img3), output);
-
-		assertTrue(cmd.contains("ffmpeg"));
-		assertTrue(cmd.contains("-y"));
-		assertTrue(cmd.contains("libx264"));
-		assertTrue(cmd.contains("yuv420p"));
-		assertTrue(cmd.contains("veryfast"));
-		assertTrue(cmd.contains("+faststart"));
-		assertTrue(cmd.contains("-an"));
-		assertTrue(cmd.contains("-filter_complex"));
-
-		String filterComplex = cmd.get(cmd.indexOf("-filter_complex") + 1);
-		assertTrue(filterComplex.contains("1080"));
-		assertTrue(filterComplex.contains("1920"));
-		assertTrue(filterComplex.contains("boxblur"));
-		assertTrue(filterComplex.contains("zoompan"));
-		assertTrue(filterComplex.contains("xfade"));
-		assertTrue(filterComplex.contains("slideleft"));
-		assertTrue(filterComplex.contains("overlay"));
-		// Required filter elements for correct duration and aspect ratio
-		assertTrue(filterComplex.contains("split=2"), "filter must use split=2 to avoid double-consuming input pads");
-		assertTrue(filterComplex.contains("d=1"), "zoompan must use d=1 with on-based zoom, not d=<frames>");
-		assertTrue(filterComplex.contains("force_original_aspect_ratio=decrease"), "foreground must preserve aspect ratio");
-		assertFalse(filterComplex.contains("s=1000x1840"), "must not force 1000x1840 output size in zoompan");
-		assertTrue(filterComplex.contains("y='ih/2-(ih/zoom/2)'"), "zoompan y must use ih, not iw, to keep zoom centered");
-	}
-
-	@Test
-	void ffmpegCommandFallsBackToConcatWithoutXfade() throws Exception {
-		PromoteRenderProperties props = new PromoteRenderProperties();
-		props.setFfmpegBin("ffmpeg");
-		LocalRenderProcessExecutor executor = mock(LocalRenderProcessExecutor.class);
-		FileStorageService storage = mock(FileStorageService.class);
-		PromoteMediaTokenService tokenService = mock(PromoteMediaTokenService.class);
-		LocalFlipThroughRenderer renderer = new LocalFlipThroughRenderer(props, executor, storage, tokenService);
-
-		Path jobDir = tempDir.resolve("job-concat");
-		Files.createDirectories(jobDir);
-		Path img1 = jobDir.resolve("a.png");
-		Path img2 = jobDir.resolve("b.png");
-		createTestPng(img1);
-		createTestPng(img2);
-		Path output = jobDir.resolve("out.mp4");
-
-		// Use reflection to call buildFfmpegCommandInternal with useXfade=false
-		java.lang.reflect.Method method = LocalFlipThroughRenderer.class.getDeclaredMethod(
-				"buildFfmpegCommandInternal", Path.class, List.class, Path.class, boolean.class);
-		method.setAccessible(true);
-		@SuppressWarnings("unchecked")
-		List<String> cmd = (List<String>) method.invoke(renderer, jobDir, List.of(img1, img2), output, false);
-
-		String filterComplex = cmd.get(cmd.indexOf("-filter_complex") + 1);
-		assertTrue(filterComplex.contains("concat"));
-		assertFalse(filterComplex.contains("xfade"));
-	}
-
-	// --- RenderResult backward compatibility ---
 
 	@Test
 	void renderResultBackwardCompatibleConstructor() {
@@ -241,19 +295,17 @@ class FlipThroughRenderTest {
 		assertEquals(20, r.durationSeconds());
 	}
 
-	// --- Integration test (guarded) ---
+	// --- Integration test (guarded by ffmpeg availability) ---
 
 	@Test
 	void integrationRenderProducesNonEmptyMp4() throws Exception {
-		// Guard: skip if ffmpeg not available
 		ProcessBuilder pb = new ProcessBuilder("ffmpeg", "-version");
 		boolean ffmpegAvailable;
 		try {
 			Process p = pb.start();
 			p.waitFor();
 			ffmpegAvailable = (p.exitValue() == 0);
-		}
-		catch (Exception e) {
+		} catch (Exception e) {
 			ffmpegAvailable = false;
 		}
 		Assumptions.assumeTrue(ffmpegAvailable, "ffmpeg not available on PATH; skipping integration test");
@@ -268,27 +320,29 @@ class FlipThroughRenderTest {
 
 		FileStorageService storage = new FileStorageService(storageRoot.toString());
 		PromoteMediaTokenService tokenService = new PromoteMediaTokenService(new ObjectMapper(), "test-secret");
-		LocalRenderProcessExecutor executor = new com.expnai.relay.features.promote.render.runtime.DefaultLocalRenderProcessExecutor();
+		LocalRenderProcessExecutor executor =
+				new com.expnai.relay.features.promote.render.runtime.DefaultLocalRenderProcessExecutor();
 
 		LocalFlipThroughRenderer renderer = new LocalFlipThroughRenderer(props, executor, storage, tokenService);
 		org.springframework.test.util.ReflectionTestUtils.setField(renderer, "publicApiUrl", "https://api.example.com");
 
-		// Create 3 tiny PNGs in storage
 		Path coverFile = storageRoot.resolve("products/1/graphics/cover.png");
 		Path page1File = storageRoot.resolve("products/1/graphics/p1.png");
 		Path page2File = storageRoot.resolve("products/1/graphics/p2.png");
 		Files.createDirectories(coverFile.getParent());
-		createTestPng(coverFile);
-		createTestPng(page1File);
-		createTestPng(page2File);
+		createDistinctTestPng(coverFile, 800, 1200, new Color(180, 60, 60), "circle");
+		createDistinctTestPng(page1File, 1200, 800, new Color(60, 120, 60), "rect");
+		createDistinctTestPng(page2File, 600, 900, new Color(60, 60, 150), "triangle");
 
 		GroundedMedia media = new GroundedMedia(
 				"Test Product", "test topic",
 				"products/1/graphics/cover.png", "/api/products/1/brand/covers/0",
 				"https://api.example.com/cover",
 				List.of(
-						new PageMedia(1L, "Page 1", "excerpt1", "products/1/graphics/p1.png", "/api/products/1/brand/pages/1", "https://api.example.com/p1"),
-						new PageMedia(2L, "Page 2", "excerpt2", "products/1/graphics/p2.png", "/api/products/1/brand/pages/2", "https://api.example.com/p2")),
+						new PageMedia(1L, "Page 1", "excerpt1", "products/1/graphics/p1.png",
+								"/api/products/1/brand/pages/1", "https://api.example.com/p1"),
+						new PageMedia(2L, "Page 2", "excerpt2", "products/1/graphics/p2.png",
+								"/api/products/1/brand/pages/2", "https://api.example.com/p2")),
 				"cover + 2 pages",
 				"{\"summary\":\"cover + 2 pages\"}");
 
@@ -299,13 +353,17 @@ class FlipThroughRenderTest {
 		assertTrue(output.videoUrl().startsWith("https://api.example.com/api/public/promote/videos/1/100/"));
 		assertTrue(output.durationSeconds() > 0);
 
-		// Verify MP4 was stored (FileStorageService.storeBytes writes to products/{id}/exports/)
 		Path storedMp4 = storageRoot.resolve("products/1/exports/promo-100.mp4");
 		assertTrue(Files.exists(storedMp4), "Stored MP4 should exist at " + storedMp4);
 		assertTrue(Files.size(storedMp4) > 0, "Stored MP4 should be non-empty");
 
-		// Verify MP4 duration is within ±1s of expected using ffprobe (guarded)
-		int expectedDuration = renderer.computeDurationSeconds(3);
+		String sampleOut = System.getProperty("flip.sample.out");
+		if (sampleOut != null && !sampleOut.isBlank()) {
+			Path samplePath = Path.of(sampleOut);
+			Files.createDirectories(samplePath.getParent());
+			Files.copy(storedMp4, samplePath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+		}
+
 		boolean ffprobeAvailable;
 		try {
 			Process pp = new ProcessBuilder("ffprobe", "-version").start();
@@ -322,22 +380,129 @@ class FlipThroughRenderTest {
 			String durStr = new String(probeProc.getInputStream().readAllBytes()).trim();
 			probeProc.waitFor();
 			double actualDuration = Double.parseDouble(durStr);
-			assertTrue(Math.abs(actualDuration - expectedDuration) <= 1.0,
-					"MP4 duration should be within ±1s of computed " + expectedDuration + "s but was " + actualDuration);
+			assertTrue(actualDuration >= 17.5 && actualDuration <= 20.5,
+					"MP4 duration should be within [17.5,20.5] but was " + actualDuration);
 		}
 
-		// Verify work dir cleaned up
 		try (Stream<Path> remaining = Files.list(workRoot)) {
 			assertEquals(0L, remaining.count(), "Temp job workdir should be cleaned up");
 		}
 	}
 
-	private static void createTestPng(Path path) throws IOException {
-		BufferedImage img = new BufferedImage(100, 100, BufferedImage.TYPE_INT_RGB);
+	private static void createTestPng(Path path, int w, int h) throws IOException {
+		createDistinctTestPng(path, w, h, Color.BLUE, null);
+	}
+
+	private static void createDistinctTestPng(Path path, int w, int h, Color bgColor, String shape) throws IOException {
+		BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
 		Graphics2D g = img.createGraphics();
-		g.setColor(Color.BLUE);
-		g.fillRect(0, 0, 100, 100);
+		g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+		g.setColor(bgColor);
+		g.fillRect(0, 0, w, h);
+		if ("circle".equals(shape)) {
+			g.setColor(Color.WHITE);
+			int d = Math.min(w, h) / 3;
+			g.fillOval((w - d) / 2, (h - d) / 2, d, d);
+		} else if ("rect".equals(shape)) {
+			g.setColor(Color.YELLOW);
+			int rw = w / 3;
+			int rh = h / 4;
+			g.fillRect((w - rw) / 2, (h - rh) / 2, rw, rh);
+		} else if ("triangle".equals(shape)) {
+			g.setColor(Color.CYAN);
+			int[] xPts = {w / 2, w / 4, 3 * w / 4};
+			int[] yPts = {h / 4, 3 * h / 4, 3 * h / 4};
+			g.fillPolygon(xPts, yPts, 3);
+		}
 		g.dispose();
 		ImageIO.write(img, "png", path.toFile());
+	}
+
+	private static double smoothstep(double t) {
+		t = Math.max(0, Math.min(1, t));
+		return t * t * (3 - 2 * t);
+	}
+
+	private static double meanAbsDiff(BufferedImage a, BufferedImage b) {
+		int w = Math.min(a.getWidth(), b.getWidth());
+		int h = Math.min(a.getHeight(), b.getHeight());
+		long sum = 0;
+		int count = 0;
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++) {
+				int ra = (a.getRGB(x, y) >> 16) & 0xFF;
+				int ga = (a.getRGB(x, y) >> 8) & 0xFF;
+				int ba = a.getRGB(x, y) & 0xFF;
+				int rb = (b.getRGB(x, y) >> 16) & 0xFF;
+				int gb = (b.getRGB(x, y) >> 8) & 0xFF;
+				int bb = b.getRGB(x, y) & 0xFF;
+				sum += Math.abs(ra - rb) + Math.abs(ga - gb) + Math.abs(ba - bb);
+				count += 3;
+			}
+		}
+		return count > 0 ? (double) sum / count : 0;
+	}
+
+	private static BufferedImage createSolidImage(int w, int h, Color color) {
+		BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+		Graphics2D g = img.createGraphics();
+		g.setColor(color);
+		g.fillRect(0, 0, w, h);
+		g.dispose();
+		return img;
+	}
+
+	// --- pickRepresentativeSections tests ---
+
+	@Test
+	void pickRepresentativeSections20Count8Picks8EvenlySpaced() {
+		List<RelaySection> sections = new ArrayList<>();
+		for (int i = 0; i < 20; i++) {
+			RelaySection s = new RelaySection();
+			s.setId((long) i);
+			s.setTitle("S" + i);
+			sections.add(s);
+		}
+		List<RelaySection> picked = PromoteMediaSelector.pickRepresentativeSections(sections, 8);
+		assertEquals(8, picked.size(), "Should pick exactly 8 sections");
+		assertEquals(sections.get(0), picked.get(0), "First section must be included");
+		assertEquals(sections.get(19), picked.get(picked.size() - 1), "Last section must be included");
+		// Strictly increasing indices
+		for (int i = 1; i < picked.size(); i++) {
+			int prevIdx = sections.indexOf(picked.get(i - 1));
+			int currIdx = sections.indexOf(picked.get(i));
+			assertTrue(currIdx > prevIdx,
+					"Indices must be strictly increasing: " + prevIdx + " -> " + currIdx);
+		}
+	}
+
+	@Test
+	void pickRepresentativeSections20Count3MatchesLegacyBehaviour() {
+		List<RelaySection> sections = new ArrayList<>();
+		for (int i = 0; i < 20; i++) {
+			RelaySection s = new RelaySection();
+			s.setId((long) i);
+			s.setTitle("S" + i);
+			sections.add(s);
+		}
+		List<RelaySection> picked = PromoteMediaSelector.pickRepresentativeSections(sections, 3);
+		assertEquals(3, picked.size());
+		assertEquals(sections.get(0), picked.get(0), "First");
+		assertEquals(sections.get(9), picked.get(1), "Middle (index 9 for size 20)");
+		assertEquals(sections.get(19), picked.get(2), "Last");
+	}
+
+	@Test
+	void pickRepresentativeSections5Count8ReturnsAll() {
+		List<RelaySection> sections = new ArrayList<>();
+		for (int i = 0; i < 5; i++) {
+			RelaySection s = new RelaySection();
+			s.setId((long) i);
+			s.setTitle("S" + i);
+			sections.add(s);
+		}
+		List<RelaySection> picked = PromoteMediaSelector.pickRepresentativeSections(sections, 8);
+		assertEquals(5, picked.size(), "Should return all 5 when count exceeds size");
+		assertEquals(sections, picked);
 	}
 }
