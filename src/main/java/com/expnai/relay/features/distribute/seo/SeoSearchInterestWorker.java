@@ -2,6 +2,7 @@ package com.expnai.relay.features.distribute.seo;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -75,8 +76,39 @@ public class SeoSearchInterestWorker {
 				if (keyword == null || keyword.isBlank()) {
 					throw new IllegalStateException("No title to look up on Google Trends");
 				}
-				GoogleTrendsResult result = apifyGoogleMarketClient.fetchGoogleTrends(keyword);
-				transactionTemplate.executeWithoutResult(status -> storeSuccess(channelId, keyword, result));
+				GoogleTrendsResult result = null;
+				String usedKeyword = null;
+				Exception noTimeline = null;
+				for (String query : trendQueries(keyword)) {
+					try {
+						GoogleTrendsResult got = apifyGoogleMarketClient.fetchGoogleTrends(query);
+						if (got != null && !got.insufficientData()) {
+							result = got;
+							usedKeyword = query;
+							break;
+						}
+						if (result == null) {
+							result = got;
+							usedKeyword = query;
+						}
+					}
+					catch (RuntimeException ex) {
+						if (!isEmptyTimeline(ex)) {
+							throw ex;
+						}
+						noTimeline = ex;
+					}
+				}
+				if (result == null) {
+					String fallback = trendQueries(keyword).get(0);
+					result = new GoogleTrendsResult(fallback, 0, 0, 0, "steady", "", "", false);
+					usedKeyword = fallback;
+					log.info("Google Trends has no history for productId={} keyword='{}': {}",
+							productId, fallback, noTimeline != null ? noTimeline.getMessage() : "empty");
+				}
+				final GoogleTrendsResult storedResult = result;
+				final String storedKeyword = usedKeyword;
+				transactionTemplate.executeWithoutResult(status -> storeSuccess(channelId, storedKeyword, storedResult));
 			}
 			catch (Exception ex) {
 				log.warn("Marketplace search Trends refresh failed productId={}: {}", productId, ex.getMessage());
@@ -181,6 +213,54 @@ public class SeoSearchInterestWorker {
 		}
 		return "Product";
 	}
+
+	static List<String> trendQueries(String title) {
+		String cleaned = title == null ? "" : title.trim().replaceAll("\\s+", " ");
+		if (cleaned.length() > 80) {
+			cleaned = cleaned.substring(0, 80).trim();
+		}
+		List<String> queries = new ArrayList<>();
+		if (!cleaned.isBlank()) {
+			queries.add(cleaned);
+		}
+		if (cleaned.split(" ").length > 4) {
+			String topical = topicalPhrase(cleaned);
+			if (!topical.isBlank() && !topical.equalsIgnoreCase(cleaned)) {
+				queries.add(topical);
+			}
+		}
+		if (queries.isEmpty()) {
+			queries.add("product");
+		}
+		return queries;
+	}
+
+	private static String topicalPhrase(String cleaned) {
+		List<String> content = new ArrayList<>();
+		for (String word : cleaned.split(" ")) {
+			String lower = word.toLowerCase(Locale.ROOT).replaceAll("^[^a-z0-9]+|[^a-z0-9]+$", "");
+			if (lower.length() < 3 || STOP_WORDS.contains(lower)) {
+				continue;
+			}
+			content.add(word.replaceAll("^[^A-Za-z0-9]+|[^A-Za-z0-9]+$", ""));
+		}
+		if (content.isEmpty()) {
+			return "";
+		}
+		if (content.size() > 3) {
+			content = content.subList(content.size() - 3, content.size());
+		}
+		return String.join(" ", content);
+	}
+
+	private static boolean isEmptyTimeline(RuntimeException ex) {
+		String message = ex.getMessage() == null ? "" : ex.getMessage().toLowerCase(Locale.ROOT);
+		return message.contains("no timeline") || message.contains("no numeric timeline");
+	}
+
+	private static final java.util.Set<String> STOP_WORDS = java.util.Set.of(
+			"the", "a", "an", "to", "for", "of", "and", "or", "in", "on", "with", "your", "my",
+			"help", "without", "under", "from", "that", "this", "into", "over");
 
 	@SuppressWarnings("unchecked")
 	private static String activeTitle(Object raw) {

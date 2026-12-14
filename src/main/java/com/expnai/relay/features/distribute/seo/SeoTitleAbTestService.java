@@ -240,11 +240,77 @@ public class SeoTitleAbTestService {
 			Map<String, Object> fields = new LinkedHashMap<>();
 			fields.put("title", title);
 			fields.put("headline", title);
+			String description = trackingDescription(product, apiKey, whop.getExternalProductId(), true);
+			if (description != null) {
+				fields.put("description", description);
+			}
 			whopApiClient.updateProduct(apiKey, whop.getExternalProductId(), fields);
 		}
 		catch (Exception ex) {
 			log.warn("Whop title update failed productId={}: {}", product.getId(), ex.getMessage());
 		}
+	}
+
+	/**
+	 * Puts the visit image on the Whop listing while Marketplace search is on, and takes it off when the channel is turned off.
+	 */
+	public void syncStorefrontPixel(RelayProduct product, boolean includePixel) {
+		if (product == null || product.getId() == null) {
+			return;
+		}
+		RelayWhopProduct whop = whopProductRepository.findByProductId(product.getId()).orElse(null);
+		if (whop == null || !StringUtils.hasText(whop.getExternalProductId())) {
+			return;
+		}
+		Long userId = product.getUser() != null ? product.getUser().getId() : null;
+		if (userId == null) {
+			return;
+		}
+		RelayServiceConnection conn = connectionRepository
+				.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+						userId, "whop", RelayServiceStatus.CONNECTED)
+				.orElse(null);
+		if (conn == null || !StringUtils.hasText(conn.getEncryptedCredential())) {
+			return;
+		}
+		try {
+			String apiKey = credentialEncryptionService.decrypt(conn.getEncryptedCredential());
+			String description = trackingDescription(product, apiKey, whop.getExternalProductId(), includePixel);
+			if (description == null) {
+				return;
+			}
+			whopApiClient.updateProduct(apiKey, whop.getExternalProductId(), Map.of("description", description));
+		}
+		catch (Exception ex) {
+			log.warn("Whop visit image update failed productId={}: {}", product.getId(), ex.getMessage());
+		}
+	}
+
+	private String trackingDescription(RelayProduct product, String apiKey, String externalProductId, boolean includePixel) {
+		String current;
+		try {
+			current = whopApiClient.getProductDescription(apiKey, externalProductId);
+		}
+		catch (Exception ex) {
+			log.warn("Whop description read failed productId={}: {}", product.getId(), ex.getMessage());
+			return null;
+		}
+		String pixel = null;
+		if (includePixel) {
+			RelayChannel channel = channelRepository
+					.findByProductIdAndChannelTypeIgnoreCase(product.getId(), "seo")
+					.orElse(null);
+			if (channel != null && channel.isEnabled()) {
+				pixel = marketplaceClickRedirectService.pixelUrl(channel.getId());
+			}
+		}
+		String next = includePixel
+				? MarketplaceClickRedirectService.withTrackingPixel(current, pixel)
+				: MarketplaceClickRedirectService.stripTrackingPixel(current);
+		if (next.equals(current == null ? "" : current.trim())) {
+			return null;
+		}
+		return next;
 	}
 
 	@SuppressWarnings("unchecked")

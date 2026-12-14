@@ -1,5 +1,7 @@
 package com.expnai.relay.features.distribute.click;
 
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -25,4 +27,27 @@ public class MarketplaceClickRedirectController {
 	public ResponseEntity<Void> go(@PathVariable Long channelId) {
 		return redirectService.redirect(channelId);
 	}
+
+	@GetMapping("/api/go/{channelId}/view")
+	@Operation(summary = "Count one Marketplace SEO page view for the title that is live")
+	public ResponseEntity<Void> view(@PathVariable Long channelId) {
+		return redirectService.recordPageView(channelId);
+	}
+
+	@GetMapping(value = "/api/go/{channelId}/pixel", produces = "image/gif")
+	@Operation(summary = "Invisible image the Whop page loads so an open listing counts as a visit")
+	public ResponseEntity<byte[]> pixel(@PathVariable Long channelId) {
+		redirectService.recordPageView(channelId);
+		return ResponseEntity.ok()
+				.header(HttpHeaders.CACHE_CONTROL, "no-store")
+				.contentType(MediaType.IMAGE_GIF)
+				.body(PIXEL_GIF);
+	}
+
+	private static final byte[] PIXEL_GIF = new byte[] {
+			0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, (byte) 0x80, 0x00, 0x00,
+			0x00, 0x00, 0x00, (byte) 0xff, (byte) 0xff, (byte) 0xff, 0x21, (byte) 0xf9, 0x04, 0x01,
+			0x00, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+			0x02, 0x02, 0x44, 0x01, 0x00, 0x3b
+	};
 }
