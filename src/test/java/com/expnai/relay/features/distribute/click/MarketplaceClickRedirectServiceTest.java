@@ -44,6 +44,21 @@ class MarketplaceClickRedirectServiceTest {
 	}
 
 	@Test
+	void pageViewIncrementsWithoutRedirect() {
+		RelayChannel channel = new RelayChannel();
+		channel.setId(42L);
+		channel.setChannelType("seo");
+		channel.setEnabled(true);
+		when(channels.findById(42L)).thenReturn(Optional.of(channel));
+		when(channels.incrementClicks(42L)).thenReturn(1);
+
+		ResponseEntity<Void> response = service.recordPageView(42L);
+
+		assertEquals(HttpStatus.NO_CONTENT, response.getStatusCode());
+		verify(channels).incrementClicks(42L);
+	}
+
+	@Test
 	void redirectIncrementsAndFound() {
 		RelayProduct product = new RelayProduct();
 		product.setId(9L);

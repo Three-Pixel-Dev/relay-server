@@ -25,4 +25,10 @@ public class MarketplaceClickRedirectController {
 	public ResponseEntity<Void> go(@PathVariable Long channelId) {
 		return redirectService.redirect(channelId);
 	}
+
+	@GetMapping("/api/go/{channelId}/view")
+	@Operation(summary = "Count one Marketplace SEO page view for the title that is live")
+	public ResponseEntity<Void> view(@PathVariable Long channelId) {
+		return redirectService.recordPageView(channelId);
+	}
 }

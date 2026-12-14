@@ -75,10 +75,7 @@ public class MarketplaceClickRedirectService {
 			return ResponseEntity.notFound().build();
 		}
 
-		String type = channel.getChannelType() != null
-				? channel.getChannelType().toLowerCase(Locale.ROOT)
-				: "";
-		if (!"seo".equals(type)) {
+		if (!isSeo(channel)) {
 			return ResponseEntity.notFound().build();
 		}
 
@@ -101,6 +98,34 @@ public class MarketplaceClickRedirectService {
 		return ResponseEntity.status(HttpStatus.FOUND)
 				.header(HttpHeaders.LOCATION, checkout.trim())
 				.build();
+	}
+
+	/**
+	 * One page view of the product on RelayGuy. Same counter as the checkout hop,
+	 * so the title that is live when the page is open gets the visit.
+	 */
+	@Transactional
+	public ResponseEntity<Void> recordPageView(Long channelId) {
+		RelayChannel channel = channelRepository.findById(channelId).orElse(null);
+		if (channel == null || !isSeo(channel)) {
+			return ResponseEntity.notFound().build();
+		}
+		if (!channel.isEnabled()) {
+			return ResponseEntity.status(HttpStatus.GONE).build();
+		}
+		int updated = channelRepository.incrementClicks(channelId);
+		if (updated == 0) {
+			return ResponseEntity.status(HttpStatus.GONE).build();
+		}
+		log.info("Marketplace page view tracked channelId={}", channelId);
+		return ResponseEntity.noContent().build();
+	}
+
+	private static boolean isSeo(RelayChannel channel) {
+		String type = channel.getChannelType() != null
+				? channel.getChannelType().toLowerCase(Locale.ROOT)
+				: "";
+		return "seo".equals(type);
 	}
 
 	private String resolveCheckoutUrl(RelayChannel channel) {
