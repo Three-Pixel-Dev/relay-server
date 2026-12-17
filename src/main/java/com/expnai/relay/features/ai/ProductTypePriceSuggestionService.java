@@ -74,8 +74,18 @@ public class ProductTypePriceSuggestionService {
 			BigDecimal median,
 			String pages,
 			String rationale,
-			String source
+			String source,
+			Integer sections,
+			Boolean scaledDown
 	) {
+		public TypePriceSuggestion(
+				String price,
+				BigDecimal median,
+				String pages,
+				String rationale,
+				String source) {
+			this(price, median, pages, rationale, source, null, null);
+		}
 	}
 
 	public Map<String, TypePriceSuggestion> suggestPrices(
@@ -286,7 +296,7 @@ public class ProductTypePriceSuggestionService {
 		return sb.toString();
 	}
 
-	private Map<String, TypePriceSuggestion> parseLlmSuggestions(
+	Map<String, TypePriceSuggestion> parseLlmSuggestions(
 			String rawJson,
 			BigDecimal anchorMedian,
 			String sourceLabel,
@@ -312,14 +322,16 @@ public class ProductTypePriceSuggestionService {
 			min = Math.max(1, Math.min(299, min));
 			max = Math.max(min, Math.min(499, max));
 			String formatted = min == max ? ("$" + min) : ("$" + min + "–" + max);
-			String pages = estimatePagesForProduct(productMass, fmt);
+			BudgetEstimate estimate = estimateBudgetAndPages(productMass, fmt);
 			String rationale = node.path("rationale").asText("").trim();
 			out.put(fmt.id(), new TypePriceSuggestion(
 					formatted,
 					anchorMedian,
-					pages,
+					estimate.pages(),
 					rationale.isEmpty() ? null : rationale,
-					sourceLabel));
+					sourceLabel,
+					estimate.budget().targetSections(),
+					estimate.budget().scaledDown()));
 		}
 		return out;
 	}
@@ -334,14 +346,20 @@ public class ProductTypePriceSuggestionService {
 			double scaled = base * fmt.relativeMultiplier();
 			int min = Math.max(2, (int) Math.floor(scaled * 0.72));
 			int max = Math.max(min + 3, (int) Math.ceil(scaled * 1.45));
+			BudgetEstimate estimate = estimateBudgetAndPages(productMass, fmt);
 			out.put(fmt.id(), new TypePriceSuggestion(
 					"$" + min + "–" + max,
 					anchorMedian,
-					estimatePagesForProduct(productMass, fmt),
+					estimate.pages(),
 					"Anchored to live niche marketplace median ($" + anchorMedian + ")",
-					sourceLabel));
+					sourceLabel,
+					estimate.budget().targetSections(),
+					estimate.budget().scaledDown()));
 		}
 		return out;
+	}
+
+	private record BudgetEstimate(ManuscriptBudget budget, String pages) {
 	}
 
 	private String normalizePagesEstimate(String rawPages, FormatSpec fmt) {
@@ -353,6 +371,10 @@ public class ProductTypePriceSuggestionService {
 	}
 
 	private String estimatePagesForProduct(SourceMass mass, FormatSpec fmt) {
+		return estimateBudgetAndPages(mass, fmt).pages();
+	}
+
+	private BudgetEstimate estimateBudgetAndPages(SourceMass mass, FormatSpec fmt) {
 		RelayProductType type;
 		try {
 			type = RelayProductType.fromCode(fmt.id());
@@ -362,7 +384,8 @@ public class ProductTypePriceSuggestionService {
 		}
 		SourceMass effectiveMass = mass != null ? mass : new SourceMass(0.0, 8000);
 		ManuscriptBudget budget = ManuscriptBudgetService.computeBudget(effectiveMass, type);
-		return PageEstimator.estimateRangeForBudget(budget, fmt.unit());
+		String pages = PageEstimator.estimateRangeForBudget(budget, fmt.unit());
+		return new BudgetEstimate(budget, pages);
 	}
 
 	private String callGemini(String apiKey, String prompt, Long productId) {
