@@ -30,6 +30,7 @@ import com.expnai.relay.domain.repository.RelaySubscriptionRepository;
 import com.expnai.relay.domain.repository.RelayUserRepository;
 import com.expnai.relay.features.admin.dto.RelayAdminSubscriberActionRequest;
 import com.expnai.relay.features.subscription.payment.RelayPaddleCheckoutService;
+import com.expnai.relay.features.subscription.payment.RelayPaddleCheckoutService.PaddleAdjustment;
 
 class RelayAdminSubscribersServiceTest {
 
@@ -83,15 +84,35 @@ class RelayAdminSubscribersServiceTest {
 		when(users.findById(1L)).thenReturn(Optional.of(buyer));
 		when(subscriptions.findFirstByUserIdOrderByCreatedAtDesc(1L)).thenReturn(Optional.of(paid));
 		when(subscriptions.findByUserIdOrderByCreatedAtDesc(1L)).thenReturn(List.of(paid));
-		when(paddle.refundTransaction("txn_01h")).thenReturn("adj_1");
+		when(paddle.refundTransaction("txn_01h")).thenReturn(pendingRefund("adj_1"));
 
 		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("refund", null, null));
 
 		assertTrue(outcome.message().contains("adj_1"));
+		assertTrue(outcome.message().contains("Refund requested"));
 		assertEquals("99.00", outcome.detail().current().amountUsd());
 		assertEquals("CANCELED", outcome.detail().current().status());
-		assertTrue(outcome.detail().current().refundedAt() != null);
+		assertNull(outcome.detail().current().refundedAt());
+		assertTrue(outcome.detail().current().refundRequestedAt() != null);
 		verify(paddle).refundTransaction("txn_01h");
+	}
+
+	@Test
+	void anApprovedPaddleRefundIsMarkedRefunded() {
+		RelayUser buyer = user(1L, "Buyer", "buyer@example.com");
+		RelaySubscription paid = subscription(buyer, "txn_01h", RelaySubscriptionPlan.SIX_MONTHS);
+		paid.setPaymentProvider("PADDLE");
+		when(users.findById(1L)).thenReturn(Optional.of(buyer));
+		when(subscriptions.findFirstByUserIdOrderByCreatedAtDesc(1L)).thenReturn(Optional.of(paid));
+		when(subscriptions.findByUserIdOrderByCreatedAtDesc(1L)).thenReturn(List.of(paid));
+		when(paddle.refundTransaction("txn_01h")).thenReturn(
+				new PaddleAdjustment("adj_ok", "refund", "approved", "full", "txn_01h", null));
+
+		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("refund", null, null));
+
+		assertTrue(outcome.message().contains("approved"));
+		assertTrue(outcome.detail().current().refundedAt() != null);
+		assertTrue(paid.getRefundedAt() != null);
 	}
 
 	@Test
@@ -181,7 +202,7 @@ class RelayAdminSubscribersServiceTest {
 		givenBuyerWith("txn_01h");
 		when(paddle.subscriptionIdFor("txn_01h")).thenReturn("sub_01abc");
 		when(paddle.latestTransactionId("sub_01abc")).thenReturn("txn_02renewal");
-		when(paddle.refundTransaction("txn_02renewal")).thenReturn("adj_2");
+		when(paddle.refundTransaction("txn_02renewal")).thenReturn(pendingRefund("adj_2"));
 
 		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("refund", null, null));
 
@@ -208,14 +229,15 @@ class RelayAdminSubscribersServiceTest {
 		when(subscriptions.findFirstByStripeSubscriptionId("txn_01h")).thenReturn(Optional.of(byTransaction));
 		when(paddle.latestTransactionId("sub_01abc")).thenReturn("txn_01h");
 		when(paddle.transactionAmountUsd("txn_01h")).thenReturn(new BigDecimal("105.93"));
-		when(paddle.refundTransaction("txn_01h")).thenReturn("adj_3");
+		when(paddle.refundTransaction("txn_01h")).thenReturn(pendingRefund("adj_3"));
 
 		assertEquals("105.93", service.detail(1L).current().amountUsd());
 		assertNull(bySubscription.getAmountUsd());
 
 		service.apply(1L, new RelayAdminSubscriberActionRequest("refund", null, null));
 
-		assertTrue(byTransaction.getRefundedAt() != null);
+		assertNull(byTransaction.getRefundedAt());
+		assertTrue(byTransaction.getRefundRequestedAt() != null);
 	}
 
 	@Test
@@ -240,7 +262,7 @@ class RelayAdminSubscribersServiceTest {
 	void cancelNowRefundCancelsImmediatelyAndRefunds() {
 		givenBuyerWith("sub_01abc");
 		when(paddle.latestTransactionId("sub_01abc")).thenReturn("txn_02renewal");
-		when(paddle.refundTransaction("txn_02renewal")).thenReturn("adj_9");
+		when(paddle.refundTransaction("txn_02renewal")).thenReturn(pendingRefund("adj_9"));
 
 		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("cancel_now_refund", null, null));
 
@@ -249,7 +271,55 @@ class RelayAdminSubscribersServiceTest {
 		verify(paddle, never()).cancelSubscriptionAtPeriodEnd(anyString());
 		assertTrue(outcome.message().contains("adj_9"));
 		assertEquals("CANCELED", outcome.detail().current().status());
-		assertTrue(outcome.detail().current().refundedAt() != null);
+		assertNull(outcome.detail().current().refundedAt());
+		assertTrue(outcome.detail().current().refundRequestedAt() != null);
+	}
+
+	@Test
+	void aRefundStillPendingOnPaddleIsShownAsRequested() {
+		RelaySubscription paid = givenBuyerWith("txn_01h");
+		paid.setPaymentProvider("PADDLE");
+		paid.setRefundedAt(Instant.parse("2026-12-17T00:00:00Z"));
+		when(paddle.latestRefund("txn_01h")).thenReturn(
+				new PaddleAdjustment("adj_9", "refund", "pending_approval", "full", "txn_01h", null));
+
+		var detail = service.detail(1L);
+
+		assertNull(detail.current().refundedAt());
+		assertEquals("2026-12-17T00:00:00Z", detail.current().refundRequestedAt());
+		assertNull(paid.getRefundedAt());
+		assertEquals("adj_9", paid.getRefundAdjustmentId());
+	}
+
+	@Test
+	void openingTheSubscriberMarksAnApprovedAdjustmentRefunded() {
+		RelaySubscription paid = givenBuyerWith("txn_01h");
+		paid.setPaymentProvider("PADDLE");
+		paid.setRefundRequestedAt(Instant.parse("2026-12-17T00:00:00Z"));
+		paid.setRefundAdjustmentId("adj_9");
+		when(paddle.getAdjustment("adj_9")).thenReturn(
+				new PaddleAdjustment("adj_9", "refund", "approved", "full", "txn_01h", null));
+
+		var detail = service.detail(1L);
+
+		assertTrue(detail.current().refundedAt() != null);
+		assertEquals("2026-12-17T00:00:00Z", detail.current().refundRequestedAt());
+	}
+
+	@Test
+	void requestingAgainDoesNotCreateASecondPaddleRefund() {
+		RelaySubscription paid = givenBuyerWith("txn_01h");
+		paid.setPaymentProvider("PADDLE");
+		paid.setRefundedAt(Instant.parse("2026-12-17T00:00:00Z"));
+		when(paddle.latestRefund("txn_01h")).thenReturn(
+				new PaddleAdjustment("adj_9", "refund", "pending_approval", "full", "txn_01h", null));
+
+		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("refund", null, null));
+
+		verify(paddle, never()).refundTransaction(anyString());
+		assertTrue(outcome.message().contains("already requested"));
+		assertNull(outcome.detail().current().refundedAt());
+		assertEquals("2026-12-17T00:00:00Z", outcome.detail().current().refundRequestedAt());
 	}
 
 	@Test
@@ -260,6 +330,10 @@ class RelayAdminSubscribersServiceTest {
 
 		assertEquals(RelaySubscriptionStatus.CANCELED, free.getStatus());
 		assertTrue(free.getUser().isBlocked());
+	}
+
+	private static PaddleAdjustment pendingRefund(String id) {
+		return new PaddleAdjustment(id, "refund", "pending_approval", "full", null, null);
 	}
 
 	private RelaySubscription givenBuyerWith(String reference) {

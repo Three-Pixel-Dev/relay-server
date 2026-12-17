@@ -3,6 +3,7 @@ package com.expnai.relay.features.subscription.serviceImpl;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -44,6 +45,7 @@ import com.expnai.relay.features.subscription.payment.RelayPaymentCheckoutStrate
 import com.expnai.relay.features.subscription.payment.RelayPaymentProvider;
 import com.expnai.relay.features.subscription.payment.RelayPaymentProviderFactory;
 import com.expnai.relay.features.subscription.payment.RelayPaddleCheckoutService;
+import com.expnai.relay.features.subscription.payment.RelayPaddleCheckoutService.PaddleAdjustment;
 import com.expnai.relay.features.subscription.service.RelayStripeCardCheckoutService;
 import com.expnai.relay.features.subscription.service.RelayStripeCardCheckoutService.PaidCheckoutPayload;
 import com.expnai.relay.features.subscription.service.RelaySubscriptionService;
@@ -261,9 +263,74 @@ public class RelaySubscriptionServiceImpl
 				return ApiResponse.ok("OK", Map.of("activated", false, "reason", ex.getMessage()));
 			}
 		}
+		// adjustment.* is the refund. pending_approval stays "Refund requested".
+		// approved is the only status that marks the subscription refunded.
+		if (eventType != null && eventType.startsWith("adjustment.")) {
+			applyPaddleAdjustment(data);
+			return ApiResponse.ok("OK", Map.of("accepted", true, "type", eventType));
+		}
 		// subscription.* events repeat a purchase that the transaction event records. They arrive in
 		// the same second, so handling both stored it twice.
 		return ApiResponse.ok("OK", Map.of("accepted", true, "type", eventType != null ? eventType : ""));
+	}
+
+	private void applyPaddleAdjustment(JsonNode data) {
+		PaddleAdjustment adjustment = RelayPaddleCheckoutService.readAdjustment(data);
+		if (adjustment == null || !adjustment.isRefund()) {
+			return;
+		}
+		List<RelaySubscription> matches = refundTargets(adjustment);
+		if (matches.isEmpty()) {
+			return;
+		}
+		Instant now = Instant.now();
+		for (RelaySubscription sub : matches) {
+			if (adjustment.approvedFullRefund()) {
+				if (sub.getRefundRequestedAt() == null) {
+					sub.setRefundRequestedAt(now);
+				}
+				if (sub.getRefundedAt() == null) {
+					sub.setRefundedAt(now);
+				}
+				if (StringUtils.hasText(adjustment.id())) {
+					sub.setRefundAdjustmentId(adjustment.id());
+				}
+				subscriptionRepository.save(sub);
+			}
+			else if (adjustment.pendingApproval()) {
+				// A later pending event must not undo a refund Paddle already approved.
+				if (sub.getRefundedAt() != null) {
+					continue;
+				}
+				if (sub.getRefundRequestedAt() == null) {
+					sub.setRefundRequestedAt(now);
+				}
+				if (StringUtils.hasText(adjustment.id())) {
+					sub.setRefundAdjustmentId(adjustment.id());
+				}
+				subscriptionRepository.save(sub);
+			}
+			else if ("rejected".equalsIgnoreCase(adjustment.status()) && sub.getRefundedAt() == null) {
+				sub.setRefundRequestedAt(null);
+				sub.setRefundAdjustmentId(null);
+				subscriptionRepository.save(sub);
+			}
+		}
+	}
+
+	private List<RelaySubscription> refundTargets(PaddleAdjustment adjustment) {
+		Map<Long, RelaySubscription> found = new LinkedHashMap<>();
+		for (String ref : new String[] { adjustment.id(), adjustment.transactionId(), adjustment.subscriptionId() }) {
+			if (!StringUtils.hasText(ref)) {
+				continue;
+			}
+			for (RelaySubscription sub : subscriptionRepository.findByPaymentOrAdjustmentRef(ref)) {
+				if (sub.getId() != null) {
+					found.putIfAbsent(sub.getId(), sub);
+				}
+			}
+		}
+		return List.copyOf(found.values());
 	}
 
 	@Override

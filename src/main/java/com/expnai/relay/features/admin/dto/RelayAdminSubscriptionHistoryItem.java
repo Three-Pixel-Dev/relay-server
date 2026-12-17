@@ -16,5 +16,7 @@ public record RelayAdminSubscriptionHistoryItem(
 		String amountKind,
 		String paymentProvider,
 		String paymentReference,
-		String refundedAt) {
+		String refundedAt,
+		/** Set when a refund was asked for and Paddle has not approved it yet. */
+		String refundRequestedAt) {
 }

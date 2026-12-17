@@ -6,11 +6,15 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -34,10 +38,12 @@ import com.expnai.relay.features.admin.dto.RelayAdminSubscribersResponse;
 import com.expnai.relay.features.admin.dto.RelayAdminSubscribersResponse.Summary;
 import com.expnai.relay.features.admin.dto.RelayAdminSubscriptionHistoryItem;
 import com.expnai.relay.features.subscription.payment.RelayPaddleCheckoutService;
+import com.expnai.relay.features.subscription.payment.RelayPaddleCheckoutService.PaddleAdjustment;
 
 @Service
 public class RelayAdminSubscribersService {
 
+	private static final Logger log = LoggerFactory.getLogger(RelayAdminSubscribersService.class);
 	private static final int MAX_PAGE_SIZE = 100;
 	private static final int MAX_EXTEND_DAYS = 3650;
 
@@ -274,11 +280,19 @@ public class RelayAdminSubscribersService {
 		if (latest == null) {
 			throw new BusinessRuleException("This user has no payment to refund.");
 		}
+		// An older request stamped refunded_at immediately. Ask Paddle before trusting that.
+		if (needsPaddleRefundSync(latest)) {
+			syncPaddleRefunds(subscriptionRepository.findByUserIdOrderByCreatedAtDesc(user.getId()));
+		}
 		if (latest.getRefundedAt() != null) {
 			return "This subscription is already marked refunded.";
 		}
+		if (latest.getRefundRequestedAt() != null) {
+			return "A refund is already requested. It stays Refund requested until Paddle approves it.";
+		}
 		String reference = paymentReference(latest);
 		String provider = paymentProvider(latest, reference);
+		Instant now = Instant.now();
 		String message = "Refund recorded in RelayGuy.";
 		if ("PADDLE".equals(provider)) {
 			String subscriptionId = paddleSubscriptionId(reference);
@@ -290,25 +304,172 @@ public class RelayAdminSubscribersService {
 			}
 			// Cancel first: if the refund then fails, running this again is safe.
 			String cancelNote = cancelOnPaddle(latest);
-			String adjustmentId = paddleCheckoutService.refundTransaction(transactionId);
-			message = "Paddle refund created (" + adjustmentId + ")." + cancelNote;
+			PaddleAdjustment adjustment = paddleCheckoutService.refundTransaction(transactionId);
+			String adjustmentId = adjustment != null && StringUtils.hasText(adjustment.id())
+					? adjustment.id()
+					: transactionId;
 			RelaySubscription twin = twin(latest, transactionId);
-			if (twin != null) {
-				// Otherwise revenue would still count the refunded money.
-				twin.setRefundedAt(Instant.now());
-				subscriptionRepository.save(twin);
+			if (adjustment != null && adjustment.approvedFullRefund()) {
+				markRefunded(latest, now, adjustmentId);
+				if (twin != null) {
+					markRefunded(twin, now, adjustmentId);
+					subscriptionRepository.save(twin);
+				}
+				message = "Paddle refund approved (" + adjustmentId + ")." + cancelNote;
+			}
+			else {
+				// Do not set refunded_at here. Paddle still shows "Full refund requested"
+				// until adjustment.updated (or the adjustment status) says approved.
+				markRequested(latest, now, adjustmentId);
+				if (twin != null) {
+					markRequested(twin, now, adjustmentId);
+					subscriptionRepository.save(twin);
+				}
+				message = "Paddle refund requested (" + adjustmentId
+						+ "). It shows as Refund requested until Paddle approves it."
+						+ cancelNote;
 			}
 		}
-		else if (StringUtils.hasText(reference)) {
-			message = "Refund recorded in RelayGuy. Finish it with the payment provider using " + reference + ".";
+		else {
+			latest.setRefundedAt(now);
+			if (StringUtils.hasText(reference)) {
+				message = "Refund recorded in RelayGuy. Finish it with the payment provider using " + reference + ".";
+			}
 		}
-		Instant now = Instant.now();
-		latest.setRefundedAt(now);
 		latest.setStatus(RelaySubscriptionStatus.CANCELED);
 		latest.setCanceledAt(now);
 		latest.setCancelAtPeriodEnd(false);
 		subscriptionRepository.save(latest);
 		return message;
+	}
+
+	private static boolean needsPaddleRefundSync(RelaySubscription sub) {
+		if (sub == null || !"PADDLE".equals(paymentProvider(sub, paymentReference(sub)))) {
+			return false;
+		}
+		boolean waiting = sub.getRefundRequestedAt() != null && sub.getRefundedAt() == null
+				&& StringUtils.hasText(sub.getRefundAdjustmentId());
+		boolean legacyMarked = sub.getRefundedAt() != null && !StringUtils.hasText(sub.getRefundAdjustmentId());
+		return waiting || legacyMarked;
+	}
+
+	private static void markRequested(RelaySubscription sub, Instant now, String adjustmentId) {
+		if (sub.getRefundRequestedAt() == null) {
+			sub.setRefundRequestedAt(now);
+		}
+		if (StringUtils.hasText(adjustmentId)) {
+			sub.setRefundAdjustmentId(adjustmentId);
+		}
+	}
+
+	private static void markRefunded(RelaySubscription sub, Instant now, String adjustmentId) {
+		markRequested(sub, now, adjustmentId);
+		if (sub.getRefundedAt() == null) {
+			sub.setRefundedAt(now);
+		}
+	}
+
+	/**
+	 * Reads Paddle's adjustment status. A pending refund that was stored as refunded
+	 * (the request itself) is moved back to requested. Approved is stored as refunded.
+	 */
+	private void syncPaddleRefunds(List<RelaySubscription> history) {
+		Set<Long> done = new HashSet<>();
+		for (RelaySubscription sub : history) {
+			if (sub.getId() != null && !done.add(sub.getId())) {
+				continue;
+			}
+			if (!needsPaddleRefundSync(sub)) {
+				continue;
+			}
+			try {
+				PaddleAdjustment adjustment = lookupAdjustment(sub);
+				if (adjustment == null || !adjustment.isRefund()) {
+					continue;
+				}
+				applyAdjustmentStatus(sub, history, adjustment, done);
+			}
+			catch (RuntimeException ex) {
+				log.warn("Could not refresh Paddle refund status for subscription {}: {}",
+						sub.getId(), ex.getMessage());
+			}
+		}
+	}
+
+	private PaddleAdjustment lookupAdjustment(RelaySubscription sub) {
+		if (StringUtils.hasText(sub.getRefundAdjustmentId())) {
+			return paddleCheckoutService.getAdjustment(sub.getRefundAdjustmentId());
+		}
+		String transactionId = paddleTransactionId(paymentReference(sub));
+		if (!StringUtils.hasText(transactionId)) {
+			return null;
+		}
+		return paddleCheckoutService.latestRefund(transactionId);
+	}
+
+	private void applyAdjustmentStatus(
+			RelaySubscription origin,
+			List<RelaySubscription> history,
+			PaddleAdjustment adjustment,
+			Set<Long> done) {
+		Instant now = Instant.now();
+		for (RelaySubscription sub : history) {
+			if (sub != origin && !linkedToAdjustment(sub, adjustment)) {
+				continue;
+			}
+			if (sub.getId() != null) {
+				done.add(sub.getId());
+			}
+			if (adjustment.approvedFullRefund()) {
+				if (sub.getRefundedAt() == null) {
+					sub.setRefundedAt(now);
+				}
+				if (sub.getRefundRequestedAt() == null) {
+					sub.setRefundRequestedAt(sub.getRefundedAt());
+				}
+				if (StringUtils.hasText(adjustment.id())) {
+					sub.setRefundAdjustmentId(adjustment.id());
+				}
+				subscriptionRepository.save(sub);
+			}
+			else if (adjustment.pendingApproval()) {
+				// Only correct a refunded stamp that has no adjustment id. That stamp was
+				// written when the request was created, before Paddle approved anything.
+				boolean legacyStamp = sub.getRefundedAt() != null && !StringUtils.hasText(sub.getRefundAdjustmentId());
+				if (legacyStamp) {
+					if (sub.getRefundRequestedAt() == null) {
+						sub.setRefundRequestedAt(sub.getRefundedAt());
+					}
+					sub.setRefundedAt(null);
+				}
+				if (sub.getRefundedAt() != null) {
+					continue;
+				}
+				if (sub.getRefundRequestedAt() == null) {
+					sub.setRefundRequestedAt(now);
+				}
+				if (StringUtils.hasText(adjustment.id())) {
+					sub.setRefundAdjustmentId(adjustment.id());
+				}
+				subscriptionRepository.save(sub);
+			}
+			else if ("rejected".equalsIgnoreCase(adjustment.status()) && sub.getRefundedAt() == null) {
+				sub.setRefundRequestedAt(null);
+				sub.setRefundAdjustmentId(null);
+				subscriptionRepository.save(sub);
+			}
+		}
+	}
+
+	private static boolean linkedToAdjustment(RelaySubscription sub, PaddleAdjustment adjustment) {
+		if (StringUtils.hasText(adjustment.id()) && adjustment.id().equals(sub.getRefundAdjustmentId())) {
+			return true;
+		}
+		String reference = paymentReference(sub);
+		if (!StringUtils.hasText(reference)) {
+			return false;
+		}
+		return reference.equals(adjustment.transactionId()) || reference.equals(adjustment.subscriptionId());
 	}
 
 	private String block(RelayUser user, boolean blocked) {
@@ -416,6 +577,7 @@ public class RelayAdminSubscribersService {
 	}
 
 	private RelayAdminSubscriberDetailResponse toDetail(RelayUser user, List<RelaySubscription> history) {
+		syncPaddleRefunds(history);
 		RelaySubscription latest = history.isEmpty() ? null : history.get(0);
 		RelayAdminSubscriberRow current = toUserRow(user, latest, history.size());
 		List<RelayAdminSubscriptionHistoryItem> items = history.stream().map(this::toHistoryItem).toList();
@@ -496,7 +658,8 @@ public class RelayAdminSubscribersService {
 				money.kind(),
 				money.provider(),
 				money.reference(),
-				instant(latest != null ? latest.getRefundedAt() : null));
+				instant(latest != null ? latest.getRefundedAt() : null),
+				instant(latest != null ? latest.getRefundRequestedAt() : null));
 	}
 
 	private RelayAdminSubscriptionHistoryItem toHistoryItem(RelaySubscription sub) {
@@ -514,7 +677,8 @@ public class RelayAdminSubscribersService {
 				money.kind(),
 				money.provider(),
 				money.reference(),
-				instant(sub.getRefundedAt()));
+				instant(sub.getRefundedAt()),
+				instant(sub.getRefundRequestedAt()));
 	}
 
 	private Money money(RelaySubscription sub) {

@@ -30,6 +30,15 @@ public interface RelaySubscriptionRepository extends BaseRepository<RelaySubscri
 
 	Optional<RelaySubscription> findFirstByStripeSubscriptionId(String stripeSubscriptionId);
 
+	/** Match a Paddle adjustment id, transaction id, or subscription id stored on the row. */
+	@Query("""
+			select s from RelaySubscription s
+			where s.refundAdjustmentId = :ref
+			   or s.stripeSubscriptionId = :ref
+			   or s.paymentReference = :ref
+			""")
+	List<RelaySubscription> findByPaymentOrAdjustmentRef(@Param("ref") String ref);
+
 	long countByUserId(Long userId);
 
 	@Query("""

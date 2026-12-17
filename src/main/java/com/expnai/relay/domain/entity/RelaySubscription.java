@@ -71,6 +71,17 @@ public class RelaySubscription extends MasterEntity {
 	private Instant refundedAt;
 
 	/**
+	 * When an admin asked Paddle for a refund. Stays set while Paddle still shows the
+	 * adjustment as requested. {@link #refundedAt} is set only after Paddle approves it.
+	 */
+	@Column(name = "refund_requested_at")
+	private Instant refundRequestedAt;
+
+	/** Paddle adjustment id (adj_…) for the refund request, once one exists. */
+	@Column(name = "refund_adjustment_id", length = 64)
+	private String refundAdjustmentId;
+
+	/**
 	 * IANA zone from the browser when the user activated this plan (for example Asia/Yangon).
 	 * Not used to compute {@link #currentPeriodStart} or {@link #currentPeriodEnd}.
 	 */

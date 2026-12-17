@@ -267,9 +267,10 @@ public class RelayPaddleCheckoutService {
 	}
 
 	/**
-	 * Full refund of a completed Paddle transaction. Returns the adjustment id.
+	 * Full refund of a completed Paddle transaction. The returned status is Paddle's,
+	 * usually {@code pending_approval} until the adjustment is approved.
 	 */
-	public String refundTransaction(String transactionId) {
+	public PaddleAdjustment refundTransaction(String transactionId) {
 		JsonNode transaction = getTransaction(transactionId);
 		JsonNode items = transaction.path("details").path("line_items");
 		if (!items.isArray() || items.isEmpty()) {
@@ -287,13 +288,98 @@ public class RelayPaddleCheckoutService {
 		if (refundItems.isEmpty()) {
 			throw new BusinessRuleException("Paddle transaction has no line items to refund.");
 		}
+		String txn = transactionId.trim();
 		JsonNode adjustment = post("/adjustments", java.util.Map.of(
 				"action", "refund",
-				"transaction_id", transactionId.trim(),
+				"transaction_id", txn,
 				"reason", "Admin refund",
 				"items", refundItems));
-		String adjustmentId = text(adjustment, "id");
-		return adjustmentId != null ? adjustmentId : transactionId;
+		PaddleAdjustment read = readAdjustment(adjustment);
+		if (read != null && StringUtils.hasText(read.id())) {
+			return read;
+		}
+		return new PaddleAdjustment(txn, "refund", null, "full", txn, null);
+	}
+
+	/** Current Paddle adjustment, including status ({@code pending_approval}, {@code approved}, …). */
+	public PaddleAdjustment getAdjustment(String adjustmentId) {
+		if (!StringUtils.hasText(adjustmentId)) {
+			return null;
+		}
+		return readAdjustment(get("/adjustments/" + adjustmentId.trim()));
+	}
+
+	/**
+	 * Newest refund adjustment on a transaction. An approved full refund wins over one
+	 * that is still pending approval.
+	 */
+	public PaddleAdjustment latestRefund(String transactionId) {
+		if (!StringUtils.hasText(transactionId)) {
+			return null;
+		}
+		String encoded = java.net.URLEncoder.encode(transactionId.trim(), StandardCharsets.UTF_8);
+		JsonNode data = get("/adjustments?transaction_id=" + encoded);
+		if (data == null || !data.isArray()) {
+			return null;
+		}
+		PaddleAdjustment pending = null;
+		PaddleAdjustment approved = null;
+		for (JsonNode node : data) {
+			PaddleAdjustment adjustment = readAdjustment(node);
+			if (adjustment == null || !adjustment.isRefund()) {
+				continue;
+			}
+			if (adjustment.approvedFullRefund()) {
+				approved = adjustment;
+			}
+			else if (pending == null && adjustment.pendingApproval()) {
+				pending = adjustment;
+			}
+		}
+		return approved != null ? approved : pending;
+	}
+
+	public static PaddleAdjustment readAdjustment(JsonNode node) {
+		if (node == null || node.isNull() || node.isMissingNode() || !node.isObject()) {
+			return null;
+		}
+		String id = text(node, "id");
+		String action = text(node, "action");
+		String status = text(node, "status");
+		String type = text(node, "type");
+		String transactionId = text(node, "transaction_id");
+		String subscriptionId = text(node, "subscription_id");
+		if (id == null && action == null && status == null && transactionId == null) {
+			return null;
+		}
+		return new PaddleAdjustment(id, action, status, type, transactionId, subscriptionId);
+	}
+
+	/**
+	 * Paddle adjustment. {@code status} {@code pending_approval} is the dashboard line
+	 * "Full refund requested". {@code approved} is the completed refund.
+	 */
+	public record PaddleAdjustment(
+			String id,
+			String action,
+			String status,
+			String type,
+			String transactionId,
+			String subscriptionId) {
+
+		public boolean isRefund() {
+			return !StringUtils.hasText(action) || "refund".equalsIgnoreCase(action);
+		}
+
+		/** Paddle has approved a full refund. This is the only state that means Refunded. */
+		public boolean approvedFullRefund() {
+			boolean full = !StringUtils.hasText(type) || "full".equalsIgnoreCase(type);
+			return isRefund() && full && "approved".equalsIgnoreCase(status);
+		}
+
+		public boolean pendingApproval() {
+			return isRefund() && "pending_approval".equalsIgnoreCase(status);
+		}
 	}
 
 	private static java.math.BigDecimal usdAmount(JsonNode transaction) {

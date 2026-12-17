@@ -80,7 +80,7 @@ public class RelaySubscriptionController {
 	}
 
 	@PostMapping(value = "/webhooks/paddle", consumes = MediaType.APPLICATION_JSON_VALUE)
-	@Operation(summary = "Paddle webhook (transaction.completed / subscription.activated)")
+	@Operation(summary = "Paddle webhook (transaction.completed, adjustment.created, adjustment.updated)")
 	public ApiResponse<Map<String, Object>> paddleWebhook(
 			@RequestBody String rawBody,
 			@RequestHeader(value = "Paddle-Signature", required = false) String signature) {
