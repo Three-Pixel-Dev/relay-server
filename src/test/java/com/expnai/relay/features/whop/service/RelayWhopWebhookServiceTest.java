@@ -88,6 +88,7 @@ class RelayWhopWebhookServiceTest {
 		connection.setEncryptedWebhookSecret("enc");
 		when(encryption.decrypt("enc")).thenReturn(SECRET);
 		when(connections.findByWebhookToken(TOKEN)).thenReturn(Optional.of(connection));
+		when(orders.findFirstBySourceAndExternalId(any(), any())).thenReturn(Optional.empty());
 	}
 
 	private void deliver(String body) throws Exception {
@@ -106,20 +107,58 @@ class RelayWhopWebhookServiceTest {
 		ArgumentCaptor<RelayOrder> saved = ArgumentCaptor.forClass(RelayOrder.class);
 		verify(orders).save(saved.capture());
 		assertEquals(0, new BigDecimal("29.00").compareTo(saved.getValue().getAmount()));
+		assertEquals(null, saved.getValue().getNetAmount());
 		assertEquals("pay_1", saved.getValue().getExternalId());
 		assertEquals("whop", saved.getValue().getSource());
 		assertEquals(Instant.parse("2026-11-22T03:00:00Z"), saved.getValue().getOrderedAt());
 	}
 
 	@Test
+	void recordsNetFromAmountAfterFees() throws Exception {
+		RelayWhopProduct owned = whopProductOwnedBy(7L);
+		when(whopProducts.findFirstByExternalProductId("prod_1")).thenReturn(Optional.of(owned));
+		String body = "{\"type\":\"payment.succeeded\",\"data\":{\"id\":\"pay_1\",\"product_id\":\"prod_1\","
+				+ "\"usd_total\":{\"amount\":\"1.00\",\"currency\":\"usd\"},"
+				+ "\"amount_after_fees\":{\"amount\":\"0.57\",\"currency\":\"usd\"},"
+				+ "\"paid_at\":\"2026-11-22T10:00:00+07:00\"}}";
+
+		deliver(body);
+
+		ArgumentCaptor<RelayOrder> saved = ArgumentCaptor.forClass(RelayOrder.class);
+		verify(orders).save(saved.capture());
+		assertEquals(0, new BigDecimal("1.00").compareTo(saved.getValue().getAmount()));
+		assertEquals(0, new BigDecimal("0.57").compareTo(saved.getValue().getNetAmount()));
+	}
+
+	@Test
 	void duplicateDeliveryDoesNotCreateSecondOrder() throws Exception {
 		RelayWhopProduct owned = whopProductOwnedBy(7L);
 		when(whopProducts.findFirstByExternalProductId("prod_1")).thenReturn(Optional.of(owned));
-		when(orders.existsBySourceAndExternalId("whop", "pay_1")).thenReturn(true);
+		RelayOrder existing = new RelayOrder();
+		when(orders.findFirstBySourceAndExternalId("whop", "pay_1")).thenReturn(Optional.of(existing));
 
 		deliver(payment("prod_1"));
 
 		verify(orders, never()).save(any());
+	}
+
+	@Test
+	void duplicateDeliveryFillsMissingNet() throws Exception {
+		RelayWhopProduct owned = whopProductOwnedBy(7L);
+		when(whopProducts.findFirstByExternalProductId("prod_1")).thenReturn(Optional.of(owned));
+		RelayOrder existing = new RelayOrder();
+		existing.setAmount(new BigDecimal("1.00"));
+		when(orders.findFirstBySourceAndExternalId("whop", "pay_1")).thenReturn(Optional.of(existing));
+		String body = "{\"type\":\"payment.succeeded\",\"data\":{\"id\":\"pay_1\",\"product_id\":\"prod_1\","
+				+ "\"usd_total\":{\"amount\":\"1.00\",\"currency\":\"usd\"},"
+				+ "\"amount_after_fees\":{\"amount\":\"0.57\",\"currency\":\"usd\"}}}";
+
+		deliver(body);
+
+		ArgumentCaptor<RelayOrder> saved = ArgumentCaptor.forClass(RelayOrder.class);
+		verify(orders).save(saved.capture());
+		assertEquals(existing, saved.getValue());
+		assertEquals(0, new BigDecimal("0.57").compareTo(saved.getValue().getNetAmount()));
 	}
 
 	@Test

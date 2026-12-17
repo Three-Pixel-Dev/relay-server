@@ -21,8 +21,19 @@ public interface RelayOrderRepository extends BaseRepository<RelayOrder> {
 
 	boolean existsBySourceAndExternalId(String source, String externalId);
 
+	java.util.Optional<RelayOrder> findFirstBySourceAndExternalId(String source, String externalId);
+
+	@EntityGraph(attributePaths = { "product", "product.user" })
+	List<RelayOrder> findBySourceIgnoreCaseAndNetAmountIsNullAndExternalIdIsNotNull(String source, Pageable pageable);
+
 	@Query("select coalesce(sum(o.amount), 0) from RelayOrder o")
 	java.math.BigDecimal sumAmount();
+
+	@Query("select coalesce(sum(o.netAmount), 0) from RelayOrder o")
+	java.math.BigDecimal sumNetAmount();
+
+	@Query("select count(o) from RelayOrder o where o.netAmount is null")
+	long countMissingNetAmount();
 
 	/**
 	 * Products whose earliest order landed within {@code days} of product creation.

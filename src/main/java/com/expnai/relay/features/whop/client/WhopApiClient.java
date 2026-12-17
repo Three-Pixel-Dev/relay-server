@@ -199,6 +199,14 @@ public class WhopApiClient {
 		return description == null ? "" : description;
 	}
 
+	/** Creator-side payment, including {@code amount_after_fees} when the key can see it. */
+	public JsonNode retrievePayment(String apiKey, String paymentId) {
+		if (paymentId == null || paymentId.isBlank()) {
+			throw new BusinessRuleException("Missing Whop payment id.");
+		}
+		return call("GET", "/payments/" + encodeSegment(paymentId.trim()), apiKey, null);
+	}
+
 	public java.util.Optional<WhopProduct> findProductById(String apiKey, String productId) {
 		if (productId == null || productId.isBlank()) {
 			return java.util.Optional.empty();

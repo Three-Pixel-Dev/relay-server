@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,6 +27,7 @@ import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.admin.dto.RelayAdminMetricsResponse;
 import com.expnai.relay.features.admin.dto.RelayAdminMetricsResponse.DigestRow;
 import com.expnai.relay.features.admin.dto.RelayAdminMetricsResponse.YoutubeContext;
+import com.expnai.relay.features.whop.service.RelayWhopNetBackfill;
 
 @Service
 public class RelayAdminMetricsService {
@@ -43,6 +45,9 @@ public class RelayAdminMetricsService {
 	private final RelayReplyRepository replyRepository;
 	private final RelayWhopProductRepository whopProductRepository;
 	private final RelayDiscoveryDigestRepository discoveryDigestRepository;
+
+	@Autowired(required = false)
+	private RelayWhopNetBackfill netBackfill;
 
 	public RelayAdminMetricsService(
 			RelaySubscriptionRepository subscriptionRepository,
@@ -67,6 +72,9 @@ public class RelayAdminMetricsService {
 
 	@Transactional(readOnly = true)
 	public RelayAdminMetricsResponse load() {
+		if (netBackfill != null) {
+			netBackfill.fillRecentMissing();
+		}
 		Instant since30d = Instant.now().minus(30, ChronoUnit.DAYS);
 
 		long subscribers = subscriptionRepository.countDistinctActiveSubscribers(
@@ -100,6 +108,13 @@ public class RelayAdminMetricsService {
 		String whopRevenue = "$" + (whop == null
 				? "0.00"
 				: whop.setScale(2, RoundingMode.HALF_UP).toPlainString());
+		String whopNetRevenue = null;
+		if (orderRepository.countMissingNetAmount() == 0) {
+			BigDecimal net = orderRepository.sumNetAmount();
+			whopNetRevenue = "$" + (net == null
+					? "0.00"
+					: net.setScale(2, RoundingMode.HALF_UP).toPlainString());
+		}
 
 		long youtubeSources = sourceRepository.countByKind(RelaySourceKind.YOUTUBE);
 		long productsWithYoutube = sourceRepository.countDistinctProductsByKind(RelaySourceKind.YOUTUBE);
@@ -137,6 +152,7 @@ public class RelayAdminMetricsService {
 				subscriptionRevenue,
 				whopSales,
 				whopRevenue,
+				whopNetRevenue,
 				youtube);
 	}
 

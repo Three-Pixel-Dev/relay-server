@@ -79,12 +79,15 @@ public class RelayWhopWebhookService {
 			log.info("Ignoring Whop payment for a product Relay did not publish for this account");
 			return;
 		}
-		if (orderRepository.existsBySourceAndExternalId(ORDER_SOURCE, paymentId)) {
+		BigDecimal amount = WhopPaymentMoney.grossUsd(payment);
+		BigDecimal net = WhopPaymentMoney.netUsd(payment);
+		RelayOrder existing = orderRepository.findFirstBySourceAndExternalId(ORDER_SOURCE, paymentId).orElse(null);
+		if (existing != null) {
+			if (existing.getNetAmount() == null && net != null) {
+				existing.setNetAmount(net);
+				orderRepository.save(existing);
+			}
 			return;
-		}
-		BigDecimal amount = money(payment.path("usd_total"));
-		if (amount == null) {
-			amount = money(payment.path("total"));
 		}
 		if (amount == null) {
 			log.warn("Whop payment {} has no readable amount; skipping", paymentId);
@@ -93,26 +96,11 @@ public class RelayWhopWebhookService {
 		RelayOrder order = new RelayOrder();
 		order.setProduct(whop.getProduct());
 		order.setAmount(amount);
+		order.setNetAmount(net);
 		order.setSource(ORDER_SOURCE);
 		order.setExternalId(paymentId);
 		order.setOrderedAt(instant(text(payment, "paid_at"), text(payment, "created_at")));
 		orderRepository.save(order);
-	}
-
-	private static BigDecimal money(JsonNode node) {
-		if (node == null || node.isMissingNode() || node.isNull()) {
-			return null;
-		}
-		String raw = node.isObject() ? text(node, "amount") : (node.isValueNode() ? node.asText() : null);
-		if (raw == null) {
-			return null;
-		}
-		try {
-			return new BigDecimal(raw.trim());
-		}
-		catch (NumberFormatException ex) {
-			return null;
-		}
 	}
 
 	private static Instant instant(String... candidates) {

@@ -24,8 +24,13 @@ public class RelayOrder extends MasterEntity {
 	@JoinColumn(name = "product_id", nullable = false)
 	private RelayProduct product;
 
+	/** Customer paid, in USD. Whop {@code usd_total}, else {@code total}. */
 	@Column(name = "amount", nullable = false, precision = 12, scale = 2)
 	private BigDecimal amount;
+
+	/** Creator payout after Whop fees, in USD. Whop {@code amount_after_fees}. Null until Whop reports it. */
+	@Column(name = "net_amount", precision = 12, scale = 2)
+	private BigDecimal netAmount;
 
 	@Column(name = "source", length = 255)
 	private String source;

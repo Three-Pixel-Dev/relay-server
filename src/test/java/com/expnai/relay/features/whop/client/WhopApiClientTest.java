@@ -258,6 +258,16 @@ class WhopApiClientTest {
 	}
 
 	@Test
+	void retrievesPaymentById() {
+		responder = req -> new MockReply(200, "{\"id\":\"pay_1\",\"amount_after_fees\":{\"amount\":\"0.57\",\"currency\":\"usd\"}}");
+		JsonNode payment = client.retrievePayment("key-123456", "pay_1");
+		assertEquals("0.57", payment.path("amount_after_fees").path("amount").asText());
+		assertEquals("GET", seen.get(0).method());
+		assertEquals("/api/v1/payments/pay_1", seen.get(0).path());
+		assertEquals("Bearer key-123456", seen.get(0).auth());
+	}
+
+	@Test
 	void missingKeyIsRejectedBeforeAnyRequest() {
 		assertThrows(BusinessRuleException.class, () -> client.getCurrentAccount(" "));
 		assertEquals(0, seen.size());

@@ -74,12 +74,18 @@ public class RelayWhopCommerceReader {
 	@Qualifier("relayBackgroundLookupExecutor")
 	private Executor backgroundExecutor;
 
+	@Autowired(required = false)
+	private RelayWhopNetBackfill netBackfill;
+
 	@Value("${relay.public-api-url:}")
 	private String publicApiUrl = "";
 
 	public RelayProductResponse enrich(RelayProductResponse response, Long productId) {
 		RelayWhopProduct whop = whopProductRepository.findByProductId(productId).orElse(null);
 		List<RelayOrder> orders = orderRepository.findByProductIdOrderByOrderedAtDesc(productId);
+		if (netBackfill != null) {
+			netBackfill.fill(orders);
+		}
 		boolean live = whop != null && whop.getCheckoutUrl() != null;
 		if (!live && orders.isEmpty()) {
 			return response;
@@ -128,11 +134,26 @@ public class RelayWhopCommerceReader {
 				.<Object>map(o -> new OrderDto(
 						o.getOrderedAt().toString(),
 						o.getAmount().doubleValue(),
-						sourceLabel(o.getSource())))
+						sourceLabel(o.getSource()),
+						o.getNetAmount() == null ? null : o.getNetAmount().doubleValue()))
 				.toList();
 		BigDecimal revenue = orders.stream().map(RelayOrder::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
-		MetricsDto metrics = new MetricsDto(orders.size(), revenue.doubleValue(), 0, 0);
+		MetricsDto metrics = new MetricsDto(orders.size(), revenue.doubleValue(), 0, 0, netRevenue(orders));
 		return response.withCommerce(orderDtos, publish, metrics);
+	}
+
+	/** Null when any order has no recorded Whop payout, so a partial sum is not shown as the total. */
+	static Double netRevenue(List<RelayOrder> orders) {
+		if (orders == null || orders.isEmpty()) {
+			return 0.0;
+		}
+		if (orders.stream().anyMatch(order -> order.getNetAmount() == null)) {
+			return null;
+		}
+		return orders.stream()
+				.map(RelayOrder::getNetAmount)
+				.reduce(BigDecimal.ZERO, BigDecimal::add)
+				.doubleValue();
 	}
 
 	private String buildDeliveryUrl(String deliveryToken) {

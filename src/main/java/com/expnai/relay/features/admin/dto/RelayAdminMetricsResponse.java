@@ -17,7 +17,10 @@ public record RelayAdminMetricsResponse(
 		/** Paid Paddle and Stripe totals that were actually stored, refunds excluded. */
 		String subscriptionRevenue,
 		long whopSales,
+		/** Gross customer payments (Whop {@code usd_total}). */
 		String whopRevenue,
+		/** Creator payout after Whop fees. Null until every sale has {@code amount_after_fees}. */
+		String whopNetRevenue,
 		YoutubeContext youtube) {
 
 	public record YoutubeContext(

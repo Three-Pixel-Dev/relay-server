@@ -63,7 +63,7 @@ public record RelayProductResponse(
 			int leads,
 			int visits) {
 		MetricsDto base = metrics != null ? metrics : new MetricsDto(0, 0.0, 0, 0);
-		MetricsDto merged = new MetricsDto(base.sales(), base.revenue(), leads, visits);
+		MetricsDto merged = new MetricsDto(base.sales(), base.revenue(), leads, visits, base.netRevenue());
 		return new RelayProductResponse(
 				id, name, input, mode, forElse, client, authorName, partnerId, sources, profile, instagramCoverage,
 				orders, pockets, pocket, marketCoverage, type, typePriceSuggestions, structure, words, pageCount, pageCountA4, brand, files, stage, cur, steps, thread,
@@ -82,7 +82,10 @@ public record RelayProductResponse(
 	) {
 	}
 
-	public record OrderDto(String t, double amt, String via) {
+	public record OrderDto(String t, double amt, String via, Double net) {
+		public OrderDto(String t, double amt, String via) {
+			this(t, amt, via, null);
+		}
 	}
 	@JsonInclude(JsonInclude.Include.NON_NULL)
 	public record InstagramCoverageDto(
@@ -471,8 +474,13 @@ public record RelayProductResponse(
 			int sales,
 			double revenue,
 			int leads,
-			int visits
+			int visits,
+			/** Sum of Whop {@code amount_after_fees}. Null when any sale is missing that payout. */
+			Double netRevenue
 	) {
+		public MetricsDto(int sales, double revenue, int leads, int visits) {
+			this(sales, revenue, leads, visits, null);
+		}
 	}
 }
 
