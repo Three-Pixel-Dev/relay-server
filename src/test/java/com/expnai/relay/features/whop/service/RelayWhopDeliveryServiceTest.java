@@ -204,4 +204,25 @@ class RelayWhopDeliveryServiceTest {
 		ResponseEntity<Resource> file = deliveryService.file(TOKEN, 99L, buyerCookie.getValue());
 		assertEquals(HttpStatus.SERVICE_UNAVAILABLE, file.getStatusCode());
 	}
+
+	@Test
+	void buyerDownloadStripsVersionSuffixFromContentDisposition() throws Exception {
+		Path versionedPdf = tempDir.resolve("calm-walk-guide-letter-v1.pdf");
+		Files.writeString(versionedPdf, "%PDF-1.4 sample");
+		productFile.setUrl("products/5/exports/calm-walk-guide-letter-v1.pdf");
+		when(fileStorage.resolvePath(productFile.getUrl())).thenReturn(versionedPdf);
+
+		ResponseCookie buyerCookie = sessionService.createBuyerSessionCookie("user_buyer_1", TOKEN);
+		when(whopApi.checkUserAccess("seller_whop_key", "user_buyer_1", "prod_whop_5"))
+				.thenReturn(new WhopUserAccess(true, "customer"));
+
+		ResponseEntity<Resource> file = deliveryService.file(TOKEN, 99L, buyerCookie.getValue());
+		assertEquals(HttpStatus.OK, file.getStatusCode());
+		String contentDisposition = file.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION);
+		assertNotNull(contentDisposition);
+		assertFalse(contentDisposition.contains("-v1"));
+		assertEquals(
+				"attachment; filename=\"calm-walk-guide-letter.pdf\"; filename*=UTF-8''calm-walk-guide-letter.pdf",
+				contentDisposition);
+	}
 }

@@ -32,6 +32,7 @@ import com.expnai.relay.domain.repository.RelayBrandRepository;
 import com.expnai.relay.domain.repository.RelayProductFileRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
+import com.expnai.relay.features.product.export.ExportFileNames;
 import com.expnai.relay.features.product.storage.FileStorageService;
 import com.expnai.relay.features.whop.client.WhopApiClient;
 import com.expnai.relay.features.whop.client.WhopApiClient.WhopUserAccess;
@@ -245,7 +246,8 @@ public class RelayWhopDeliveryService {
 		}
 		return ResponseEntity.ok()
 				.contentType(mediaType(file.getFileType()))
-				.header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + path.getFileName() + "\"")
+				.header(HttpHeaders.CONTENT_DISPOSITION,
+						ExportFileNames.contentDisposition(path.getFileName().toString()))
 				.header(HttpHeaders.CACHE_CONTROL, "no-store")
 				.body(new FileSystemResource(path));
 	}

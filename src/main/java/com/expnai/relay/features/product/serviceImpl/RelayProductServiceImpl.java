@@ -78,6 +78,7 @@ import com.expnai.relay.features.product.dto.request.RelayUpdateBrandRequest;
 import com.expnai.relay.features.product.dto.response.RelayListingDraftResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductSelectionResponse;
+import com.expnai.relay.features.product.export.ExportFileNames;
 import com.expnai.relay.features.product.export.ReadyExportWorker;
 import com.expnai.relay.features.product.ingest.BrandingGenerationWorker;
 import com.expnai.relay.features.product.ingest.ManuscriptGenerationWorker;
@@ -1333,11 +1334,11 @@ public class RelayProductServiceImpl implements RelayProductService {
 		if (!Files.exists(path) || !Files.isRegularFile(path)) {
 			throw new ResourceNotFoundException("Export file is missing on disk");
 		}
-		String filename = path.getFileName().toString();
+		String contentDisposition = ExportFileNames.contentDisposition(path.getFileName().toString());
 		MediaType mediaType = resolveExportMediaType(file.getFileType());
 		return ResponseEntity.ok()
 				.contentType(mediaType)
-				.header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+				.header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition)
 				.body(new FileSystemResource(path));
 	}
 
