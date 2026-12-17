@@ -6,7 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -131,15 +133,23 @@ class RelayAdminSubscribersServiceTest {
 		RelayUser buyer = user(1L, "Buyer", "buyer@example.com");
 		RelaySubscription paid = subscription(buyer, "sub_01hpaddle", RelaySubscriptionPlan.SIX_MONTHS);
 		paid.setPaymentProvider("PADDLE");
+		paid.setCurrentPeriodEnd(Instant.parse("2099-06-01T00:00:00Z"));
 		when(users.findById(1L)).thenReturn(Optional.of(buyer));
 		when(subscriptions.findFirstByUserIdOrderByCreatedAtDesc(1L)).thenReturn(Optional.of(paid));
 		when(subscriptions.findByUserIdOrderByCreatedAtDesc(1L)).thenReturn(List.of(paid));
 
 		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("cancel", null, null));
 
-		verify(paddle).cancelSubscription("sub_01hpaddle");
-		assertTrue(outcome.message().contains("Paddle subscription canceled"));
-		assertEquals("CANCELED", outcome.detail().current().status());
+		verify(paddle).cancelSubscriptionAtPeriodEnd("sub_01hpaddle");
+		verify(paddle, never()).cancelSubscription(anyString());
+		verify(paddle, never()).refundTransaction(anyString());
+		assertTrue(outcome.message().contains("stays active until the current period ends"));
+		assertTrue(outcome.message().contains("No refund"));
+		assertEquals("ACTIVE", outcome.detail().current().status());
+		assertTrue(outcome.detail().current().cancelAtPeriodEnd());
+		assertEquals("2099-06-01T00:00:00Z", outcome.detail().current().currentPeriodEnd());
+		assertTrue(paid.isCancelAtPeriodEnd());
+		assertEquals(RelaySubscriptionStatus.ACTIVE, paid.getStatus());
 	}
 
 	@Test
@@ -147,10 +157,12 @@ class RelayAdminSubscribersServiceTest {
 		givenBuyerWith("txn_01h");
 		when(paddle.subscriptionIdFor("txn_01h")).thenReturn("sub_01abc");
 
-		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("cancel", null, null));
+		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("cancel_at_period_end", null, null));
 
-		verify(paddle).cancelSubscription("sub_01abc");
-		assertTrue(outcome.message().contains("Paddle subscription canceled"));
+		verify(paddle).cancelSubscriptionAtPeriodEnd("sub_01abc");
+		verify(paddle, never()).cancelSubscription(anyString());
+		assertTrue(outcome.message().contains("end of the billing period"));
+		assertEquals("ACTIVE", outcome.detail().current().status());
 	}
 
 	@Test
@@ -215,10 +227,29 @@ class RelayAdminSubscribersServiceTest {
 
 		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("cancel", null, null));
 
-		verify(paddle).cancelSubscription("sub_01new");
-		verify(paddle).cancelSubscription("sub_01old");
+		verify(paddle).cancelSubscriptionAtPeriodEnd("sub_01new");
+		verify(paddle).cancelSubscriptionAtPeriodEnd("sub_01old");
+		verify(paddle, never()).cancelSubscription(anyString());
 		assertTrue(outcome.message().contains("2 Paddle subscriptions"));
-		assertEquals(RelaySubscriptionStatus.CANCELED, latest.getStatus());
+		assertEquals(RelaySubscriptionStatus.ACTIVE, latest.getStatus());
+		assertTrue(latest.isCancelAtPeriodEnd());
+		assertEquals(RelaySubscriptionStatus.CANCELED, older.getStatus());
+	}
+
+	@Test
+	void cancelNowRefundCancelsImmediatelyAndRefunds() {
+		givenBuyerWith("sub_01abc");
+		when(paddle.latestTransactionId("sub_01abc")).thenReturn("txn_02renewal");
+		when(paddle.refundTransaction("txn_02renewal")).thenReturn("adj_9");
+
+		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("cancel_now_refund", null, null));
+
+		verify(paddle).cancelSubscription("sub_01abc");
+		verify(paddle).refundTransaction("txn_02renewal");
+		verify(paddle, never()).cancelSubscriptionAtPeriodEnd(anyString());
+		assertTrue(outcome.message().contains("adj_9"));
+		assertEquals("CANCELED", outcome.detail().current().status());
+		assertTrue(outcome.detail().current().refundedAt() != null);
 	}
 
 	@Test

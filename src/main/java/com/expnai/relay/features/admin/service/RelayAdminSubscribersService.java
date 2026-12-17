@@ -119,14 +119,15 @@ public class RelayAdminSubscribersService {
 		String action = request.action().trim().toLowerCase(Locale.ROOT).replace('-', '_');
 		RelayUser user = requireUser(userId);
 		String message = switch (action) {
-			case "cancel" -> cancel(user);
+			case "cancel", "cancel_at_period_end" -> cancelAtPeriodEnd(user);
+			case "cancel_now_refund" -> refund(user);
 			case "extend" -> extend(user, request.days());
 			case "refund" -> refund(user);
 			case "block" -> block(user, true);
 			case "unblock" -> block(user, false);
 			case "free_access", "free" -> freeAccess(user, request.plan());
 			default -> throw new BusinessRuleException(
-					"Action must be one of: cancel, extend, refund, block, unblock, free_access.");
+					"Action must be one of: cancel, cancel_now_refund, extend, refund, block, unblock, free_access.");
 		};
 		List<RelaySubscription> history = subscriptionRepository.findByUserIdOrderByCreatedAtDesc(userId);
 		return new ActionOutcome(message, toDetail(user, history));
@@ -135,18 +136,63 @@ public class RelayAdminSubscribersService {
 	public record ActionOutcome(String message, RelayAdminSubscriberDetailResponse detail) {
 	}
 
-	private String cancel(RelayUser user) {
+	/**
+	 * Default admin cancel. Access stays on until the current period ends, and nothing is refunded.
+	 */
+	private String cancelAtPeriodEnd(RelayUser user) {
 		List<RelaySubscription> history = subscriptionRepository.findByUserIdOrderByCreatedAtDesc(user.getId());
 		if (history.isEmpty()) {
 			throw new BusinessRuleException("This user has no subscription to cancel.");
 		}
-		// Ask Paddle even when RelayGuy says canceled: it may still be billing.
-		int stopped = cancelAllOnPaddle(history);
-		int ended = endPlans(history);
-		if (stopped == 0 && ended == 0) {
-			return "Subscription is already canceled.";
+		// Ask Paddle even when RelayGuy says canceled: an older subscription may still be set to renew.
+		int scheduled = scheduleCancelAtPeriodEndOnPaddle(history);
+		int marked = markCancelAtPeriodEnd(history);
+		if (scheduled == 0 && marked == 0) {
+			return "Subscription is already set to cancel at period end.";
 		}
-		return "Subscription canceled." + paddleCanceledNote(stopped);
+		return "Subscription stays active until the current period ends. No refund."
+				+ paddlePeriodEndNote(scheduled);
+	}
+
+	/**
+	 * Buying a new plan ends the old one only in RelayGuy, so earlier Paddle subscriptions can
+	 * still be set to renew. Schedules each one to stop at its period end and returns how many.
+	 */
+	private int scheduleCancelAtPeriodEndOnPaddle(List<RelaySubscription> history) {
+		int scheduled = 0;
+		for (String subscriptionId : paddleSubscriptionIds(history)) {
+			if (!paddleCheckoutService.isSubscriptionCanceled(subscriptionId)) {
+				paddleCheckoutService.cancelSubscriptionAtPeriodEnd(subscriptionId);
+				scheduled++;
+			}
+		}
+		return scheduled;
+	}
+
+	/** Keeps every plan that still gives access, and flags it to stop when the period ends. */
+	private int markCancelAtPeriodEnd(List<RelaySubscription> history) {
+		int marked = 0;
+		for (RelaySubscription sub : history) {
+			if (sub.getStatus() == RelaySubscriptionStatus.CANCELED || sub.getStatus() == RelaySubscriptionStatus.EXPIRED) {
+				continue;
+			}
+			if (sub.isCancelAtPeriodEnd()) {
+				continue;
+			}
+			sub.setCancelAtPeriodEnd(true);
+			subscriptionRepository.save(sub);
+			marked++;
+		}
+		return marked;
+	}
+
+	private static String paddlePeriodEndNote(int scheduled) {
+		if (scheduled == 0) {
+			return "";
+		}
+		return scheduled == 1
+				? " Paddle will cancel at the end of the billing period."
+				: " " + scheduled + " Paddle subscriptions will cancel at the end of the billing period.";
 	}
 
 	/**
@@ -154,6 +200,17 @@ public class RelayAdminSubscribersService {
 	 * still be billing. Stops every one of them and returns how many.
 	 */
 	private int cancelAllOnPaddle(List<RelaySubscription> history) {
+		int stopped = 0;
+		for (String subscriptionId : paddleSubscriptionIds(history)) {
+			if (!paddleCheckoutService.isSubscriptionCanceled(subscriptionId)) {
+				paddleCheckoutService.cancelSubscription(subscriptionId);
+				stopped++;
+			}
+		}
+		return stopped;
+	}
+
+	private Set<String> paddleSubscriptionIds(List<RelaySubscription> history) {
 		Set<String> subscriptionIds = new LinkedHashSet<>();
 		for (RelaySubscription sub : history) {
 			String reference = paymentReference(sub);
@@ -164,14 +221,7 @@ public class RelayAdminSubscribersService {
 				}
 			}
 		}
-		int stopped = 0;
-		for (String subscriptionId : subscriptionIds) {
-			if (!paddleCheckoutService.isSubscriptionCanceled(subscriptionId)) {
-				paddleCheckoutService.cancelSubscription(subscriptionId);
-				stopped++;
-			}
-		}
-		return stopped;
+		return subscriptionIds;
 	}
 
 	/** Ends any plan that still gives access in RelayGuy and returns how many. */

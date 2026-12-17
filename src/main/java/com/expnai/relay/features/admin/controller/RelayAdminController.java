@@ -72,7 +72,7 @@ public class RelayAdminController {
 
 	@PostMapping("/subscribers/{userId}/actions")
 	@PreAuthorize("hasRole('ADMIN')")
-	@Operation(summary = "Cancel, extend, refund, block, unblock, or grant free access")
+	@Operation(summary = "Cancel at period end, cancel now and refund, extend, refund, block, unblock, or grant free access")
 	public ApiResponse<RelayAdminSubscriberDetailResponse> subscriberAction(
 			@PathVariable Long userId,
 			@RequestBody RelayAdminSubscriberActionRequest request) {

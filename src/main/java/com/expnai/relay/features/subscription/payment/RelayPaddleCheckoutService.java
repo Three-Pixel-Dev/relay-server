@@ -236,6 +236,26 @@ public class RelayPaddleCheckoutService {
 				"effective_from", "immediately"));
 	}
 
+	/**
+	 * Stops renewal at the end of the current billing period. The subscription stays active
+	 * until then, and this does not refund. A cancel that Paddle has already scheduled is left as-is.
+	 */
+	public void cancelSubscriptionAtPeriodEnd(String subscriptionId) {
+		if (!StringUtils.hasText(subscriptionId)) {
+			throw new BusinessRuleException("Paddle subscription id is required.");
+		}
+		String id = subscriptionId.trim();
+		JsonNode subscription = get("/subscriptions/" + id);
+		if ("canceled".equalsIgnoreCase(text(subscription, "status"))) {
+			return;
+		}
+		if ("cancel".equalsIgnoreCase(text(subscription.path("scheduled_change"), "action"))) {
+			return;
+		}
+		post("/subscriptions/" + id + "/cancel", java.util.Map.of(
+				"effective_from", "next_billing_period"));
+	}
+
 	/** Moves the next Paddle bill to {@code nextBilledAt} without a proration charge. */
 	public void postponeNextBill(String subscriptionId, Instant nextBilledAt) {
 		if (!StringUtils.hasText(subscriptionId) || nextBilledAt == null) {
