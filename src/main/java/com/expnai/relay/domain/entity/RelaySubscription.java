@@ -69,4 +69,18 @@ public class RelaySubscription extends MasterEntity {
 
 	@Column(name = "refunded_at")
 	private Instant refundedAt;
+
+	/**
+	 * IANA zone from the browser when the user activated this plan (for example Asia/Yangon).
+	 * Not used to compute {@link #currentPeriodStart} or {@link #currentPeriodEnd}.
+	 */
+	@Column(name = "submitted_timezone", length = 64)
+	private String submittedTimezone;
+
+	/**
+	 * Wall-clock ISO-8601 datetime with numeric offset at that submit
+	 * (for example 2026-12-18T00:15:30.123+06:30). Text so UTC JDBC cannot shift it.
+	 */
+	@Column(name = "submitted_local_at", length = 40)
+	private String submittedLocalAt;
 }

@@ -18,4 +18,16 @@ public class RelaySubscribeRequest {
 	 * When omitted, {@code RELAY_PAYMENT_PROVIDER} default is used (if enabled).
 	 */
 	private String provider;
+
+	/**
+	 * Browser IANA zone. Required on {@code POST /subscribe}, which records the period.
+	 * Ignored on {@code POST /checkout}, which does not record the period yet.
+	 */
+	private String timezone;
+
+	/**
+	 * Wall-clock ISO-8601 datetime with numeric offset in {@link #timezone}.
+	 * Required on subscribe. Ignored on checkout.
+	 */
+	private String localDateTime;
 }

@@ -29,6 +29,7 @@ import com.expnai.relay.domain.enums.RelaySubscriptionStatus;
 import com.expnai.relay.domain.repository.RelaySubscriptionRepository;
 import com.expnai.relay.domain.repository.RelayUserRepository;
 import com.expnai.relay.features.auth.security.RelayUserPrincipal;
+import com.expnai.relay.features.subscription.SubmitClock;
 import com.expnai.relay.features.subscription.dto.request.RelayConfirmCheckoutRequest;
 import com.expnai.relay.features.subscription.dto.request.RelaySubscribeRequest;
 import com.expnai.relay.features.subscription.dto.response.RelayBillingMessageResponse;
@@ -146,7 +147,9 @@ public class RelaySubscriptionServiceImpl
 		}
 		RelayUser user = requireCurrentUser();
 		RelaySubscriptionPlan plan = requireSupportedPlan(request.getPlan());
+		SubmitClock.Captured clock = SubmitClock.parse(request.getTimezone(), request.getLocalDateTime());
 		RelaySubscription saved = activatePlan(user, plan, null, null);
+		recordSubmitClock(saved, clock);
 		return ApiResponse.created(
 				"Subscription activated locally (no payment provider configured)",
 				subscriptionMapper.toDto(saved));
@@ -175,6 +178,7 @@ public class RelaySubscriptionServiceImpl
 	@Transactional
 	public ApiResponse<RelaySubscriptionResponse> confirmCheckout(RelayConfirmCheckoutRequest request) {
 		RelayUser user = requireCurrentUser();
+		SubmitClock.Captured clock = SubmitClock.parse(request.getTimezone(), request.getLocalDateTime());
 		String sessionId = request.getSessionId() == null ? "" : request.getSessionId().trim();
 		if (sessionId.startsWith("txn_")) {
 			JsonNode transaction = paddleCheckoutService.getTransaction(sessionId);
@@ -183,6 +187,7 @@ public class RelaySubscriptionServiceImpl
 				throw new BusinessRuleException("Checkout session does not belong to the current user.");
 			}
 			RelaySubscription saved = activateFromPaidCheckout(payload);
+			recordSubmitClock(saved, clock);
 			return ApiResponse.ok("Subscription activated", subscriptionMapper.toDto(saved));
 		}
 		Session session = stripeCardCheckoutService.retrieveSession(sessionId);
@@ -198,6 +203,7 @@ public class RelaySubscriptionServiceImpl
 				stripePayload.stripeCustomerId(),
 				stripeAmount(session));
 		RelaySubscription saved = activateFromPaidCheckout(payload);
+		recordSubmitClock(saved, clock);
 		return ApiResponse.ok("Subscription activated", subscriptionMapper.toDto(saved));
 	}
 
@@ -308,6 +314,16 @@ public class RelaySubscriptionServiceImpl
 				"Billing portal not available yet",
 				new RelayBillingMessageResponse(
 						"No payment provider is configured. Set Stripe and/or Paddle credentials to enable checkout."));
+	}
+
+	/** First user submit wins. Webhook activation leaves these null until confirm stamps them. */
+	private void recordSubmitClock(RelaySubscription subscription, SubmitClock.Captured clock) {
+		if (StringUtils.hasText(subscription.getSubmittedTimezone())) {
+			return;
+		}
+		subscription.setSubmittedTimezone(clock.timezone());
+		subscription.setSubmittedLocalAt(clock.localIso());
+		subscriptionRepository.save(subscription);
 	}
 
 	private RelaySubscription activateFromPaidCheckout(RelayPaidCheckoutPayload payload) {
