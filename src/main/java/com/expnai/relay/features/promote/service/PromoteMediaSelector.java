@@ -17,6 +17,8 @@ import com.expnai.relay.domain.entity.RelaySection;
 import com.expnai.relay.domain.repository.RelayBrandRepository;
 import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelaySectionRepository;
+import com.expnai.relay.features.ai.BrandingLlmService;
+import com.expnai.relay.features.ai.BrandingLlmService.BrandPalette;
 import com.expnai.relay.features.product.storage.FileStorageService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -71,7 +73,9 @@ public class PromoteMediaSelector {
 			List<PageMedia> pages,
 			String summary,
 			String sourceMediaJson,
-			List<CoverMedia> covers
+			List<CoverMedia> covers,
+			BrandPalette brandPalette,
+			List<String> sectionTitles
 	) {
 		public GroundedMedia(
 				String productTitle,
@@ -93,7 +97,33 @@ public class PromoteMediaSelector {
 					sourceMediaJson,
 					coverStorageKey != null && !coverStorageKey.isBlank()
 							? List.of(new CoverMedia(0, coverStorageKey, ownerCoverPath))
-							: List.of());
+							: List.of(),
+					null,
+					null);
+		}
+
+		public GroundedMedia(
+				String productTitle,
+				String productTopic,
+				String coverStorageKey,
+				String ownerCoverPath,
+				String coverPublicUrl,
+				List<PageMedia> pages,
+				String summary,
+				String sourceMediaJson,
+				List<CoverMedia> covers) {
+			this(
+					productTitle,
+					productTopic,
+					coverStorageKey,
+					ownerCoverPath,
+					coverPublicUrl,
+					pages,
+					summary,
+					sourceMediaJson,
+					covers,
+					null,
+					null);
 		}
 
 		public List<String> pagePublicUrls() {
@@ -195,6 +225,12 @@ public class PromoteMediaSelector {
 
 		String summary = "cover + " + pages.size() + (pages.size() == 1 ? " page" : " pages");
 		String json = serializeSourceMedia(cover, pages, summary);
+		BrandPalette brandPalette = resolveBrandPalette(brand);
+		List<String> allSectionTitles = usableSections.stream()
+				.map(RelaySection::getTitle)
+				.filter(t -> t != null && !t.isBlank())
+				.map(t -> t.replaceAll("\\s+", " ").trim())
+				.toList();
 
 		return new GroundedMedia(
 				productTitle,
@@ -205,7 +241,9 @@ public class PromoteMediaSelector {
 				List.copyOf(pages),
 				summary,
 				json,
-				resolvedCovers.allReadable());
+				resolvedCovers.allReadable(),
+				brandPalette,
+				allSectionTitles);
 	}
 
 	/**
@@ -295,6 +333,21 @@ public class PromoteMediaSelector {
 					"RELAY_PUBLIC_API_URL must be configured with an HTTPS base URL so Higgsfield can fetch grounded product media.");
 		}
 		return trimmed.endsWith("/") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
+	}
+
+	private BrandPalette resolveBrandPalette(RelayBrand brand) {
+		if (brand != null && brand.getPaletteJson() != null && !brand.getPaletteJson().isBlank()) {
+			try {
+				BrandPalette parsed = objectMapper.readValue(brand.getPaletteJson(), BrandPalette.class);
+				if (parsed != null && parsed.cols() != null && parsed.cols().size() >= 5) {
+					return parsed;
+				}
+			}
+			catch (Exception ignored) {
+			}
+		}
+		Integer paletteIndex = brand != null ? brand.getPaletteIndex() : null;
+		return BrandingLlmService.housePalette(paletteIndex);
 	}
 
 	private Map<String, String> parsePageGraphics(RelayBrand brand) {

@@ -5,8 +5,8 @@ import java.util.List;
 
 /**
  * Pure-function timeline builder for flip-through videos.
- * Computes hold durations and page-turn segments to target ~18s runtime
- * with cycling support for small image sets.
+ * Computes hold durations and page-turn segments to target ~18-20s runtime
+ * with cycling support for small image sets and optional end card.
  */
 public final class FlipThroughTimeline {
 
@@ -17,6 +17,8 @@ public final class FlipThroughTimeline {
 	public static final double ABSOLUTE_MIN_HOLD_SEC = 1.2;
 	public static final double MAX_HOLD_SEC = 4.0;
 	public static final double COVER_EXTRA_SEC = 0.5;
+	public static final double END_CARD_SEC = 2.0;
+	public static final double END_CARD_FADE_SEC = 0.33;
 	public static final int MAX_IMAGES = 9;
 	public static final int FPS = 30;
 
@@ -29,6 +31,15 @@ public final class FlipThroughTimeline {
 	public record Timeline(List<Segment> segments, int totalFrames, double durationSeconds) {
 	}
 
+	public record TimelineWithEndCard(
+			List<Segment> segments,
+			int flipFrames,
+			int endCardFrames,
+			int totalFrames,
+			double durationSeconds
+	) {
+	}
+
 	/**
 	 * Build a timeline from n usable images (cover first if present).
 	 * n must be >= 2.
@@ -39,18 +50,36 @@ public final class FlipThroughTimeline {
 
 	/**
 	 * Build a timeline from n usable images.
-	 * When {@code coverLast} is true, the cover is at index {@code n - 1}, plays last as an end card
+	 * When {@code coverLast} is true, the cover is at index {@code n - 1}, plays last
 	 * with the cover hold, and cycling repeats only interior pages ({@code 0..n-2}) before turning into the cover.
 	 * n must be >= 2.
 	 */
 	public static Timeline build(int imageCount, boolean coverLast) {
+		return buildForBounds(imageCount, coverLast, TARGET_SEC, MAX_SEC);
+	}
+
+	/**
+	 * Build a flip-through timeline reserving the final {@value #END_CARD_SEC} seconds for the end card,
+	 * while keeping overall duration within ~18–20 seconds.
+	 */
+	public static TimelineWithEndCard buildWithEndCard(int imageCount, boolean coverLast) {
+		int endCardFrames = (int) Math.round(END_CARD_SEC * FPS);
+		double flipTarget = TARGET_SEC - END_CARD_SEC + 0.5; // 16.5s flip + 2.0s end card ~= 18.5-19.5s
+		double flipMax = MAX_SEC - END_CARD_SEC; // 18.0s max flip + 2.0s end card <= 20.0s
+		Timeline flip = buildForBounds(imageCount, coverLast, flipTarget, flipMax);
+		int totalFrames = flip.totalFrames() + endCardFrames;
+		double durationSeconds = Math.round((double) totalFrames / FPS * 10.0) / 10.0;
+		return new TimelineWithEndCard(flip.segments(), flip.totalFrames(), endCardFrames, totalFrames, durationSeconds);
+	}
+
+	private static Timeline buildForBounds(int imageCount, boolean coverLast, double targetSec, double maxSec) {
 		if (imageCount < 2) {
 			throw new IllegalArgumentException("Flip-through requires at least 2 images, got " + imageCount);
 		}
 		int n = Math.min(imageCount, MAX_IMAGES);
 
 		// Compute base hold
-		double rawHold = (TARGET_SEC - (n - 1) * TURN_SEC) / n;
+		double rawHold = (targetSec - (n - 1) * TURN_SEC) / n;
 		double hold = clamp(rawHold, MIN_HOLD_SEC, MAX_HOLD_SEC);
 
 		// Build initial sequence: cover gets extra
@@ -60,32 +89,31 @@ public final class FlipThroughTimeline {
 			holdSecs.add(h);
 		}
 
-		double totalSec = computeTotal(holdSecs, n);
+		double totalSec = computeTotal(holdSecs);
 
 		// If too short even at MAX_HOLD_SEC, cycle interior pages
-		if (totalSec < TARGET_SEC) {
+		if (totalSec < targetSec) {
 			// Try extending holds to max first
 			List<Double> maxHolds = new ArrayList<>();
 			for (int i = 0; i < n; i++) {
 				double h = MAX_HOLD_SEC + (i == 0 ? COVER_EXTRA_SEC : 0.0);
 				maxHolds.add(h);
 			}
-			double maxTotal = computeTotal(maxHolds, n);
+			double maxTotal = computeTotal(maxHolds);
 
-			if (maxTotal < TARGET_SEC) {
+			if (maxTotal < targetSec) {
 				// Need to cycle interior pages
 				holdSecs = new ArrayList<>(maxHolds);
-				int cycleIdx = 1; // start from first interior page, never repeat cover
-				while (computeTotal(holdSecs, holdSecs.size()) < TARGET_SEC) {
-					int imgIdx = cycleIdx % (n - 1) + 1; // cycles through 1..n-1
+				while (computeTotal(holdSecs) < targetSec) {
 					holdSecs.add(MAX_HOLD_SEC);
-					cycleIdx++;
-					// Safety: don't exceed reasonable length
-					if (holdSecs.size() > 60) break;
+					if (holdSecs.size() > 60) {
+						break;
+					}
 				}
-			} else {
+			}
+			else {
 				// Can reach target by adjusting holds proportionally
-				holdSecs = adjustHoldsToTarget(holdSecs, n, TARGET_SEC);
+				holdSecs = adjustHoldsToTarget(holdSecs, targetSec);
 			}
 		}
 
@@ -103,19 +131,25 @@ public final class FlipThroughTimeline {
 		}
 		totalFrames += (holdFrameCounts.size() - 1) * turnFramesPerTurn;
 
-		// If over MAX_SEC, shrink all holds proportionally (never drop real images).
-		// Only cycled segments (index >= n) may be removed.
-		int maxFrames = (int) Math.round(MAX_SEC * FPS);
+		// If over maxSec, trim surplus cycled segments (only if still >= targetSec),
+		// then shrink all holds proportionally down to ABSOLUTE_MIN_HOLD_SEC.
+		int maxFrames = (int) Math.round(maxSec * FPS);
+		int targetFrames = (int) Math.round(targetSec * FPS);
 		if (totalFrames > maxFrames) {
-			// First try removing cycled segments from the end
 			while (totalFrames > maxFrames && holdFrameCounts.size() > n) {
-				int removedHold = holdFrameCounts.remove(holdFrameCounts.size() - 1);
-				totalFrames -= removedHold + turnFramesPerTurn;
+				int lastHold = holdFrameCounts.get(holdFrameCounts.size() - 1);
+				int candidateTotal = totalFrames - lastHold - turnFramesPerTurn;
+				if (candidateTotal < targetFrames) {
+					break;
+				}
+				holdFrameCounts.remove(holdFrameCounts.size() - 1);
+				holdSecs.remove(holdSecs.size() - 1);
+				totalFrames = candidateTotal;
 			}
-			// If still over, shrink all holds proportionally down to ABSOLUTE_MIN_HOLD_SEC
 			if (totalFrames > maxFrames) {
 				double turnTotalSec = (holdFrameCounts.size() - 1) * TURN_SEC;
-				double availableHoldSec = MAX_SEC - turnTotalSec;
+				double desiredTotalSec = holdFrameCounts.size() > n ? targetSec : maxSec;
+				double availableHoldSec = desiredTotalSec - turnTotalSec;
 				if (availableHoldSec < holdFrameCounts.size() * ABSOLUTE_MIN_HOLD_SEC) {
 					availableHoldSec = holdFrameCounts.size() * ABSOLUTE_MIN_HOLD_SEC;
 				}
@@ -142,7 +176,9 @@ public final class FlipThroughTimeline {
 						}
 					}
 					int cur = holdFrameCounts.get(maxIdx);
-					if (cur <= 1) break; // cannot reduce further
+					if (cur <= 1) {
+						break;
+					}
 					holdFrameCounts.set(maxIdx, cur - 1);
 					totalFrames--;
 				}
@@ -185,19 +221,17 @@ public final class FlipThroughTimeline {
 		return new Timeline(List.copyOf(segments), finalTotalFrames, durationSeconds);
 	}
 
-	private static double computeTotal(List<Double> holdSecs, int segmentCount) {
+	private static double computeTotal(List<Double> holdSecs) {
 		double total = 0;
 		for (double h : holdSecs) {
 			total += h;
 		}
-		// Add turn durations between consecutive segments
 		total += (holdSecs.size() - 1) * TURN_SEC;
 		return total;
 	}
 
-	private static List<Double> adjustHoldsToTarget(List<Double> holdSecs, int n, double target) {
-		// Scale holds proportionally to reach target
-		double currentTotal = computeTotal(holdSecs, n);
+	private static List<Double> adjustHoldsToTarget(List<Double> holdSecs, double target) {
+		double currentTotal = computeTotal(holdSecs);
 		double turnTotal = (holdSecs.size() - 1) * TURN_SEC;
 		double holdTotal = currentTotal - turnTotal;
 		double neededHoldTotal = target - turnTotal;

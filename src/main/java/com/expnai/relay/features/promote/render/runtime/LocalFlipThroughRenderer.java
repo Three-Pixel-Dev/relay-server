@@ -9,7 +9,6 @@ import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -29,14 +28,16 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import com.expnai.relay.common.exception.BusinessRuleException;
+import com.expnai.relay.features.ai.BrandingLlmService.BrandPalette;
 import com.expnai.relay.features.product.storage.FileStorageService;
 import com.expnai.relay.features.promote.music.MusicLibrary;
 import com.expnai.relay.features.promote.music.MusicMoodMatcher;
 import com.expnai.relay.features.promote.music.MusicProperties;
 import com.expnai.relay.features.promote.render.PromoteRenderProperties;
 import com.expnai.relay.features.promote.render.runtime.FlipThroughTimeline.Segment;
-import com.expnai.relay.features.promote.render.runtime.FlipThroughTimeline.Timeline;
+import com.expnai.relay.features.promote.render.runtime.FlipThroughTimeline.TimelineWithEndCard;
 import com.expnai.relay.features.promote.render.runtime.LocalRenderProcessExecutor.ProcessResult;
+import com.expnai.relay.features.promote.render.runtime.ProductPdfPageExtractor.ExtractedPage;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.CoverMedia;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.PageMedia;
@@ -44,8 +45,8 @@ import com.expnai.relay.features.promote.service.PromoteMediaTokenService;
 
 /**
  * Local Java2D + FFmpeg flip-through renderer for promo Shorts.
- * Generates frames in-process using sub-pixel transforms (no jitter),
- * then encodes with FFmpeg. No AI, no external API, zero cost.
+ * Renders brand-colour gradient backgrounds, real portrait PDF pages (with paper-card fallback),
+ * opening hook, per-page section title captions, and a branded end card, then encodes with FFmpeg.
  */
 @Component
 public class LocalFlipThroughRenderer {
@@ -94,31 +95,53 @@ public class LocalFlipThroughRenderer {
 		}
 	}
 
+	public record RenderOptions(
+			BrandPalette brandPalette,
+			String pdfStorageKey,
+			List<String> sectionTitles,
+			String priceDisplay
+	) {
+		public static RenderOptions empty() {
+			return new RenderOptions(null, null, List.of(), null);
+		}
+	}
+
 	public FlipRenderOutput render(Long productId, Long assetId, GroundedMedia media) {
-		return render(productId, assetId, media, null, 0);
+		return render(productId, assetId, media, null, 0, RenderOptions.empty());
 	}
 
 	public FlipRenderOutput render(Long productId, Long assetId, GroundedMedia media, String clipTitle) {
-		return render(productId, assetId, media, clipTitle, 0);
+		return render(productId, assetId, media, clipTitle, 0, RenderOptions.empty());
 	}
 
 	public FlipRenderOutput render(Long productId, Long assetId, GroundedMedia media, String clipTitle, int variantIndex) {
+		return render(productId, assetId, media, clipTitle, variantIndex, RenderOptions.empty());
+	}
+
+	public FlipRenderOutput render(
+			Long productId,
+			Long assetId,
+			GroundedMedia media,
+			String clipTitle,
+			int variantIndex,
+			RenderOptions options) {
 		String baseHttpsUrl = requireHttpsPublicApiUrl();
+		RenderOptions opts = options != null ? options : RenderOptions.empty();
+
 		ResolvedCover resolvedCover = resolveCoverForVariant(media, variantIndex);
 		Path coverPath = resolvedCover != null ? resolvedCover.path() : null;
 		Integer usedCoverVariant = resolvedCover != null ? resolvedCover.variantIndex() : null;
 
-		List<Path> usablePagePaths = collectReadablePagePaths(media);
-		List<Path> selectedPagePaths = FlipThroughVariantSelector.selectPages(usablePagePaths, variantIndex);
-		boolean hasCover = coverPath != null;
-		boolean coverLast = hasCover && FlipThroughVariantSelector.isCoverLast(variantIndex);
-		boolean zoomOut = FlipThroughVariantSelector.isZoomOut(variantIndex);
-		List<Path> imagePaths = FlipThroughVariantSelector.orderSequence(coverPath, selectedPagePaths, variantIndex);
-		if (imagePaths.size() < 2) {
-			throw new BusinessRuleException(
-					"Flip-through requires at least 2 readable product images (cover + pages). Found " + imagePaths.size());
-		}
+		BrandPalette palette = opts.brandPalette() != null
+				? opts.brandPalette()
+				: (media != null ? media.brandPalette() : null);
+		BrandVisualTheme theme = BrandVisualTheme.fromPalette(palette);
 
+		String bookTitle = (media != null && media.productTitle() != null && !media.productTitle().isBlank())
+				? media.productTitle().trim()
+				: "Digital Guide";
+		String hookText = FlipThroughTextLayout.resolveHookText(clipTitle, bookTitle, variantIndex);
+		List<String> sectionTitles = resolveSectionTitles(opts, media);
 		MusicLibrary.Track selectedTrack = resolveMusicTrack(assetId, media, clipTitle);
 
 		boolean acquired;
@@ -138,16 +161,40 @@ public class LocalFlipThroughRenderer {
 		try {
 			Files.createDirectories(jobDir);
 
-			Timeline timeline = FlipThroughTimeline.build(imagePaths.size(), coverLast);
+			// Load cover image if available
+			BufferedImage coverImage = loadImageQuietly(coverPath);
+			SlideSource coverSlide = coverImage != null
+					? new SlideSource(coverImage, null, true, false)
+					: null;
+
+			// Prefer real portrait pages from the exported US-Letter PDF; fall back to page graphics on paper cards.
+			List<SlideSource> selectedInterior = loadInteriorSlidesForVariant(
+					opts.pdfStorageKey(), sectionTitles, media, variantIndex);
+			boolean usedPdfPages = !selectedInterior.isEmpty() && !selectedInterior.get(0).needsPaperCard();
+
+			boolean hasCover = coverSlide != null;
+			boolean coverLast = hasCover && FlipThroughVariantSelector.isCoverLast(variantIndex);
+			boolean zoomOut = FlipThroughVariantSelector.isZoomOut(variantIndex);
+			List<SlideSource> orderedSlides = FlipThroughVariantSelector.orderSequence(
+					coverSlide, selectedInterior, variantIndex);
+			if (orderedSlides.size() < 2) {
+				throw new BusinessRuleException(
+						"Flip-through requires at least 2 readable product images (cover + pages). Found "
+								+ orderedSlides.size());
+			}
+
+			TimelineWithEndCard timeline = FlipThroughTimeline.buildWithEndCard(orderedSlides.size(), coverLast);
 			int durationSeconds = (int) Math.round(timeline.durationSeconds());
 
 			long frameGenStart = System.currentTimeMillis();
 			Path framesDir = jobDir.resolve("frames");
 			Files.createDirectories(framesDir);
-			generateFrames(imagePaths, timeline, framesDir, zoomOut);
+			generateFrames(orderedSlides, coverImage, timeline, framesDir, zoomOut, theme,
+					bookTitle, hookText, opts.priceDisplay());
 			long frameGenMs = System.currentTimeMillis() - frameGenStart;
-			log.info("Flip-through frame generation completed for job {} (variant={} coverVariant={} coverLast={} zoomOut={}): {} frames in {}ms",
-					jobId, variantIndex, usedCoverVariant, coverLast, zoomOut, timeline.totalFrames(), frameGenMs);
+			log.info("Flip-through frame generation completed for job {} (variant={} coverVariant={} coverLast={} zoomOut={} pdfPages={}): {} frames in {}ms",
+					jobId, variantIndex, usedCoverVariant, coverLast, zoomOut, usedPdfPages,
+					timeline.totalFrames(), frameGenMs);
 
 			Path outputMp4 = jobDir.resolve("output.mp4");
 			long ffmpegStart = System.currentTimeMillis();
@@ -182,66 +229,196 @@ public class LocalFlipThroughRenderer {
 		if (imageCount < 2) {
 			return 0;
 		}
-		Timeline t = FlipThroughTimeline.build(imageCount);
+		TimelineWithEndCard t = FlipThroughTimeline.buildWithEndCard(imageCount, false);
 		return (int) Math.round(t.durationSeconds());
 	}
 
-	private void generateFrames(List<Path> imagePaths, Timeline timeline, Path framesDir, boolean zoomOut) throws IOException {
-		PageTurnFrameComposer composer = new PageTurnFrameComposer();
+	private record SlideSource(
+			BufferedImage rawImage,
+			String sectionTitle,
+			boolean isCover,
+			boolean needsPaperCard
+	) {
+	}
+
+	private record PreparedSlide(
+			BufferedImage pageImage,
+			String sectionTitle,
+			boolean isCover
+	) {
+	}
+
+	private record FallbackPageRef(Path path, String sectionTitle) {
+	}
+
+	private List<SlideSource> loadInteriorSlidesForVariant(
+			String pdfStorageKey,
+			List<String> sectionTitles,
+			GroundedMedia media,
+			int variantIndex) {
+		// 1. Try real PDF pages first (capped at 24 rendered pages, nothing cached on disk)
+		if (pdfStorageKey != null && !pdfStorageKey.isBlank()) {
+			Path pdfPath = resolveReadableFilePath(pdfStorageKey);
+			if (pdfPath != null) {
+				try {
+					List<ExtractedPage> pdfPool = ProductPdfPageExtractor.extractPages(
+							pdfPath, sectionTitles, ProductPdfPageExtractor.DEFAULT_MAX_PAGES);
+					if (!pdfPool.isEmpty()) {
+						List<ExtractedPage> picked = FlipThroughVariantSelector.selectPages(pdfPool, variantIndex);
+						List<SlideSource> slides = new ArrayList<>(picked.size());
+						for (ExtractedPage ep : picked) {
+							slides.add(new SlideSource(ep.page(), ep.sectionTitle(), false, false));
+						}
+						return slides;
+					}
+				}
+				catch (Exception ex) {
+					log.warn("Could not extract PDF pages from {}: {} — falling back to section graphics",
+							pdfStorageKey, ex.getMessage());
+				}
+			}
+		}
+
+		// 2. Fallback: existing section illustrations rendered onto portrait paper cards
+		List<FallbackPageRef> usableFallbacks = collectReadableFallbackPages(media);
+		List<FallbackPageRef> selectedFallbacks = FlipThroughVariantSelector.selectPages(usableFallbacks, variantIndex);
+		List<SlideSource> fallbackSlides = new ArrayList<>(selectedFallbacks.size());
+		for (FallbackPageRef ref : selectedFallbacks) {
+			BufferedImage img = loadImageQuietly(ref.path());
+			if (img != null) {
+				fallbackSlides.add(new SlideSource(img, ref.sectionTitle(), false, true));
+			}
+		}
+		return fallbackSlides;
+	}
+
+	private void generateFrames(
+			List<SlideSource> slideSources,
+			BufferedImage coverImage,
+			TimelineWithEndCard timeline,
+			Path framesDir,
+			boolean zoomOut,
+			BrandVisualTheme theme,
+			String bookTitle,
+			String hookText,
+			String priceDisplay) throws IOException {
+		PageTurnFrameComposer composer = new PageTurnFrameComposer(WIDTH, HEIGHT);
 		int turnFrames = (int) Math.round(FlipThroughTimeline.TURN_SEC * FPS);
 
-		// Load only the chosen source images for this variant (<= MAX_IMAGES)
-		List<BufferedImage> sources = new ArrayList<>();
-		for (Path p : imagePaths) {
-			sources.add(ImageIO.read(p.toFile()));
+		// Constant brand gradient background (single allocation)
+		BufferedImage brandBg = composer.prepareBrandBackground(theme);
+
+		// Prepare pages (<= MAX_IMAGES=9)
+		List<PreparedSlide> slides = new ArrayList<>(slideSources.size());
+		for (SlideSource src : slideSources) {
+			BufferedImage prepared = src.needsPaperCard()
+					? composer.prepareFallbackPageCard(src.rawImage(), theme)
+					: composer.preparePage(src.rawImage());
+			slides.add(new PreparedSlide(prepared, src.sectionTitle(), src.isCover()));
 		}
 
-		// Prepare backgrounds and pages (cache all since MAX_IMAGES=9)
-		List<BufferedImage> bgs = new ArrayList<>();
-		List<BufferedImage> pages = new ArrayList<>();
-		for (BufferedImage src : sources) {
-			bgs.add(composer.prepareBackground(src));
-			pages.add(composer.preparePage(src));
-		}
+		// Pre-render the static end card once
+		BufferedImage endCard = composer.prepareEndCard(brandBg, coverImage, bookTitle, priceDisplay, theme);
 
 		ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
 		ImageWriteParam writeParam = writer.getDefaultWriteParam();
 		writeParam.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
 		writeParam.setCompressionQuality(JPEG_QUALITY);
 
+		// Reuse single canvas buffer across frames to keep memory bounded
+		BufferedImage frame = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
+		BufferedImage lastPageFrame = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
+
 		int frameIdx = 0;
 		List<Segment> segments = timeline.segments();
 		for (int s = 0; s < segments.size(); s++) {
 			Segment seg = segments.get(s);
-			BufferedImage bg = bgs.get(seg.imageIndex());
-			BufferedImage page = pages.get(seg.imageIndex());
+			PreparedSlide cur = slides.get(seg.imageIndex());
+			String curCaption = cur.isCover() ? null : cur.sectionTitle();
 
 			// Hold frames
 			for (int f = 0; f < seg.holdFrames(); f++) {
 				double progress = seg.holdFrames() > 1 ? (double) f / (seg.holdFrames() - 1) : 1.0;
-				BufferedImage frame = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
+				double timeSec = (double) frameIdx / FPS;
+
 				Graphics2D g = frame.createGraphics();
-				composer.renderHoldFrame(g, bg, page, progress, zoomOut);
+				composer.renderHoldFrame(g, brandBg, cur.pageImage(), progress, zoomOut);
+				if (curCaption != null && !curCaption.isBlank()) {
+					composer.renderSectionCaption(g, curCaption, 1.0f, theme);
+				}
+				float hookAlpha = composer.hookOpacity(timeSec);
+				if (hookAlpha > 0.001f) {
+					composer.renderHookOverlay(g, hookText, hookAlpha, theme);
+				}
 				g.dispose();
+
+				if (s == segments.size() - 1 && f == seg.holdFrames() - 1) {
+					Graphics2D gl = lastPageFrame.createGraphics();
+					gl.drawImage(frame, 0, 0, null);
+					gl.dispose();
+				}
 				writeFrame(writer, writeParam, frame, framesDir, frameIdx++);
 			}
 
 			// Turn frames (except after last segment)
 			if (s < segments.size() - 1) {
 				Segment nextSeg = segments.get(s + 1);
-				BufferedImage nextBg = bgs.get(nextSeg.imageIndex());
-				BufferedImage nextPage = pages.get(nextSeg.imageIndex());
+				PreparedSlide next = slides.get(nextSeg.imageIndex());
+				String nextCaption = next.isCover() ? null : next.sectionTitle();
+
 				for (int f = 0; f < turnFrames; f++) {
 					double p = (double) f / (turnFrames - 1);
-					BufferedImage frame = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
+					double timeSec = (double) frameIdx / FPS;
+
 					Graphics2D g = frame.createGraphics();
-					composer.renderTurnFrame(g, bg, nextBg, page, nextPage, p, zoomOut);
+					composer.renderTurnFrame(g, brandBg, brandBg, cur.pageImage(), next.pageImage(), p, zoomOut);
+					composer.renderSectionCaptionTransition(g, curCaption, nextCaption, p, theme);
+					float hookAlpha = composer.hookOpacity(timeSec);
+					if (hookAlpha > 0.001f) {
+						composer.renderHookOverlay(g, hookText, hookAlpha, theme);
+					}
 					g.dispose();
 					writeFrame(writer, writeParam, frame, framesDir, frameIdx++);
 				}
 			}
 		}
+
+		// End card frames (smooth cross-fade from final page into end card, then steady hold)
+		int endCardFrames = timeline.endCardFrames();
+		int fadeFrames = Math.min(endCardFrames, Math.max(1, (int) Math.round(FlipThroughTimeline.END_CARD_FADE_SEC * FPS)));
+		for (int f = 0; f < endCardFrames; f++) {
+			if (f < fadeFrames) {
+				double p = fadeFrames > 1 ? (double) (f + 1) / fadeFrames : 1.0;
+				Graphics2D g = frame.createGraphics();
+				composer.renderEndCardTransition(g, lastPageFrame, endCard, p);
+				g.dispose();
+				writeFrame(writer, writeParam, frame, framesDir, frameIdx++);
+			}
+			else {
+				writeFrame(writer, writeParam, endCard, framesDir, frameIdx++);
+			}
+		}
+
 		writer.dispose();
+	}
+
+	private static List<String> resolveSectionTitles(RenderOptions opts, GroundedMedia media) {
+		if (opts != null && opts.sectionTitles() != null && !opts.sectionTitles().isEmpty()) {
+			return opts.sectionTitles();
+		}
+		if (media != null && media.sectionTitles() != null && !media.sectionTitles().isEmpty()) {
+			return media.sectionTitles();
+		}
+		if (media != null && media.pages() != null && !media.pages().isEmpty()) {
+			List<String> titles = new ArrayList<>();
+			for (PageMedia p : media.pages()) {
+				if (p != null && p.title() != null && !p.title().isBlank()) {
+					titles.add(p.title().trim());
+				}
+			}
+			return titles;
+		}
+		return List.of();
 	}
 
 	private static void writeFrame(ImageWriter writer, ImageWriteParam param, BufferedImage frame,
@@ -261,7 +438,6 @@ public class LocalFlipThroughRenderer {
 		List<MusicLibrary.Track> candidates = new ArrayList<>(musicLibrary.enabledTracks(mood.name()));
 		MusicMoodMatcher.Mood poolMood = mood;
 		if (candidates.isEmpty()) {
-			// Fallback for ANY mood with an empty pool (not just DEFAULT): UPBEAT -> CALM -> any enabled
 			candidates = new ArrayList<>(musicLibrary.enabledTracks(MusicMoodMatcher.Mood.UPBEAT.name()));
 			poolMood = MusicMoodMatcher.Mood.UPBEAT;
 			if (candidates.isEmpty()) {
@@ -292,7 +468,8 @@ public class LocalFlipThroughRenderer {
 			List<String> cmd;
 			if (useMusic) {
 				cmd = buildMusicCommand(framesDir, outputMp4, track, totalFrames);
-			} else {
+			}
+			else {
 				cmd = buildSilentCommand(framesDir, outputMp4);
 			}
 			try {
@@ -408,8 +585,8 @@ public class LocalFlipThroughRenderer {
 		return null;
 	}
 
-	private List<Path> collectReadablePagePaths(GroundedMedia media) {
-		List<Path> paths = new ArrayList<>();
+	private List<FallbackPageRef> collectReadableFallbackPages(GroundedMedia media) {
+		List<FallbackPageRef> refs = new ArrayList<>();
 		if (media != null && media.pages() != null) {
 			for (PageMedia page : media.pages()) {
 				if (page == null) {
@@ -422,11 +599,27 @@ public class LocalFlipThroughRenderer {
 				}
 				Path pagePath = resolveImagePath(key, ownerPath);
 				if (pagePath != null) {
-					paths.add(pagePath);
+					String title = (page.title() != null && !page.title().isBlank()) ? page.title().trim() : null;
+					refs.add(new FallbackPageRef(pagePath, title));
 				}
 			}
 		}
-		return paths;
+		return refs;
+	}
+
+	private Path resolveReadableFilePath(String storageKey) {
+		try {
+			if (storageKey != null && !storageKey.isBlank()) {
+				Path resolved = fileStorageService.resolvePath(storageKey);
+				if (resolved != null && Files.exists(resolved) && Files.isRegularFile(resolved) && Files.size(resolved) > 0) {
+					return resolved;
+				}
+			}
+		}
+		catch (Exception ex) {
+			log.debug("Could not resolve file path for key={}: {}", storageKey, ex.getMessage());
+		}
+		return null;
 	}
 
 	private Path resolveImagePath(String storageKey, String ownerPath) {
@@ -448,6 +641,19 @@ public class LocalFlipThroughRenderer {
 			log.debug("Could not resolve image path for key={} owner={}: {}", storageKey, ownerPath, ex.getMessage());
 		}
 		return null;
+	}
+
+	private static BufferedImage loadImageQuietly(Path path) {
+		if (path == null) {
+			return null;
+		}
+		try {
+			return ImageIO.read(path.toFile());
+		}
+		catch (Exception ex) {
+			log.debug("Could not read image {}: {}", path, ex.getMessage());
+			return null;
+		}
 	}
 
 	private String requireHttpsPublicApiUrl() {

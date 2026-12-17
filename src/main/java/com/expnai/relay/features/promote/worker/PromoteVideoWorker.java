@@ -7,6 +7,7 @@ import java.util.Locale;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -14,29 +15,35 @@ import org.springframework.transaction.support.TransactionTemplate;
 import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.common.logging.RelayTrace;
 import com.expnai.relay.common.persistence.AuditUserContext;
+import com.expnai.relay.domain.entity.RelayListing;
 import com.expnai.relay.domain.entity.RelayProduct;
+import com.expnai.relay.domain.entity.RelayProductFile;
 import com.expnai.relay.domain.entity.RelayPromoAsset;
 import com.expnai.relay.domain.entity.RelayThreadMessage;
 import com.expnai.relay.domain.enums.RelayPromoAssetStatus;
 import com.expnai.relay.domain.enums.RelayPromoAssetType;
 import com.expnai.relay.domain.enums.RelayThreadWho;
+import com.expnai.relay.domain.repository.RelayListingRepository;
+import com.expnai.relay.domain.repository.RelayProductFileRepository;
 import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
 import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
+import com.expnai.relay.features.ai.BrandingLlmService.BrandPalette;
 import com.expnai.relay.features.product.sse.ProductSseHub;
 import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient;
+import com.expnai.relay.features.promote.render.FlipThroughRenderEngine;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderProgress;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderRequest;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderResult;
-import com.expnai.relay.features.promote.render.FlipThroughRenderEngine;
 import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
+import com.expnai.relay.features.promote.render.runtime.BrandVisualTheme;
+import com.expnai.relay.features.promote.render.runtime.ProductPdfPageExtractor;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
+import com.expnai.relay.features.promote.service.PromoteMediaSelector.PageMedia;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-
-import lombok.RequiredArgsConstructor;
 
 /**
  * Async render worker for one grounded promo Short. First video -> GATE; rest -> DONE.
@@ -44,7 +51,6 @@ import lombok.RequiredArgsConstructor;
  * while preserving Promote status transitions, spend accounting, thread notes, and SSE updates.
  */
 @Service
-@RequiredArgsConstructor
 public class PromoteVideoWorker {
 
 	private static final Logger log = LoggerFactory.getLogger(PromoteVideoWorker.class);
@@ -57,6 +63,43 @@ public class PromoteVideoWorker {
 	private final PromoteRenderEngineSelector renderEngineSelector;
 	private final ProductSseHub productSseHub;
 	private final TransactionTemplate transactionTemplate;
+	private final RelayProductFileRepository productFileRepository;
+	private final RelayListingRepository listingRepository;
+
+	@Autowired
+	public PromoteVideoWorker(
+			RelayProductRepository productRepository,
+			RelayPromoAssetRepository promoAssetRepository,
+			RelayThreadMessageRepository threadMessageRepository,
+			PromoteMediaSelector mediaSelector,
+			PromoteRenderEngineSelector renderEngineSelector,
+			ProductSseHub productSseHub,
+			TransactionTemplate transactionTemplate,
+			RelayProductFileRepository productFileRepository,
+			RelayListingRepository listingRepository) {
+		this.productRepository = productRepository;
+		this.promoAssetRepository = promoAssetRepository;
+		this.threadMessageRepository = threadMessageRepository;
+		this.mediaSelector = mediaSelector;
+		this.renderEngineSelector = renderEngineSelector;
+		this.productSseHub = productSseHub;
+		this.transactionTemplate = transactionTemplate;
+		this.productFileRepository = productFileRepository;
+		this.listingRepository = listingRepository;
+	}
+
+	/** Backward-compatible constructor for unit tests that do not supply export/listing repositories. */
+	public PromoteVideoWorker(
+			RelayProductRepository productRepository,
+			RelayPromoAssetRepository promoAssetRepository,
+			RelayThreadMessageRepository threadMessageRepository,
+			PromoteMediaSelector mediaSelector,
+			PromoteRenderEngineSelector renderEngineSelector,
+			ProductSseHub productSseHub,
+			TransactionTemplate transactionTemplate) {
+		this(productRepository, promoAssetRepository, threadMessageRepository, mediaSelector,
+				renderEngineSelector, productSseHub, transactionTemplate, null, null);
+	}
 
 	@Async("promoRenderTaskExecutor")
 	public void generateAsync(Long productId, Long userId, Long assetId, boolean firstVideoGate) {
@@ -80,7 +123,8 @@ public class PromoteVideoWorker {
 			}));
 
 			RenderRequest req = new RenderRequest(
-					productId, userId, assetId, ctx.clipTitle(), ctx.media(), firstVideoGate, ctx.variantIndex());
+					productId, userId, assetId, ctx.clipTitle(), ctx.media(), firstVideoGate, ctx.variantIndex(),
+					ctx.brandPalette(), ctx.pdfStorageKey(), ctx.sectionTitles(), ctx.priceDisplay());
 			RenderResult result = renderEngineSelector.execute(
 					req, progress -> updateProviderProgressQuietly(assetId, progress));
 
@@ -120,8 +164,44 @@ public class PromoteVideoWorker {
 			String clipTitle = asset.getTitle() != null && !asset.getTitle().isBlank()
 					? asset.getTitle().trim()
 					: "Product flip-through";
-			return new RenderContext(clipTitle, media, variantIndex);
+
+			BrandPalette brandPalette = media != null ? media.brandPalette() : null;
+			List<String> sectionTitles = resolveSectionTitles(media);
+			String pdfStorageKey = null;
+			String priceDisplay = null;
+			if (isFlipThrough) {
+				if (productFileRepository != null) {
+					List<RelayProductFile> files = productFileRepository.findByProductIdOrderByIdAsc(productId);
+					pdfStorageKey = ProductPdfPageExtractor.findLatestLetterPdfKey(files);
+				}
+				if (listingRepository != null) {
+					RelayListing whopListing = listingRepository
+							.findFirstByProductIdAndPlatformIgnoreCase(productId, "whop")
+							.orElse(null);
+					if (whopListing != null) {
+						priceDisplay = BrandVisualTheme.formatPrice(whopListing.getPrice(), null);
+					}
+				}
+			}
+			return new RenderContext(
+					clipTitle, media, variantIndex, brandPalette, pdfStorageKey, sectionTitles, priceDisplay);
 		});
+	}
+
+	private static List<String> resolveSectionTitles(GroundedMedia media) {
+		if (media == null) {
+			return List.of();
+		}
+		if (media.sectionTitles() != null && !media.sectionTitles().isEmpty()) {
+			return media.sectionTitles();
+		}
+		if (media.pages() != null && !media.pages().isEmpty()) {
+			return media.pages().stream()
+					.map(PageMedia::title)
+					.filter(t -> t != null && !t.isBlank())
+					.toList();
+		}
+		return List.of();
 	}
 
 	private int resolveVariantIndex(Long productId, Long assetId) {
@@ -278,7 +358,15 @@ public class PromoteVideoWorker {
 		}
 	}
 
-	private record RenderContext(String clipTitle, GroundedMedia media, int variantIndex) {
+	private record RenderContext(
+			String clipTitle,
+			GroundedMedia media,
+			int variantIndex,
+			BrandPalette brandPalette,
+			String pdfStorageKey,
+			List<String> sectionTitles,
+			String priceDisplay
+	) {
 	}
 
 	/** Kick several remaining videos after gate approve. */

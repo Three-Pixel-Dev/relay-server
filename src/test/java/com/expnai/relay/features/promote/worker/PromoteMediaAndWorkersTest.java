@@ -36,7 +36,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.domain.entity.RelayBrand;
+import com.expnai.relay.domain.entity.RelayListing;
 import com.expnai.relay.domain.entity.RelayProduct;
+import com.expnai.relay.domain.entity.RelayProductFile;
 import com.expnai.relay.domain.entity.RelayPromoAsset;
 import com.expnai.relay.domain.entity.RelaySection;
 import com.expnai.relay.domain.entity.RelayServiceConnection;
@@ -47,12 +49,15 @@ import com.expnai.relay.domain.enums.RelayPromoAssetStatus;
 import com.expnai.relay.domain.enums.RelayPromoAssetType;
 import com.expnai.relay.domain.enums.RelayServiceStatus;
 import com.expnai.relay.domain.repository.RelayBrandRepository;
+import com.expnai.relay.domain.repository.RelayListingRepository;
+import com.expnai.relay.domain.repository.RelayProductFileRepository;
 import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
 import com.expnai.relay.domain.repository.RelaySectionRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
+import com.expnai.relay.features.ai.BrandingLlmService.BrandPalette;
 import com.expnai.relay.features.product.sse.ProductSseHub;
 import com.expnai.relay.features.product.storage.FileStorageService;
 import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient;
@@ -635,6 +640,81 @@ class PromoteMediaAndWorkersTest {
 		assertEquals(1, firstJson.get("coverVariant").asInt());
 		JsonNode fifthJson = objectMapper.readTree(videoAssets.get(4).getSourceMediaJson());
 		assertEquals(2, fifthJson.get("coverVariant").asInt());
+	}
+
+	@Test
+	void videoWorkerLoadsPdfKeyWhopPricePaletteAndSectionsForFlipThrough() {
+		RelayProductRepository products = mock(RelayProductRepository.class);
+		RelayPromoAssetRepository promoAssets = mock(RelayPromoAssetRepository.class);
+		RelayThreadMessageRepository threads = mock(RelayThreadMessageRepository.class);
+		PromoteMediaSelector mediaSelector = mock(PromoteMediaSelector.class);
+		PromoteRenderEngineSelector engineSelector = mock(PromoteRenderEngineSelector.class);
+		ProductSseHub sseHub = mock(ProductSseHub.class);
+		RelayProductFileRepository productFiles = mock(RelayProductFileRepository.class);
+		RelayListingRepository listings = mock(RelayListingRepository.class);
+
+		RelayProduct product = mock(RelayProduct.class);
+		when(product.getId()).thenReturn(8L);
+		when(products.findById(8L)).thenReturn(Optional.of(product));
+
+		RelayPromoAsset asset = new RelayPromoAsset();
+		asset.setId(500L);
+		asset.setProduct(product);
+		asset.setAssetType(RelayPromoAssetType.VIDEO);
+		asset.setStatus(RelayPromoAssetStatus.RUNNING);
+		asset.setTitle("3 things inside");
+		when(promoAssets.findById(500L)).thenReturn(Optional.of(asset));
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(8L, RelayPromoAssetType.VIDEO))
+				.thenReturn(List.of(asset));
+		when(promoAssets.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+		when(engineSelector.engineIdFor(true)).thenReturn(FlipThroughRenderEngine.ENGINE_ID);
+
+		BrandPalette palette = new BrandPalette(
+				"Custom", List.of("#f3f5f2", "#0d1317", "#f04e23", "#e8ecef", "#5a666e"), "Inter", "Inter");
+		GroundedMedia media = new GroundedMedia(
+				"Calm Walk Guide", "dogs",
+				"products/8/graphics/cover0.png", "/api/products/8/brand/covers/0",
+				"https://api.example.com/cover0",
+				List.of(),
+				"cover + 2 pages",
+				"{\"summary\":\"cover + 2 pages\"}",
+				List.of(),
+				palette,
+				List.of("Section One", "Section Two"));
+		when(mediaSelector.selectForProduct(8L, PromoteVideoWorker.FLIP_POOL_INTERIOR_PAGES)).thenReturn(media);
+
+		RelayProductFile pdfFile = new RelayProductFile();
+		pdfFile.setFileType("pdf_letter");
+		pdfFile.setVersion(2);
+		pdfFile.setUrl("products/8/exports/calm-walk-letter-v2.pdf");
+		when(productFiles.findByProductIdOrderByIdAsc(8L)).thenReturn(List.of(pdfFile));
+
+		RelayListing whopListing = new RelayListing();
+		whopListing.setPlatform("whop");
+		whopListing.setPrice(new java.math.BigDecimal("9.99"));
+		when(listings.findFirstByProductIdAndPlatformIgnoreCase(8L, "whop")).thenReturn(Optional.of(whopListing));
+
+		ArgumentCaptor<RenderRequest> reqCap = ArgumentCaptor.forClass(RenderRequest.class);
+		when(engineSelector.execute(reqCap.capture(), any())).thenReturn(new RenderResult(
+				FlipThroughRenderEngine.ENGINE_ID,
+				"flip-8-500",
+				"https://api.example.com/api/public/promote/videos/8/500/sig",
+				java.math.BigDecimal.ZERO,
+				"Ready",
+				19,
+				0));
+
+		PromoteVideoWorker worker = new PromoteVideoWorker(
+				products, promoAssets, threads, mediaSelector, engineSelector, sseHub, syncTx(),
+				productFiles, listings);
+		worker.generateSync(8L, 7L, 500L, true);
+
+		RenderRequest captured = reqCap.getValue();
+		assertEquals(palette, captured.brandPalette());
+		assertEquals("products/8/exports/calm-walk-letter-v2.pdf", captured.pdfStorageKey());
+		assertEquals(List.of("Section One", "Section Two"), captured.sectionTitles());
+		assertEquals("$9.99", captured.priceDisplay());
 	}
 
 	private static TransactionTemplate syncTx() {
