@@ -8,24 +8,33 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.expnai.relay.domain.entity.RelayChannel;
 import com.expnai.relay.domain.entity.RelayMetric;
+import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayPromoAsset;
+import com.expnai.relay.domain.entity.RelayServiceConnection;
+import com.expnai.relay.domain.entity.RelayUser;
 import com.expnai.relay.domain.enums.RelayPromoAssetStatus;
 import com.expnai.relay.domain.enums.RelayPromoAssetType;
+import com.expnai.relay.domain.enums.RelayServiceStatus;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayMetricRepository;
+import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
+import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ChannelStateDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.MetricsDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoVideoDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoteStateDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PublishStateDto;
 import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
@@ -189,6 +198,91 @@ class RelayDistributePromoteReaderTest {
 		assertTrue(promote.requiresHiggsfield());
 		assertEquals(RelayDistributePromoteReader.PROMOTE_TOTAL_ESTIMATE_USD, promote.estimateUsd());
 		assertEquals(RelayDistributePromoteReader.PROMOTE_FIRST_VIDEO_USD, promote.nextSpendUsd());
+	}
+
+	@Test
+	void enrichMapsReachFlagsAndScheduledVideoPostsAndLegacyResults() {
+		RelayProductRepository productRepo = mock(RelayProductRepository.class);
+		RelayServiceConnectionRepository connectionRepo = mock(RelayServiceConnectionRepository.class);
+		PromoteRenderEngineSelector selector = mock(PromoteRenderEngineSelector.class);
+		when(selector.engineIdFor(true)).thenReturn("flipthrough");
+		when(selector.requiresHiggsfieldFor(true)).thenReturn(false);
+
+		RelayDistributePromoteReader fullReader = new RelayDistributePromoteReader(
+				channels, promoAssets, metrics, clickRedirect, new ObjectMapper(), selector, productRepo, connectionRepo);
+
+		RelayUser user = mock(RelayUser.class);
+		when(user.getId()).thenReturn(7L);
+		RelayProduct product = mock(RelayProduct.class);
+		when(product.getUser()).thenReturn(user);
+		when(productRepo.findById(9L)).thenReturn(Optional.of(product));
+		when(connectionRepo.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				7L, "youtube", RelayServiceStatus.CONNECTED))
+				.thenReturn(Optional.of(mock(RelayServiceConnection.class)));
+		when(connectionRepo.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				7L, "tiktok", RelayServiceStatus.CONNECTED))
+				.thenReturn(Optional.empty());
+
+		RelayPromoAsset scheduled = new RelayPromoAsset();
+		scheduled.setId(42L);
+		scheduled.setProduct(product);
+		scheduled.setAssetType(RelayPromoAssetType.VIDEO);
+		scheduled.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		scheduled.setTitle("Inside Calm Walk Guide");
+		scheduled.setCaption("Quick 20-second preview.");
+		scheduled.setDuration("0:20");
+		scheduled.setUrl("https://cdn.example.com/short.mp4");
+		Instant whenIso = Instant.parse("2026-12-18T11:30:00Z");
+		scheduled.setScheduledFor(whenIso);
+		scheduled.setSchedulePlatforms("youtube,tiktok");
+		scheduled.setPostResultsJson(
+				"{\"youtube\":{\"status\":\"posted\",\"id\":\"abc123\"},\"tiktok\":{\"status\":\"reconnect\",\"error\":\"Reconnect TikTok in Connections.\",\"attempts\":1}}");
+
+		RelayPromoAsset legacy = new RelayPromoAsset();
+		legacy.setId(43L);
+		legacy.setProduct(product);
+		legacy.setAssetType(RelayPromoAssetType.VIDEO);
+		legacy.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		legacy.setTitle("Legacy Short");
+		legacy.setDuration("0:19");
+		legacy.setUrl("https://cdn.example.com/legacy.mp4");
+		legacy.setScheduledFor(whenIso);
+		legacy.setPostResultsJson("{\"youtube\":\"yt_old\",\"tiktok\":\"err:Old failure\"}");
+
+		when(channels.findByProductIdOrderByIdAsc(9L)).thenReturn(List.of());
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(9L, RelayPromoAssetType.VIDEO))
+				.thenReturn(List.of(scheduled, legacy));
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(9L, RelayPromoAssetType.IMAGE))
+				.thenReturn(List.of());
+		when(metrics.findByProductId(9L)).thenReturn(List.of());
+
+		RelayProductResponse out = fullReader.enrich(baseResponse(0, 0), 9L);
+		PromoteStateDto promote = out.promote();
+
+		assertTrue(promote.reach().youtube());
+		assertFalse(promote.reach().tiktok());
+
+		PromoVideoDto dto1 = promote.videos().get(0);
+		assertEquals("42", dto1.id());
+		assertEquals("Quick 20-second preview.", dto1.caption());
+		assertEquals("2026-12-18T11:30:00Z", dto1.scheduledFor());
+		assertEquals(List.of("youtube", "tiktok"), dto1.platforms());
+		assertEquals(2, dto1.posts().size());
+		assertEquals("youtube", dto1.posts().get(0).platform());
+		assertEquals("posted", dto1.posts().get(0).status());
+		assertEquals("https://youtube.com/shorts/abc123", dto1.posts().get(0).url());
+		assertNull(dto1.posts().get(0).error());
+		assertEquals("tiktok", dto1.posts().get(1).platform());
+		assertEquals("reconnect", dto1.posts().get(1).status());
+		assertNull(dto1.posts().get(1).url());
+		assertEquals("Reconnect TikTok in Connections.", dto1.posts().get(1).error());
+
+		PromoVideoDto dto2 = promote.videos().get(1);
+		assertEquals("43", dto2.id());
+		assertEquals("posted", dto2.posts().get(0).status());
+		assertEquals("https://youtube.com/shorts/yt_old", dto2.posts().get(0).url());
+		assertEquals("failed", dto2.posts().get(1).status());
+		assertEquals("Old failure", dto2.posts().get(1).error());
 	}
 
 	private static RelayProductResponse baseResponse(int sales, double revenue) {

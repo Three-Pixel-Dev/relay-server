@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -39,7 +40,9 @@ import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayPromoAsset;
 import com.expnai.relay.domain.entity.RelaySection;
 import com.expnai.relay.domain.entity.RelayServiceConnection;
+import com.expnai.relay.domain.entity.RelayThreadMessage;
 import com.expnai.relay.domain.entity.RelayUser;
+import com.expnai.relay.domain.entity.RelayWhopProduct;
 import com.expnai.relay.domain.enums.RelayPromoAssetStatus;
 import com.expnai.relay.domain.enums.RelayPromoAssetType;
 import com.expnai.relay.domain.enums.RelayServiceStatus;
@@ -49,6 +52,7 @@ import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
 import com.expnai.relay.domain.repository.RelaySectionRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
+import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.product.sse.ProductSseHub;
 import com.expnai.relay.features.product.storage.FileStorageService;
 import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient;
@@ -57,10 +61,14 @@ import com.expnai.relay.features.promote.render.FlipThroughRenderEngine;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderRequest;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderResult;
 import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
+import com.expnai.relay.features.promote.service.PromoPostResults;
+import com.expnai.relay.features.promote.service.PromoPostResults.PlatformPostResult;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.service.PromoteMediaTokenService;
+import com.expnai.relay.features.reach.ReachAuthException;
 import com.expnai.relay.features.reach.ReachPublishClient;
+import com.expnai.relay.features.reach.ReachPublishClient.ReachPublishResult;
 import com.expnai.relay.features.reach.ReachTokenStore;
 import com.expnai.relay.features.reach.ReachTokenStore.Tokens;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -154,17 +162,27 @@ class PromoteMediaAndWorkersTest {
 	void scheduleWorkerPreservesPartialSuccessAndRetriesOnlyFailedPlatformWithoutDuplicates() throws Exception {
 		RelayPromoAssetRepository promoAssets = mock(RelayPromoAssetRepository.class);
 		RelayServiceConnectionRepository connections = mock(RelayServiceConnectionRepository.class);
+		RelayBrandRepository brands = mock(RelayBrandRepository.class);
+		RelayWhopProductRepository whopProducts = mock(RelayWhopProductRepository.class);
+		RelayThreadMessageRepository threads = mock(RelayThreadMessageRepository.class);
 		ReachTokenStore tokenStore = mock(ReachTokenStore.class);
 		ReachPublishClient publishClient = mock(ReachPublishClient.class);
 		TransactionTemplate tx = syncTx();
 
 		PromoteScheduleWorker worker = new PromoteScheduleWorker(
-				promoAssets, connections, tokenStore, publishClient, objectMapper, tx);
+				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, tx);
 
 		RelayUser user = mock(RelayUser.class);
 		when(user.getId()).thenReturn(7L);
 		RelayProduct product = mock(RelayProduct.class);
+		when(product.getId()).thenReturn(5L);
+		when(product.getName()).thenReturn("Calm Walk Guide");
 		when(product.getUser()).thenReturn(user);
+
+		RelayWhopProduct whop = new RelayWhopProduct();
+		whop.setCheckoutUrl("https://whop.com/checkout/plan_99");
+		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(whop));
+		when(brands.findByProductId(5L)).thenReturn(Optional.empty());
 
 		RelayPromoAsset asset = new RelayPromoAsset();
 		asset.setId(99L);
@@ -172,10 +190,14 @@ class PromoteMediaAndWorkersTest {
 		asset.setAssetType(RelayPromoAssetType.VIDEO);
 		asset.setStatus(RelayPromoAssetStatus.SCHEDULED);
 		asset.setScheduledFor(Instant.now().minusSeconds(60));
-		asset.setTitle("3 things inside");
+		asset.setSchedulePlatforms("youtube,tiktok");
+		asset.setTitle("Inside Calm Walk Guide");
+		asset.setCaption("Quick 20-second flip-through.");
 		asset.setUrl("https://cdn.example.com/short1.mp4");
 
 		when(promoAssets.findById(99L)).thenReturn(Optional.of(asset));
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(5L, RelayPromoAssetType.VIDEO))
+				.thenReturn(List.of(asset));
 		when(promoAssets.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
 		RelayServiceConnection ytConn = mock(RelayServiceConnection.class);
@@ -184,8 +206,6 @@ class PromoteMediaAndWorkersTest {
 				7L, "youtube", RelayServiceStatus.CONNECTED)).thenReturn(Optional.of(ytConn));
 		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
 				7L, "tiktok", RelayServiceStatus.CONNECTED)).thenReturn(Optional.of(ttConn));
-		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
-				7L, "instagram", RelayServiceStatus.CONNECTED)).thenReturn(Optional.empty());
 
 		Tokens ytTokens = mock(Tokens.class);
 		Tokens ttTokens = mock(Tokens.class);
@@ -193,34 +213,261 @@ class PromoteMediaAndWorkersTest {
 		when(tokenStore.require(ttConn)).thenReturn(ttTokens);
 
 		// Tick 1: YouTube succeeds, TikTok fails
-		when(publishClient.publishYouTube(eq(ytTokens), eq("3 things inside"), anyString(), eq("https://cdn.example.com/short1.mp4")))
+		when(publishClient.publishYouTube(eq(ytTokens), eq("Inside Calm Walk Guide"), anyString(),
+				eq("https://cdn.example.com/short1.mp4"), any()))
 				.thenReturn("yt_video_1");
-		when(publishClient.publishTikTok(eq(ttTokens), eq("3 things inside"), eq("https://cdn.example.com/short1.mp4")))
+		when(publishClient.publishTikTokWithStatus(eq(ttTokens), anyString(),
+				eq("https://cdn.example.com/short1.mp4"), any()))
 				.thenThrow(new RuntimeException("TikTok rate limit"));
 
 		worker.postAsset(99L);
 
-		// Partial failure: postedAt stays null so failed platform retries later; results preserve both
+		// Partial failure: postedAt stays null so failed platform retries later; structured JSON preserved
 		assertNull(asset.getPostedAt());
-		assertTrue(asset.getPostResultsJson().contains("yt_video_1"));
-		assertTrue(asset.getPostResultsJson().contains("err:TikTok rate limit"));
+		var results1 = PromoPostResults.read(objectMapper, asset.getPostResultsJson());
+		assertEquals("posted", results1.get("youtube").status());
+		assertEquals("yt_video_1", results1.get("youtube").id());
+		assertEquals("failed", results1.get("tiktok").status());
+		assertEquals("TikTok rate limit", results1.get("tiktok").error());
+		assertEquals(1, results1.get("tiktok").attempts());
 
-		// Verify UTM caption was passed to YouTube
-		ArgumentCaptor<String> captionCap = ArgumentCaptor.forClass(String.class);
-		verify(publishClient).publishYouTube(eq(ytTokens), eq("3 things inside"), captionCap.capture(), anyString());
-		assertTrue(captionCap.getValue().contains("utm_source=relay&utm_medium=promote&utm_campaign=schedule"));
+		// Verify UTM caption + #Shorts passed to YouTube
+		ArgumentCaptor<String> ytCaptionCap = ArgumentCaptor.forClass(String.class);
+		verify(publishClient).publishYouTube(eq(ytTokens), eq("Inside Calm Walk Guide"),
+				ytCaptionCap.capture(), anyString(), any());
+		assertTrue(ytCaptionCap.getValue().contains("Get it here: https://whop.com/checkout/plan_99?utm_source=youtube&utm_medium=shorts&utm_campaign=promote&utm_content=short-1"));
+		assertTrue(ytCaptionCap.getValue().contains("#Shorts #ebook #digitalproduct"));
 
-		// Tick 2: TikTok succeeds on retry; YouTube MUST NOT be called a second time
-		when(publishClient.publishTikTok(eq(ttTokens), eq("3 things inside"), eq("https://cdn.example.com/short1.mp4")))
-				.thenReturn("tt_video_2");
+		// Verify thread message for YouTube success
+		ArgumentCaptor<RelayThreadMessage> threadCap = ArgumentCaptor.forClass(RelayThreadMessage.class);
+		verify(threads, times(1)).save(threadCap.capture());
+		assertEquals("Posted Short 1 to YouTube: https://youtube.com/shorts/yt_video_1", threadCap.getValue().getText());
+
+		// Tick 2: TikTok succeeds (processing + SELF_ONLY); YouTube MUST NOT be called a second time
+		when(publishClient.publishTikTokWithStatus(eq(ttTokens), anyString(),
+				eq("https://cdn.example.com/short1.mp4"), any()))
+				.thenReturn(new ReachPublishResult("tt_pub_2", "processing", "SELF_ONLY"));
 
 		worker.postAsset(99L);
 
-		verify(publishClient, times(1)).publishYouTube(any(), anyString(), anyString(), anyString());
-		verify(publishClient, times(2)).publishTikTok(any(), anyString(), anyString());
+		verify(publishClient, times(1)).publishYouTube(any(), anyString(), anyString(), anyString(), any());
+		ArgumentCaptor<String> ttCaptionCap = ArgumentCaptor.forClass(String.class);
+		verify(publishClient, times(2)).publishTikTokWithStatus(any(), ttCaptionCap.capture(), anyString(), any());
+		assertTrue(ttCaptionCap.getValue().contains("utm_source=tiktok&utm_medium=shorts&utm_campaign=promote&utm_content=short-1"));
+		assertFalse(ttCaptionCap.getValue().contains("#Shorts"));
+
 		assertNotNull(asset.getPostedAt());
-		assertTrue(asset.getPostResultsJson().contains("yt_video_1"));
-		assertTrue(asset.getPostResultsJson().contains("tt_video_2"));
+		assertNull(asset.getErrorMessage());
+		var results2 = PromoPostResults.read(objectMapper, asset.getPostResultsJson());
+		assertEquals("posted", results2.get("youtube").status());
+		assertEquals("processing", results2.get("tiktok").status());
+		assertEquals("tt_pub_2", results2.get("tiktok").id());
+
+		verify(threads, times(2)).save(threadCap.capture());
+		assertTrue(threadCap.getValue().getText().startsWith("Sent Short 1 to TikTok"));
+		assertTrue(threadCap.getValue().getText().contains("private"));
+		assertTrue(threadCap.getValue().getText().contains("processing"));
+	}
+
+	@Test
+	void scheduleWorkerPostsOnlyToSchedulePlatformsAndNeverInstagram() {
+		RelayPromoAssetRepository promoAssets = mock(RelayPromoAssetRepository.class);
+		RelayServiceConnectionRepository connections = mock(RelayServiceConnectionRepository.class);
+		RelayBrandRepository brands = mock(RelayBrandRepository.class);
+		RelayWhopProductRepository whopProducts = mock(RelayWhopProductRepository.class);
+		RelayThreadMessageRepository threads = mock(RelayThreadMessageRepository.class);
+		ReachTokenStore tokenStore = mock(ReachTokenStore.class);
+		ReachPublishClient publishClient = mock(ReachPublishClient.class);
+
+		PromoteScheduleWorker worker = new PromoteScheduleWorker(
+				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, syncTx());
+
+		RelayUser user = mock(RelayUser.class);
+		when(user.getId()).thenReturn(7L);
+		RelayProduct product = mock(RelayProduct.class);
+		when(product.getId()).thenReturn(5L);
+		when(product.getUser()).thenReturn(user);
+
+		RelayPromoAsset asset = new RelayPromoAsset();
+		asset.setId(105L);
+		asset.setProduct(product);
+		asset.setAssetType(RelayPromoAssetType.VIDEO);
+		asset.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		asset.setScheduledFor(Instant.now().minusSeconds(60));
+		asset.setSchedulePlatforms("youtube");
+		asset.setTitle("Short title");
+		asset.setUrl("https://cdn.example.com/short1.mp4");
+
+		when(promoAssets.findById(105L)).thenReturn(Optional.of(asset));
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(5L, RelayPromoAssetType.VIDEO))
+				.thenReturn(List.of(asset));
+		when(promoAssets.save(any())).thenAnswer(inv -> inv.getArgument(0));
+		when(brands.findByProductId(5L)).thenReturn(Optional.empty());
+		when(whopProducts.findByProductId(5L)).thenReturn(Optional.empty());
+
+		RelayServiceConnection ytConn = mock(RelayServiceConnection.class);
+		RelayServiceConnection ttConn = mock(RelayServiceConnection.class);
+		RelayServiceConnection igConn = mock(RelayServiceConnection.class);
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				7L, "youtube", RelayServiceStatus.CONNECTED)).thenReturn(Optional.of(ytConn));
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				7L, "tiktok", RelayServiceStatus.CONNECTED)).thenReturn(Optional.of(ttConn));
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				7L, "instagram", RelayServiceStatus.CONNECTED)).thenReturn(Optional.of(igConn));
+		when(tokenStore.require(ytConn)).thenReturn(mock(Tokens.class));
+		when(publishClient.publishYouTube(any(), anyString(), anyString(), anyString(), any())).thenReturn("yt_only_1");
+
+		worker.postAsset(105L);
+
+		verify(publishClient, times(1)).publishYouTube(any(), anyString(), anyString(), anyString(), any());
+		verify(publishClient, never()).publishTikTokWithStatus(any(), anyString(), anyString(), any());
+		verify(publishClient, never()).publishInstagram(any(), anyString(), anyString());
+		assertNotNull(asset.getPostedAt());
+	}
+
+	@Test
+	void scheduleWorkerCapsRetriesAtThreeAndMarksAuthErrorReconnectWithoutRetries() {
+		RelayPromoAssetRepository promoAssets = mock(RelayPromoAssetRepository.class);
+		RelayServiceConnectionRepository connections = mock(RelayServiceConnectionRepository.class);
+		RelayBrandRepository brands = mock(RelayBrandRepository.class);
+		RelayWhopProductRepository whopProducts = mock(RelayWhopProductRepository.class);
+		RelayThreadMessageRepository threads = mock(RelayThreadMessageRepository.class);
+		ReachTokenStore tokenStore = mock(ReachTokenStore.class);
+		ReachPublishClient publishClient = mock(ReachPublishClient.class);
+
+		PromoteScheduleWorker worker = new PromoteScheduleWorker(
+				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, syncTx());
+
+		RelayUser user = mock(RelayUser.class);
+		when(user.getId()).thenReturn(7L);
+		RelayProduct product = mock(RelayProduct.class);
+		when(product.getId()).thenReturn(5L);
+		when(product.getUser()).thenReturn(user);
+
+		RelayPromoAsset asset = new RelayPromoAsset();
+		asset.setId(110L);
+		asset.setProduct(product);
+		asset.setAssetType(RelayPromoAssetType.VIDEO);
+		asset.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		asset.setScheduledFor(Instant.now().minusSeconds(60));
+		asset.setSchedulePlatforms("youtube,tiktok");
+		asset.setTitle("Short title");
+		asset.setUrl("https://cdn.example.com/short1.mp4");
+
+		when(promoAssets.findById(110L)).thenReturn(Optional.of(asset));
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(5L, RelayPromoAssetType.VIDEO))
+				.thenReturn(List.of(asset));
+		when(promoAssets.save(any())).thenAnswer(inv -> inv.getArgument(0));
+		when(brands.findByProductId(5L)).thenReturn(Optional.empty());
+		when(whopProducts.findByProductId(5L)).thenReturn(Optional.empty());
+
+		RelayServiceConnection ytConn = mock(RelayServiceConnection.class);
+		RelayServiceConnection ttConn = mock(RelayServiceConnection.class);
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				7L, "youtube", RelayServiceStatus.CONNECTED)).thenReturn(Optional.of(ytConn));
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				7L, "tiktok", RelayServiceStatus.CONNECTED)).thenReturn(Optional.of(ttConn));
+		when(tokenStore.require(ytConn)).thenReturn(mock(Tokens.class));
+		when(tokenStore.require(ttConn)).thenReturn(mock(Tokens.class));
+
+		// YouTube gets auth error (401/ReachAuthException) -> immediate reconnect, NO retries
+		when(publishClient.publishYouTube(any(), anyString(), anyString(), anyString(), any()))
+				.thenThrow(new ReachAuthException("Reconnect YouTube in Connections."));
+		// TikTok gets transient error -> retries up to 3 attempts
+		when(publishClient.publishTikTokWithStatus(any(), anyString(), anyString(), any()))
+				.thenThrow(new RuntimeException("Upstream 503"));
+
+		// Attempt 1
+		worker.postAsset(110L);
+		assertNull(asset.getPostedAt());
+		var r1 = PromoPostResults.read(objectMapper, asset.getPostResultsJson());
+		assertEquals("reconnect", r1.get("youtube").status());
+		assertEquals("Reconnect YouTube in Connections.", r1.get("youtube").error());
+		assertEquals("failed", r1.get("tiktok").status());
+		assertEquals(1, r1.get("tiktok").attempts());
+
+		// Attempt 2: YouTube is NOT retried; TikTok reaches attempt 2
+		worker.postAsset(110L);
+		assertNull(asset.getPostedAt());
+		verify(publishClient, times(1)).publishYouTube(any(), anyString(), anyString(), anyString(), any());
+		verify(publishClient, times(2)).publishTikTokWithStatus(any(), anyString(), anyString(), any());
+
+		// Attempt 3: TikTok hits 3-attempt cap -> postedAt set & errorMessage summarizes both failures
+		worker.postAsset(110L);
+		verify(publishClient, times(1)).publishYouTube(any(), anyString(), anyString(), anyString(), any());
+		verify(publishClient, times(3)).publishTikTokWithStatus(any(), anyString(), anyString(), any());
+		assertNotNull(asset.getPostedAt());
+		assertNotNull(asset.getErrorMessage());
+		assertTrue(asset.getErrorMessage().contains("YouTube"));
+		assertTrue(asset.getErrorMessage().contains("TikTok"));
+
+		// Thread messages saved for both permanent failures (YouTube on attempt 1, TikTok on attempt 3)
+		ArgumentCaptor<RelayThreadMessage> threadCap = ArgumentCaptor.forClass(RelayThreadMessage.class);
+		verify(threads, times(2)).save(threadCap.capture());
+		assertTrue(threadCap.getAllValues().get(0).getText().contains("Couldn't post Short 1 to YouTube"));
+		assertTrue(threadCap.getAllValues().get(1).getText().contains("Couldn't post Short 1 to TikTok"));
+		assertTrue(threadCap.getAllValues().get(1).getText().contains("Retry from Promote."));
+	}
+
+	@Test
+	void scheduleWorkerReadsLegacyStringResultsWithoutRepostingSucceededPlatform() {
+		RelayPromoAssetRepository promoAssets = mock(RelayPromoAssetRepository.class);
+		RelayServiceConnectionRepository connections = mock(RelayServiceConnectionRepository.class);
+		RelayBrandRepository brands = mock(RelayBrandRepository.class);
+		RelayWhopProductRepository whopProducts = mock(RelayWhopProductRepository.class);
+		RelayThreadMessageRepository threads = mock(RelayThreadMessageRepository.class);
+		ReachTokenStore tokenStore = mock(ReachTokenStore.class);
+		ReachPublishClient publishClient = mock(ReachPublishClient.class);
+
+		PromoteScheduleWorker worker = new PromoteScheduleWorker(
+				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, syncTx());
+
+		RelayUser user = mock(RelayUser.class);
+		when(user.getId()).thenReturn(7L);
+		RelayProduct product = mock(RelayProduct.class);
+		when(product.getId()).thenReturn(5L);
+		when(product.getUser()).thenReturn(user);
+
+		// Legacy row: no schedulePlatforms, legacy string postResultsJson
+		RelayPromoAsset asset = new RelayPromoAsset();
+		asset.setId(120L);
+		asset.setProduct(product);
+		asset.setAssetType(RelayPromoAssetType.VIDEO);
+		asset.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		asset.setScheduledFor(Instant.now().minusSeconds(60));
+		asset.setSchedulePlatforms(null);
+		asset.setTitle("Legacy Short");
+		asset.setUrl("https://cdn.example.com/short1.mp4");
+		asset.setPostResultsJson("{\"youtube\":\"yt_legacy_id\",\"tiktok\":\"err:Old timeout\"}");
+
+		when(promoAssets.findById(120L)).thenReturn(Optional.of(asset));
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(5L, RelayPromoAssetType.VIDEO))
+				.thenReturn(List.of(asset));
+		when(promoAssets.save(any())).thenAnswer(inv -> inv.getArgument(0));
+		when(brands.findByProductId(5L)).thenReturn(Optional.empty());
+		when(whopProducts.findByProductId(5L)).thenReturn(Optional.empty());
+
+		RelayServiceConnection ytConn = mock(RelayServiceConnection.class);
+		RelayServiceConnection ttConn = mock(RelayServiceConnection.class);
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				7L, "youtube", RelayServiceStatus.CONNECTED)).thenReturn(Optional.of(ytConn));
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				7L, "tiktok", RelayServiceStatus.CONNECTED)).thenReturn(Optional.of(ttConn));
+		when(tokenStore.require(ttConn)).thenReturn(mock(Tokens.class));
+		when(publishClient.publishTikTokWithStatus(any(), anyString(), anyString(), any()))
+				.thenReturn(new ReachPublishResult("tt_ok", "posted", "PUBLIC_TO_EVERYONE"));
+
+		worker.postAsset(120L);
+
+		// YouTube already succeeded in legacy format -> never called again; TikTok succeeds
+		verify(publishClient, never()).publishYouTube(any(), anyString(), anyString(), anyString(), any());
+		verify(publishClient, times(1)).publishTikTokWithStatus(any(), anyString(), anyString(), any());
+		assertNotNull(asset.getPostedAt());
+		assertNull(asset.getErrorMessage());
+		Map<String, PlatformPostResult> parsed = PromoPostResults.read(objectMapper, asset.getPostResultsJson());
+		assertEquals("posted", parsed.get("youtube").status());
+		assertEquals("yt_legacy_id", parsed.get("youtube").id());
+		assertEquals("posted", parsed.get("tiktok").status());
 	}
 
 	@Test
@@ -228,6 +475,8 @@ class PromoteMediaAndWorkersTest {
 		RelayPromoAssetRepository promoAssets = mock(RelayPromoAssetRepository.class);
 		PromoteScheduleWorker worker = new PromoteScheduleWorker(
 				promoAssets, mock(RelayServiceConnectionRepository.class),
+				mock(RelayBrandRepository.class), mock(RelayWhopProductRepository.class),
+				mock(RelayThreadMessageRepository.class),
 				mock(ReachTokenStore.class), mock(ReachPublishClient.class), objectMapper, syncTx());
 
 		RelayPromoAsset unscheduled = new RelayPromoAsset();

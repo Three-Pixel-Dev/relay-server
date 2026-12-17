@@ -2,11 +2,19 @@ package com.expnai.relay.features.promote.serviceImpl;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.DateTimeException;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -28,6 +36,7 @@ import com.expnai.relay.common.exception.InvalidSessionException;
 import com.expnai.relay.common.exception.ResourceNotFoundException;
 import com.expnai.relay.common.web.ApiResponse;
 import com.expnai.relay.domain.entity.RelayAuditEvent;
+import com.expnai.relay.domain.entity.RelayBrand;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayPromoAsset;
 import com.expnai.relay.domain.entity.RelayUser;
@@ -37,6 +46,7 @@ import com.expnai.relay.domain.enums.RelayPromoAssetStatus;
 import com.expnai.relay.domain.enums.RelayPromoAssetType;
 import com.expnai.relay.domain.enums.RelayServiceStatus;
 import com.expnai.relay.domain.repository.RelayAuditEventRepository;
+import com.expnai.relay.domain.repository.RelayBrandRepository;
 import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
@@ -48,15 +58,21 @@ import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.service.RelayDistributePromoteReader;
 import com.expnai.relay.features.product.service.RelayProductService;
 import com.expnai.relay.features.product.storage.FileStorageService;
+import com.expnai.relay.features.promote.dto.SchedulePromoteRequest;
+import com.expnai.relay.features.promote.dto.UpdatePromoVideoRequest;
 import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient;
 import com.expnai.relay.features.promote.higgsfield.RelayHiggsfieldCredentialService;
 import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
 import com.expnai.relay.features.promote.render.PromoteRenderProperties;
+import com.expnai.relay.features.promote.service.PromoCaptionBuilder;
+import com.expnai.relay.features.promote.service.PromoPostResults;
+import com.expnai.relay.features.promote.service.PromoPostResults.PlatformPostResult;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.service.RelayPromoteService;
 import com.expnai.relay.features.promote.worker.PromotePinWorker;
 import com.expnai.relay.features.promote.worker.PromoteVideoWorker;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import lombok.RequiredArgsConstructor;
 
@@ -65,7 +81,9 @@ import lombok.RequiredArgsConstructor;
 public class RelayPromoteServiceImpl implements RelayPromoteService {
 
 	private static final int REQUIRED_SCHEDULE_VIDEOS = 10;
-	private static final List<String> REACH_SERVICES = List.of("youtube", "tiktok", "instagram");
+	private static final int MAX_CAPTION_LENGTH = 1500;
+	private static final LocalTime DEFAULT_SCHEDULE_TIME = LocalTime.of(18, 0);
+	private static final List<String> REACH_SERVICES = List.of("youtube", "tiktok");
 	private static final List<String> REST_TITLES = List.of(
 			"The one decision first",
 			"Set the distance",
@@ -82,6 +100,7 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 	private final RelayPromoAssetRepository promoAssetRepository;
 	private final RelayServiceConnectionRepository connectionRepository;
 	private final RelayWhopProductRepository whopProductRepository;
+	private final RelayBrandRepository brandRepository;
 	private final RelayAuditEventRepository auditEventRepository;
 	private final RelayProductService productService;
 	private final RelayHiggsfieldCredentialService higgsfieldCredentialService;
@@ -89,6 +108,7 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 	private final PromoteVideoWorker promoteVideoWorker;
 	private final PromotePinWorker promotePinWorker;
 	private final FileStorageService fileStorageService;
+	private final ObjectMapper objectMapper;
 
 	@Autowired(required = false)
 	private PromoteRenderEngineSelector renderEngineSelector;
@@ -281,13 +301,20 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 	@Override
 	@Transactional
 	public ApiResponse<RelayProductResponse> schedule(Long productId) {
+		return schedule(productId, null);
+	}
+
+	@Override
+	@Transactional
+	public ApiResponse<RelayProductResponse> schedule(Long productId, SchedulePromoteRequest request) {
 		RelayProduct product = requirePromoteUnlocked(productId);
 		List<RelayPromoAsset> existing = videos(productId);
 		if (existing.isEmpty()) {
 			throw new BusinessRuleException("No finished Shorts to schedule yet.");
 		}
-		boolean anyScheduled = existing.stream().anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.SCHEDULED);
-		if (anyScheduled) {
+		boolean anyPendingScheduled = existing.stream()
+				.anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.SCHEDULED && a.getPostedAt() == null);
+		if (anyPendingScheduled) {
 			return productService.getProduct(productId);
 		}
 		boolean busy = existing.stream().anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.RUNNING
@@ -303,26 +330,174 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		if (ready.isEmpty()) {
 			throw new BusinessRuleException("No finished Shorts to schedule yet.");
 		}
-		List<String> platforms = requireReachAccount(product.getUser().getId());
+		List<String> platforms = resolveSchedulePlatforms(product.getUser().getId(), request);
+		ZoneId zone = parseZone(request != null ? request.timezone() : null);
+		LocalDate startDate = parseStartDate(request != null ? request.startDate() : null, zone);
+		LocalTime scheduleTime = parseTime(request != null ? request.time() : null);
 
 		RelayUser user = requireCurrentUser();
 		int count = ready.size();
 		recordAudit(user, product, "PROMOTE_SCHEDULE",
 				"Schedule " + count + (count == 1 ? " Short" : " Shorts") + " one per day to "
 						+ String.join(", ", platforms)
+						+ " starting " + startDate + " " + scheduleTime + " " + zone.getId()
 						+ " (nothing posts without this Schedule action)");
 
-		Instant start = Instant.now().truncatedTo(ChronoUnit.DAYS);
+		String bookTitle = resolveBookTitle(product);
+		String platformsCsv = PromoPostResults.joinPlatforms(platforms);
 		int day = 0;
 		for (RelayPromoAsset asset : ready) {
+			int variantIndex = Math.max(0, existing.indexOf(asset));
+			if (isDefaultGenericTitle(asset.getTitle())) {
+				asset.setTitle(PromoCaptionBuilder.title(bookTitle, variantIndex));
+			}
+			if (asset.getCaption() == null || asset.getCaption().isBlank()) {
+				asset.setCaption(PromoCaptionBuilder.baseCaption(bookTitle, variantIndex));
+			}
+			Instant scheduledFor = ZonedDateTime.of(startDate.plusDays(day), scheduleTime, zone).toInstant();
 			asset.setStatus(RelayPromoAssetStatus.SCHEDULED);
-			asset.setScheduledFor(start.plus(day, ChronoUnit.DAYS));
+			asset.setScheduledFor(scheduledFor);
+			asset.setSchedulePlatforms(platformsCsv);
 			asset.setPostedAt(null);
 			asset.setPostResultsJson(null);
+			asset.setErrorMessage(null);
 			promoAssetRepository.save(asset);
 			day++;
 		}
 
+		return productService.getProduct(productId);
+	}
+
+	@Override
+	@Transactional
+	public ApiResponse<RelayProductResponse> updateVideo(
+			Long productId,
+			Long assetId,
+			UpdatePromoVideoRequest request) {
+		productRepository.findByIdAndUserIdForUpdate(productId, currentUserId())
+				.orElseThrow(() -> new ResourceNotFoundException("Product not found"));
+		RelayPromoAsset asset = requireVideoAsset(productId, assetId);
+		boolean editable = asset.getStatus() == RelayPromoAssetStatus.DONE
+				|| (asset.getStatus() == RelayPromoAssetStatus.SCHEDULED && asset.getPostedAt() == null);
+		if (!editable) {
+			throw new BusinessRuleException("Only unposted Shorts can be edited.");
+		}
+		if (request == null) {
+			throw new BusinessRuleException("Provide a title or caption to update.");
+		}
+		if (request.title() != null) {
+			String trimmedTitle = request.title().trim();
+			if (trimmedTitle.isEmpty() || trimmedTitle.length() > PromoCaptionBuilder.MAX_TITLE_LENGTH) {
+				throw new BusinessRuleException("Title must be between 1 and 90 characters.");
+			}
+			asset.setTitle(trimmedTitle);
+		}
+		if (request.caption() != null) {
+			String trimmedCaption = request.caption().trim();
+			if (trimmedCaption.length() > MAX_CAPTION_LENGTH) {
+				throw new BusinessRuleException("Caption must be 1500 characters or fewer.");
+			}
+			asset.setCaption(trimmedCaption.isEmpty() ? null : trimmedCaption);
+		}
+		promoAssetRepository.save(asset);
+		return productService.getProduct(productId);
+	}
+
+	@Override
+	@Transactional
+	public ApiResponse<RelayProductResponse> retryPost(Long productId, Long assetId) {
+		RelayProduct product = productRepository.findByIdAndUserIdForUpdate(productId, currentUserId())
+				.orElseThrow(() -> new ResourceNotFoundException("Product not found"));
+		RelayPromoAsset asset = requireVideoAsset(productId, assetId);
+		if (!HiggsfieldClient.isPlayableHttpsUrl(asset.getUrl())) {
+			throw new BusinessRuleException("This Short does not have a playable video yet.");
+		}
+
+		Map<String, PlatformPostResult> results = PromoPostResults.read(objectMapper, asset.getPostResultsJson());
+		boolean anyReset = false;
+		for (Map.Entry<String, PlatformPostResult> entry : new ArrayList<>(results.entrySet())) {
+			if (entry.getValue() != null && entry.getValue().isRetryableFailure()) {
+				results.put(entry.getKey(), PlatformPostResult.scheduled());
+				anyReset = true;
+			}
+		}
+		if (!anyReset) {
+			throw new BusinessRuleException("No failed platform posts to retry for this Short.");
+		}
+
+		asset.setPostResultsJson(PromoPostResults.write(objectMapper, results));
+		asset.setPostedAt(null);
+		asset.setErrorMessage(null);
+		asset.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		Instant now = Instant.now();
+		if (asset.getScheduledFor() == null || asset.getScheduledFor().isBefore(now)) {
+			asset.setScheduledFor(now);
+		}
+		promoAssetRepository.save(asset);
+
+		recordAudit(requireCurrentUser(), product, "PROMOTE_RETRY_POST",
+				"Retry failed platform posts for promo Short " + assetId);
+		return productService.getProduct(productId);
+	}
+
+	@Override
+	@Transactional
+	public ApiResponse<RelayProductResponse> cancelSchedule(Long productId) {
+		RelayProduct product = productRepository.findByIdAndUserIdForUpdate(productId, currentUserId())
+				.orElseThrow(() -> new ResourceNotFoundException("Product not found"));
+		List<RelayPromoAsset> existing = videos(productId);
+		int resetCount = 0;
+		int partialCount = 0;
+		List<String> connectedFallback = null;
+
+		for (RelayPromoAsset asset : existing) {
+			if (asset.getStatus() != RelayPromoAssetStatus.SCHEDULED || asset.getPostedAt() != null) {
+				continue;
+			}
+			Map<String, PlatformPostResult> results = PromoPostResults.read(objectMapper, asset.getPostResultsJson());
+			boolean hasSuccess = results.values().stream().anyMatch(PlatformPostResult::isSuccess);
+			if (!hasSuccess) {
+				asset.setStatus(RelayPromoAssetStatus.DONE);
+				asset.setScheduledFor(null);
+				asset.setSchedulePlatforms(null);
+				asset.setPostResultsJson(null);
+				asset.setErrorMessage(null);
+				promoAssetRepository.save(asset);
+				resetCount++;
+			}
+			else {
+				List<String> targets = PromoPostResults.parsePlatforms(asset.getSchedulePlatforms());
+				if (targets.isEmpty()) {
+					if (connectedFallback == null) {
+						connectedFallback = connectedReachPlatforms(product.getUser().getId());
+					}
+					Set<String> merged = new LinkedHashSet<>(connectedFallback);
+					for (String k : results.keySet()) {
+						if (REACH_SERVICES.contains(k)) {
+							merged.add(k);
+						}
+					}
+					targets = new ArrayList<>(merged);
+				}
+				for (String p : targets) {
+					PlatformPostResult existingResult = results.get(p);
+					if (existingResult == null || !existingResult.isSuccess()) {
+						results.put(p, PlatformPostResult.cancelled());
+					}
+				}
+				asset.setPostResultsJson(PromoPostResults.write(objectMapper, results));
+				asset.setPostedAt(Instant.now());
+				asset.setErrorMessage(null);
+				promoAssetRepository.save(asset);
+				partialCount++;
+			}
+		}
+
+		if (resetCount > 0 || partialCount > 0) {
+			recordAudit(requireCurrentUser(), product, "PROMOTE_SCHEDULE_CANCEL",
+					"Cancelled scheduled Shorts (" + resetCount + " reset to done, "
+							+ partialCount + " partially posted finalized)");
+		}
 		return productService.getProduct(productId);
 	}
 
@@ -390,24 +565,121 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		}
 	}
 
-	private List<String> requireReachAccount(Long userId) {
-		List<String> connected = REACH_SERVICES.stream()
+	private List<String> connectedReachPlatforms(Long userId) {
+		return REACH_SERVICES.stream()
 				.filter(serviceId -> !DistributeChannelDef.isComingSoon(serviceId))
 				.filter(serviceId -> connectionRepository
 						.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
 								userId, serviceId, RelayServiceStatus.CONNECTED)
 						.isPresent())
 				.collect(Collectors.toList());
+	}
+
+	private List<String> resolveSchedulePlatforms(Long userId, SchedulePromoteRequest request) {
+		List<String> connected = connectedReachPlatforms(userId);
+		if (request != null && request.platforms() != null && !request.platforms().isEmpty()) {
+			Set<String> selected = new LinkedHashSet<>();
+			for (String raw : request.platforms()) {
+				if (raw == null || raw.isBlank()) {
+					continue;
+				}
+				String key = raw.trim().toLowerCase(Locale.ROOT);
+				if (!REACH_SERVICES.contains(key)) {
+					throw new BusinessRuleException(
+							"Unsupported platform \"" + raw.trim() + "\". Only YouTube and TikTok can be scheduled right now.");
+				}
+				if (!connected.contains(key)) {
+					throw new BusinessRuleException(
+							DistributeChannelDef.serviceDisplayName(key)
+									+ " is not connected. Connect it in Connections before scheduling.");
+				}
+				selected.add(key);
+			}
+			if (selected.isEmpty()) {
+				throw new BusinessRuleException("Select at least one connected platform (YouTube or TikTok).");
+			}
+			return new ArrayList<>(selected);
+		}
 		if (!connected.isEmpty()) {
 			return connected;
 		}
 		boolean anyComingSoonOnly = REACH_SERVICES.stream().allMatch(DistributeChannelDef::isComingSoon);
 		if (anyComingSoonOnly) {
 			throw new BusinessRuleException(
-					"YouTube, TikTok and Instagram are coming soon in Connections. You can't schedule yet.");
+					"YouTube and TikTok are coming soon in Connections. You can't schedule yet.");
 		}
 		throw new BusinessRuleException(
-				"Connect YouTube, TikTok or Instagram in Connections before scheduling.");
+				"Connect YouTube or TikTok in Connections before scheduling.");
+	}
+
+	private static ZoneId parseZone(String timezone) {
+		if (timezone == null || timezone.isBlank()) {
+			return ZoneOffset.UTC;
+		}
+		try {
+			return ZoneId.of(timezone.trim());
+		}
+		catch (DateTimeException ex) {
+			return ZoneOffset.UTC;
+		}
+	}
+
+	private static LocalDate parseStartDate(String rawDate, ZoneId zone) {
+		if (rawDate == null || rawDate.isBlank()) {
+			return LocalDate.now(zone).plusDays(1);
+		}
+		try {
+			return LocalDate.parse(rawDate.trim());
+		}
+		catch (DateTimeParseException ex) {
+			throw new BusinessRuleException("Invalid startDate. Use YYYY-MM-DD.");
+		}
+	}
+
+	private static LocalTime parseTime(String rawTime) {
+		if (rawTime == null || rawTime.isBlank()) {
+			return DEFAULT_SCHEDULE_TIME;
+		}
+		try {
+			return LocalTime.parse(rawTime.trim());
+		}
+		catch (DateTimeParseException ex) {
+			throw new BusinessRuleException("Invalid time. Use HH:mm (e.g. 18:00).");
+		}
+	}
+
+	private String resolveBookTitle(RelayProduct product) {
+		if (product == null) {
+			return "this guide";
+		}
+		if (brandRepository != null) {
+			String brandTitle = brandRepository.findByProductId(product.getId())
+					.map(RelayBrand::getTitle)
+					.filter(t -> t != null && !t.isBlank())
+					.orElse(null);
+			if (brandTitle != null) {
+				return brandTitle.trim();
+			}
+		}
+		return product.getName() != null && !product.getName().isBlank() ? product.getName().trim() : "this guide";
+	}
+
+	private static boolean isDefaultGenericTitle(String title) {
+		if (title == null || title.isBlank()) {
+			return true;
+		}
+		String trimmed = title.trim();
+		if ("3 things inside".equalsIgnoreCase(trimmed)) {
+			return true;
+		}
+		return REST_TITLES.stream().anyMatch(t -> t.equalsIgnoreCase(trimmed));
+	}
+
+	private RelayPromoAsset requireVideoAsset(Long productId, Long assetId) {
+		return promoAssetRepository.findById(assetId)
+				.filter(a -> a.getProduct() != null && productId.equals(a.getProduct().getId()))
+				.filter(a -> a.getAssetType() == RelayPromoAssetType.VIDEO)
+				.orElseThrow(() -> new ResourceNotFoundException("Promo video not found"));
 	}
 
 	private List<RelayPromoAsset> videos(Long productId) {

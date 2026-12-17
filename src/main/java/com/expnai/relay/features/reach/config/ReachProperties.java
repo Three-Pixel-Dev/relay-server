@@ -31,6 +31,12 @@ public class ReachProperties {
 	/** Graph API version for Instagram publishing. */
 	private String instagramGraphVersion = "v22.0";
 
+	/** Default YouTube Shorts privacy status (public | unlisted | private). */
+	private String youtubePrivacy = "public";
+
+	/** Preferred TikTok privacy level (e.g. SELF_ONLY | PUBLIC_TO_EVERYONE | MUTUAL_FOLLOW_FRIENDS). */
+	private String tiktokPrivacy = "SELF_ONLY";
+
 	public boolean youtubeConfigured() {
 		return StringUtils.hasText(youtubeClientId) && StringUtils.hasText(youtubeClientSecret)
 				&& StringUtils.hasText(youtubeRedirectUri);

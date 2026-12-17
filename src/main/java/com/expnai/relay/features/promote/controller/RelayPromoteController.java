@@ -3,13 +3,17 @@ package com.expnai.relay.features.promote.controller;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.expnai.relay.common.web.ApiResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
+import com.expnai.relay.features.promote.dto.SchedulePromoteRequest;
+import com.expnai.relay.features.promote.dto.UpdatePromoVideoRequest;
 import com.expnai.relay.features.promote.service.RelayPromoteService;
 
 import io.swagger.v3.oas.annotations.Operation;
@@ -49,9 +53,34 @@ public class RelayPromoteController {
 	}
 
 	@PostMapping("/schedule")
-	@Operation(summary = "Schedule completed Shorts one per day (requires reach account; nothing posts without this action)")
-	public ApiResponse<RelayProductResponse> schedule(@PathVariable Long productId) {
-		return promoteService.schedule(productId);
+	@Operation(summary = "Schedule completed Shorts one per day (requires YouTube or TikTok connected; optional options body)")
+	public ApiResponse<RelayProductResponse> schedule(
+			@PathVariable Long productId,
+			@RequestBody(required = false) SchedulePromoteRequest request) {
+		return promoteService.schedule(productId, request);
+	}
+
+	@PostMapping("/schedule/cancel")
+	@Operation(summary = "Cancel pending scheduled Shorts (unposted reset to DONE; partial posts mark remaining platforms cancelled)")
+	public ApiResponse<RelayProductResponse> cancelSchedule(@PathVariable Long productId) {
+		return promoteService.cancelSchedule(productId);
+	}
+
+	@PatchMapping("/videos/{assetId}")
+	@Operation(summary = "Edit a promo Short's title and/or caption while not yet posted")
+	public ApiResponse<RelayProductResponse> updateVideo(
+			@PathVariable Long productId,
+			@PathVariable Long assetId,
+			@RequestBody UpdatePromoVideoRequest request) {
+		return promoteService.updateVideo(productId, assetId, request);
+	}
+
+	@PostMapping("/videos/{assetId}/retry-post")
+	@Operation(summary = "Retry failed or reconnect platform posts for a scheduled promo Short")
+	public ApiResponse<RelayProductResponse> retryPost(
+			@PathVariable Long productId,
+			@PathVariable Long assetId) {
+		return promoteService.retryPost(productId, assetId);
 	}
 
 	@PostMapping("/pins/generate")

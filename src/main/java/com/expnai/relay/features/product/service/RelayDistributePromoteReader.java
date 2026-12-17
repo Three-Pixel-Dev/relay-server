@@ -1,45 +1,55 @@
 package com.expnai.relay.features.product.service;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.expnai.relay.domain.entity.RelayChannel;
 import com.expnai.relay.domain.entity.RelayMetric;
+import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayPromoAsset;
 import com.expnai.relay.domain.enums.RelayPromoAssetStatus;
 import com.expnai.relay.domain.enums.RelayPromoAssetType;
+import com.expnai.relay.domain.enums.RelayServiceStatus;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayMetricRepository;
+import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
+import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
+import com.expnai.relay.features.distribute.catalog.DistributeChannelDef;
 import com.expnai.relay.features.distribute.seo.SeoTitleInterest;
 import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ChannelStateDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.TitleInterestDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoPinDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoPostDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoReachDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoVideoDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromotePinsDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoteStateDto;
 import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient;
 import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
+import com.expnai.relay.features.promote.service.PromoPostResults;
+import com.expnai.relay.features.promote.service.PromoPostResults.PlatformPostResult;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-
-import lombok.RequiredArgsConstructor;
 
 /**
  * Fills product {@code distribute} / {@code promote} maps and metrics leads/visits
  * from persisted channel, promo-asset, and metric rows (zeros when none — never invented).
  */
 @Component
-@RequiredArgsConstructor
 public class RelayDistributePromoteReader {
 
 	/**
@@ -58,6 +68,39 @@ public class RelayDistributePromoteReader {
 	private final MarketplaceClickRedirectService marketplaceClickRedirectService;
 	private final ObjectMapper objectMapper;
 	private final PromoteRenderEngineSelector renderEngineSelector;
+	private final RelayProductRepository productRepository;
+	private final RelayServiceConnectionRepository connectionRepository;
+
+	public RelayDistributePromoteReader(
+			RelayChannelRepository channelRepository,
+			RelayPromoAssetRepository promoAssetRepository,
+			RelayMetricRepository metricRepository,
+			MarketplaceClickRedirectService marketplaceClickRedirectService,
+			ObjectMapper objectMapper,
+			PromoteRenderEngineSelector renderEngineSelector) {
+		this(channelRepository, promoAssetRepository, metricRepository, marketplaceClickRedirectService,
+				objectMapper, renderEngineSelector, null, null);
+	}
+
+	@Autowired
+	public RelayDistributePromoteReader(
+			RelayChannelRepository channelRepository,
+			RelayPromoAssetRepository promoAssetRepository,
+			RelayMetricRepository metricRepository,
+			MarketplaceClickRedirectService marketplaceClickRedirectService,
+			ObjectMapper objectMapper,
+			PromoteRenderEngineSelector renderEngineSelector,
+			RelayProductRepository productRepository,
+			RelayServiceConnectionRepository connectionRepository) {
+		this.channelRepository = channelRepository;
+		this.promoAssetRepository = promoAssetRepository;
+		this.metricRepository = metricRepository;
+		this.marketplaceClickRedirectService = marketplaceClickRedirectService;
+		this.objectMapper = objectMapper;
+		this.renderEngineSelector = renderEngineSelector;
+		this.productRepository = productRepository;
+		this.connectionRepository = connectionRepository;
+	}
 
 	@Transactional(readOnly = true)
 	public RelayProductResponse enrich(RelayProductResponse response, Long productId) {
@@ -239,6 +282,7 @@ public class RelayDistributePromoteReader {
 		String engineId = renderEngineSelector != null ? renderEngineSelector.engineIdFor(true) : "flipthrough";
 		boolean requiresHiggsfield = renderEngineSelector != null && renderEngineSelector.requiresHiggsfieldFor(true);
 		boolean freeEngine = !requiresHiggsfield;
+		PromoReachDto reach = resolveReach(productId, videos, pins);
 
 		if (videos == null || videos.isEmpty()) {
 			BigDecimal est = freeEngine ? null : PROMOTE_TOTAL_ESTIMATE_USD;
@@ -254,14 +298,11 @@ public class RelayDistributePromoteReader {
 					pinsDto,
 					engineId,
 					requiresHiggsfield,
-					PROMOTE_BATCH_SIZE);
+					PROMOTE_BATCH_SIZE,
+					reach);
 		}
 		List<PromoVideoDto> videoDtos = videos.stream()
-				.map(asset -> new PromoVideoDto(
-						asset.getTitle() != null ? asset.getTitle() : "",
-						asset.getDuration() != null ? asset.getDuration() : "",
-						videoStatus(asset.getStatus()),
-						publicVideoUrl(asset.getUrl())))
+				.map(asset -> toVideoDto(asset, reach))
 				.toList();
 		boolean scheduled = videos.stream().anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.SCHEDULED);
 		String status = promoteStatus(videos);
@@ -281,7 +322,109 @@ public class RelayDistributePromoteReader {
 				.reduce((first, second) -> second)
 				.orElse(null);
 
-		return new PromoteStateDto(videoDtos, status, scheduled, estimate, nextSpend, groundingSummary, lastError, pinsDto, engineId, requiresHiggsfield, PROMOTE_BATCH_SIZE);
+		return new PromoteStateDto(videoDtos, status, scheduled, estimate, nextSpend, groundingSummary, lastError, pinsDto, engineId, requiresHiggsfield, PROMOTE_BATCH_SIZE, reach);
+	}
+
+	private PromoVideoDto toVideoDto(RelayPromoAsset asset, PromoReachDto reach) {
+		Map<String, PlatformPostResult> results = PromoPostResults.read(objectMapper, asset.getPostResultsJson());
+		List<String> platforms = PromoPostResults.parsePlatforms(asset.getSchedulePlatforms());
+		if (platforms.isEmpty() && asset.getStatus() == RelayPromoAssetStatus.SCHEDULED) {
+			Set<String> inferred = new LinkedHashSet<>();
+			for (String k : results.keySet()) {
+				if (PromoPostResults.SUPPORTED_PLATFORMS.contains(k)) {
+					inferred.add(k);
+				}
+			}
+			if (inferred.isEmpty() && reach != null) {
+				if (reach.youtube()) {
+					inferred.add("youtube");
+				}
+				if (reach.tiktok()) {
+					inferred.add("tiktok");
+				}
+			}
+			platforms = new ArrayList<>(inferred);
+		}
+
+		Set<String> postPlatforms = new LinkedHashSet<>(platforms);
+		for (String k : results.keySet()) {
+			if (PromoPostResults.SUPPORTED_PLATFORMS.contains(k)) {
+				postPlatforms.add(k);
+			}
+		}
+
+		List<PromoPostDto> posts = new ArrayList<>();
+		for (String p : postPlatforms) {
+			PlatformPostResult r = results.get(p);
+			if (r == null) {
+				if (asset.getStatus() == RelayPromoAssetStatus.SCHEDULED) {
+					posts.add(new PromoPostDto(p, PromoPostResults.STATUS_SCHEDULED, null, null));
+				}
+			}
+			else {
+				String postStatus = r.status();
+				String postUrl = ("youtube".equals(p) && PromoPostResults.STATUS_POSTED.equals(postStatus))
+						? PromoPostResults.youtubeShortsUrl(r.id())
+						: null;
+				String postError = (PromoPostResults.STATUS_FAILED.equals(postStatus)
+						|| PromoPostResults.STATUS_RECONNECT.equals(postStatus))
+								? r.error()
+								: null;
+				posts.add(new PromoPostDto(p, postStatus, postUrl, postError));
+			}
+		}
+
+		String caption = asset.getCaption() != null && !asset.getCaption().isBlank() ? asset.getCaption() : null;
+		String scheduledFor = asset.getScheduledFor() != null ? asset.getScheduledFor().toString() : null;
+		return new PromoVideoDto(
+				asset.getId() != null ? String.valueOf(asset.getId()) : null,
+				asset.getTitle() != null ? asset.getTitle() : "",
+				asset.getDuration() != null ? asset.getDuration() : "",
+				videoStatus(asset.getStatus()),
+				publicVideoUrl(asset.getUrl()),
+				caption,
+				scheduledFor,
+				platforms,
+				posts);
+	}
+
+	private PromoReachDto resolveReach(Long productId, List<RelayPromoAsset> videos, List<RelayPromoAsset> pins) {
+		if (connectionRepository == null) {
+			return new PromoReachDto(false, false);
+		}
+		Long userId = extractUserId(videos);
+		if (userId == null) {
+			userId = extractUserId(pins);
+		}
+		if (userId == null && productRepository != null && productId != null) {
+			userId = productRepository.findById(productId)
+					.map(RelayProduct::getUser)
+					.map(u -> u.getId())
+					.orElse(null);
+		}
+		if (userId == null) {
+			return new PromoReachDto(false, false);
+		}
+		boolean youtube = !DistributeChannelDef.isComingSoon("youtube")
+				&& connectionRepository.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+						userId, "youtube", RelayServiceStatus.CONNECTED).isPresent();
+		boolean tiktok = !DistributeChannelDef.isComingSoon("tiktok")
+				&& connectionRepository.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+						userId, "tiktok", RelayServiceStatus.CONNECTED).isPresent();
+		return new PromoReachDto(youtube, tiktok);
+	}
+
+	private static Long extractUserId(List<RelayPromoAsset> assets) {
+		if (assets == null) {
+			return null;
+		}
+		for (RelayPromoAsset a : assets) {
+			if (a != null && a.getProduct() != null && a.getProduct().getUser() != null
+					&& a.getProduct().getUser().getId() != null) {
+				return a.getProduct().getUser().getId();
+			}
+		}
+		return null;
 	}
 
 	private PromotePinsDto toPins(Long productId, List<RelayPromoAsset> pins) {

@@ -1,7 +1,10 @@
 package com.expnai.relay.features.promote.serviceImpl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -15,8 +18,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -28,6 +38,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 
 import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.common.web.ApiResponse;
+import com.expnai.relay.domain.entity.RelayBrand;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayPromoAsset;
 import com.expnai.relay.domain.entity.RelayServiceConnection;
@@ -37,6 +48,7 @@ import com.expnai.relay.domain.enums.RelayPromoAssetStatus;
 import com.expnai.relay.domain.enums.RelayPromoAssetType;
 import com.expnai.relay.domain.enums.RelayServiceStatus;
 import com.expnai.relay.domain.repository.RelayAuditEventRepository;
+import com.expnai.relay.domain.repository.RelayBrandRepository;
 import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
@@ -45,12 +57,17 @@ import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.auth.security.RelayUserPrincipal;
 import com.expnai.relay.features.product.service.RelayProductService;
 import com.expnai.relay.features.product.storage.FileStorageService;
+import com.expnai.relay.features.promote.dto.SchedulePromoteRequest;
+import com.expnai.relay.features.promote.dto.UpdatePromoVideoRequest;
 import com.expnai.relay.features.promote.higgsfield.RelayHiggsfieldCredentialService;
+import com.expnai.relay.features.promote.service.PromoPostResults;
+import com.expnai.relay.features.promote.service.PromoPostResults.PlatformPostResult;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
 import com.expnai.relay.features.promote.worker.PromotePinWorker;
 import com.expnai.relay.features.promote.worker.PromoteVideoWorker;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 class RelayPromoteServiceImplTest {
 
@@ -59,6 +76,7 @@ class RelayPromoteServiceImplTest {
 	private RelayPromoAssetRepository promoAssets;
 	private RelayServiceConnectionRepository connections;
 	private RelayWhopProductRepository whopProducts;
+	private RelayBrandRepository brands;
 	private RelayAuditEventRepository audits;
 	private RelayProductService productService;
 	private RelayHiggsfieldCredentialService higgsfieldCredentials;
@@ -66,6 +84,7 @@ class RelayPromoteServiceImplTest {
 	private PromoteVideoWorker worker;
 	private PromotePinWorker pinWorker;
 	private FileStorageService fileStorage;
+	private ObjectMapper objectMapper;
 	private RelayPromoteServiceImpl service;
 
 	private RelayUser user;
@@ -81,6 +100,7 @@ class RelayPromoteServiceImplTest {
 		promoAssets = mock(RelayPromoAssetRepository.class);
 		connections = mock(RelayServiceConnectionRepository.class);
 		whopProducts = mock(RelayWhopProductRepository.class);
+		brands = mock(RelayBrandRepository.class);
 		audits = mock(RelayAuditEventRepository.class);
 		productService = mock(RelayProductService.class);
 		higgsfieldCredentials = mock(RelayHiggsfieldCredentialService.class);
@@ -88,10 +108,11 @@ class RelayPromoteServiceImplTest {
 		worker = mock(PromoteVideoWorker.class);
 		pinWorker = mock(PromotePinWorker.class);
 		fileStorage = mock(FileStorageService.class);
+		objectMapper = new ObjectMapper();
 
 		service = new RelayPromoteServiceImpl(
-				products, users, promoAssets, connections, whopProducts, audits, productService,
-				higgsfieldCredentials, mediaSelector, worker, pinWorker, fileStorage);
+				products, users, promoAssets, connections, whopProducts, brands, audits, productService,
+				higgsfieldCredentials, mediaSelector, worker, pinWorker, fileStorage, objectMapper);
 
 		user = mock(RelayUser.class);
 		when(user.getId()).thenReturn(7L);
@@ -102,11 +123,13 @@ class RelayPromoteServiceImplTest {
 
 		product = mock(RelayProduct.class);
 		when(product.getId()).thenReturn(5L);
+		when(product.getName()).thenReturn("Calm Walk Guide");
 		when(product.getUser()).thenReturn(user);
 		when(product.getStage()).thenReturn(RelayProductStage.DISTRIBUTE);
 		when(product.getSpend()).thenReturn(BigDecimal.ZERO);
 		when(products.findByIdAndUserIdForUpdate(5L, 7L)).thenReturn(Optional.of(product));
 		when(products.save(any())).thenAnswer(inv -> inv.getArgument(0));
+		when(brands.findByProductId(5L)).thenReturn(Optional.empty());
 		when(productService.getProduct(5L)).thenReturn(ApiResponse.ok("OK", null));
 		when(audits.save(any())).thenAnswer(inv -> inv.getArgument(0));
 		doNothing().when(worker).generateAsync(anyLong(), anyLong(), anyLong(), anyBoolean());
@@ -129,6 +152,10 @@ class RelayPromoteServiceImplTest {
 				.thenAnswer(inv -> List.copyOf(storedVideos));
 		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(5L, RelayPromoAssetType.IMAGE))
 				.thenAnswer(inv -> List.copyOf(storedPins));
+		when(promoAssets.findById(anyLong())).thenAnswer(inv -> {
+			Long id = inv.getArgument(0);
+			return storedVideos.stream().filter(a -> id.equals(a.getId())).findFirst();
+		});
 		when(promoAssets.save(any())).thenAnswer(inv -> {
 			RelayPromoAsset asset = inv.getArgument(0);
 			if (asset.getId() == null) {
@@ -351,6 +378,219 @@ class RelayPromoteServiceImplTest {
 		service.generatePins(5L);
 
 		verify(pinWorker, org.mockito.Mockito.times(1)).generatePinsAsync(5L, 7L);
+	}
+
+	@Test
+	void scheduleWithBodyOptionsComputesExactInstantsAndPersistsPlatformsAndGeneratedCopy() {
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				eq(7L), eq("youtube"), eq(RelayServiceStatus.CONNECTED)))
+				.thenReturn(Optional.of(mock(RelayServiceConnection.class)));
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				eq(7L), eq("tiktok"), eq(RelayServiceStatus.CONNECTED)))
+				.thenReturn(Optional.of(mock(RelayServiceConnection.class)));
+
+		RelayBrand brand = new RelayBrand();
+		brand.setTitle("Loose-Leash Playbook");
+		when(brands.findByProductId(5L)).thenReturn(Optional.of(brand));
+
+		// Video 0 has generic "3 things inside" & blank caption -> both generated
+		RelayPromoAsset v0 = doneVideoWithTitle(0, "3 things inside", "https://cdn.example.com/v0.mp4");
+		// Video 1 has generic REST_TITLES entry -> title replaced, caption generated
+		RelayPromoAsset v1 = doneVideoWithTitle(1, "The one decision first", "https://cdn.example.com/v1.mp4");
+		// Video 2 has user-edited title & caption -> both preserved
+		RelayPromoAsset v2 = doneVideoWithTitle(2, "My Custom Hook Title", "https://cdn.example.com/v2.mp4");
+		v2.setCaption("User custom caption.");
+		storedVideos.addAll(List.of(v0, v1, v2));
+
+		SchedulePromoteRequest req = new SchedulePromoteRequest(
+				List.of("youtube", "tiktok"), "2026-12-18", "18:00", "Asia/Yangon");
+		service.schedule(5L, req);
+
+		ZoneId yangon = ZoneId.of("Asia/Yangon");
+		assertEquals(ZonedDateTime.of(LocalDate.of(2026, 12, 18), LocalTime.of(18, 0), yangon).toInstant(),
+				v0.getScheduledFor());
+		assertEquals(ZonedDateTime.of(LocalDate.of(2026, 12, 19), LocalTime.of(18, 0), yangon).toInstant(),
+				v1.getScheduledFor());
+		assertEquals(ZonedDateTime.of(LocalDate.of(2026, 12, 20), LocalTime.of(18, 0), yangon).toInstant(),
+				v2.getScheduledFor());
+
+		assertEquals("youtube,tiktok", v0.getSchedulePlatforms());
+		assertEquals("youtube,tiktok", v1.getSchedulePlatforms());
+		assertEquals("youtube,tiktok", v2.getSchedulePlatforms());
+
+		assertNotEquals("3 things inside", v0.getTitle());
+		assertTrue(v0.getTitle().contains("Loose-Leash Playbook"));
+		assertTrue(v0.getTitle().length() <= 90);
+		assertNotNull(v0.getCaption());
+		assertFalse(v0.getCaption().isBlank());
+
+		assertNotEquals("The one decision first", v1.getTitle());
+		assertTrue(v1.getTitle().contains("Loose-Leash Playbook"));
+		assertNotNull(v1.getCaption());
+
+		// User-edited title and caption are preserved
+		assertEquals("My Custom Hook Title", v2.getTitle());
+		assertEquals("User custom caption.", v2.getCaption());
+	}
+
+	@Test
+	void scheduleRejectsUnconnectedPlatformAndInstagram() {
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				eq(7L), eq("youtube"), eq(RelayServiceStatus.CONNECTED)))
+				.thenReturn(Optional.of(mock(RelayServiceConnection.class)));
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				eq(7L), eq("instagram"), eq(RelayServiceStatus.CONNECTED)))
+				.thenReturn(Optional.of(mock(RelayServiceConnection.class)));
+
+		storedVideos.add(doneVideo(1, "https://cdn.example.com/v1.mp4"));
+
+		// Unconnected TikTok rejected
+		BusinessRuleException exTt = assertThrows(BusinessRuleException.class,
+				() -> service.schedule(5L, new SchedulePromoteRequest(List.of("tiktok"), null, null, null)));
+		assertTrue(exTt.getMessage().contains("TikTok"));
+
+		// Instagram rejected even if connected
+		BusinessRuleException exIg = assertThrows(BusinessRuleException.class,
+				() -> service.schedule(5L, new SchedulePromoteRequest(List.of("instagram"), null, null, null)));
+		assertTrue(exIg.getMessage().toLowerCase().contains("youtube")
+				|| exIg.getMessage().toLowerCase().contains("unsupported"));
+
+		// If ONLY Instagram is connected and no body passed -> rejected
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				eq(7L), eq("youtube"), eq(RelayServiceStatus.CONNECTED)))
+				.thenReturn(Optional.empty());
+		BusinessRuleException exNone = assertThrows(BusinessRuleException.class, () -> service.schedule(5L));
+		assertTrue(exNone.getMessage().contains("YouTube or TikTok"));
+	}
+
+	@Test
+	void scheduleNoBodyUsesTomorrow1800UtcAndAllConnectedYoutubeTiktok() {
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				eq(7L), eq("youtube"), eq(RelayServiceStatus.CONNECTED)))
+				.thenReturn(Optional.of(mock(RelayServiceConnection.class)));
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				eq(7L), eq("tiktok"), eq(RelayServiceStatus.CONNECTED)))
+				.thenReturn(Optional.of(mock(RelayServiceConnection.class)));
+
+		RelayPromoAsset v0 = doneVideo(0, "https://cdn.example.com/v0.mp4");
+		storedVideos.add(v0);
+
+		service.schedule(5L);
+
+		LocalDate tomorrowUtc = LocalDate.now(ZoneOffset.UTC).plusDays(1);
+		Instant expected = ZonedDateTime.of(tomorrowUtc, LocalTime.of(18, 0), ZoneOffset.UTC).toInstant();
+		assertEquals(expected, v0.getScheduledFor());
+		assertEquals("youtube,tiktok", v0.getSchedulePlatforms());
+	}
+
+	@Test
+	void cancelScheduleResetsUnpostedFinalizesPartialAndLeavesPostedUntouched() {
+		// 1. Scheduled with no successful post -> reset to DONE
+		RelayPromoAsset pending = doneVideo(1, "https://cdn.example.com/v1.mp4");
+		pending.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		pending.setScheduledFor(Instant.now().plusSeconds(3600));
+		pending.setSchedulePlatforms("youtube,tiktok");
+		pending.setPostResultsJson("{\"tiktok\":{\"status\":\"failed\",\"error\":\"temp\",\"attempts\":1}}");
+
+		// 2. Scheduled with partial success (YouTube posted, TikTok pending/failed) -> keep YT, cancel TT, set postedAt
+		RelayPromoAsset partial = doneVideo(2, "https://cdn.example.com/v2.mp4");
+		partial.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		partial.setScheduledFor(Instant.now().minusSeconds(60));
+		partial.setSchedulePlatforms("youtube,tiktok");
+		partial.setPostResultsJson("{\"youtube\":{\"status\":\"posted\",\"id\":\"yt_123\"}}");
+
+		// 3. Already posted -> untouched
+		Instant originalPostedAt = Instant.now().minusSeconds(7200);
+		RelayPromoAsset posted = doneVideo(3, "https://cdn.example.com/v3.mp4");
+		posted.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		posted.setScheduledFor(Instant.now().minusSeconds(7300));
+		posted.setSchedulePlatforms("youtube");
+		posted.setPostedAt(originalPostedAt);
+		posted.setPostResultsJson("{\"youtube\":{\"status\":\"posted\",\"id\":\"yt_999\"}}");
+
+		storedVideos.addAll(List.of(pending, partial, posted));
+
+		service.cancelSchedule(5L);
+
+		assertEquals(RelayPromoAssetStatus.DONE, pending.getStatus());
+		assertNull(pending.getScheduledFor());
+		assertNull(pending.getSchedulePlatforms());
+		assertNull(pending.getPostResultsJson());
+
+		assertEquals(RelayPromoAssetStatus.SCHEDULED, partial.getStatus());
+		assertNotNull(partial.getPostedAt());
+		Map<String, PlatformPostResult> partialResults = PromoPostResults.read(objectMapper, partial.getPostResultsJson());
+		assertEquals("posted", partialResults.get("youtube").status());
+		assertEquals("cancelled", partialResults.get("tiktok").status());
+
+		assertEquals(originalPostedAt, posted.getPostedAt());
+		assertEquals("{\"youtube\":{\"status\":\"posted\",\"id\":\"yt_999\"}}", posted.getPostResultsJson());
+	}
+
+	@Test
+	void retryPostResetsFailedAndReconnectEntriesAndReschedulesNow() {
+		RelayPromoAsset asset = doneVideo(1, "https://cdn.example.com/v1.mp4");
+		asset.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		asset.setScheduledFor(Instant.now().minusSeconds(3600));
+		asset.setSchedulePlatforms("youtube,tiktok");
+		asset.setPostedAt(Instant.now().minusSeconds(1800));
+		asset.setErrorMessage("TikTok: Reconnect TikTok in Connections.");
+		asset.setPostResultsJson(
+				"{\"youtube\":{\"status\":\"posted\",\"id\":\"yt_ok\"},\"tiktok\":{\"status\":\"reconnect\",\"error\":\"Reconnect TikTok in Connections.\",\"attempts\":1}}");
+		storedVideos.add(asset);
+
+		Instant before = Instant.now();
+		service.retryPost(5L, asset.getId());
+
+		assertEquals(RelayPromoAssetStatus.SCHEDULED, asset.getStatus());
+		assertNull(asset.getPostedAt());
+		assertNull(asset.getErrorMessage());
+		assertFalse(asset.getScheduledFor().isBefore(before));
+
+		Map<String, PlatformPostResult> results = PromoPostResults.read(objectMapper, asset.getPostResultsJson());
+		assertEquals("posted", results.get("youtube").status());
+		assertEquals("yt_ok", results.get("youtube").id());
+		assertEquals("scheduled", results.get("tiktok").status());
+		assertEquals(0, results.get("tiktok").attempts());
+		assertNull(results.get("tiktok").error());
+
+		// Calling retryPost when nothing is failed/reconnect throws BusinessRuleException
+		assertThrows(BusinessRuleException.class, () -> service.retryPost(5L, asset.getId()));
+	}
+
+	@Test
+	void updateVideoValidatesAndEditsUnpostedVideosOnly() {
+		RelayPromoAsset done = doneVideo(1, "https://cdn.example.com/v1.mp4");
+		RelayPromoAsset scheduledUnposted = doneVideo(2, "https://cdn.example.com/v2.mp4");
+		scheduledUnposted.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		RelayPromoAsset posted = doneVideo(3, "https://cdn.example.com/v3.mp4");
+		posted.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		posted.setPostedAt(Instant.now());
+		storedVideos.addAll(List.of(done, scheduledUnposted, posted));
+
+		// Valid edit on DONE
+		service.updateVideo(5L, done.getId(), new UpdatePromoVideoRequest("Fresh title", "Fresh caption"));
+		assertEquals("Fresh title", done.getTitle());
+		assertEquals("Fresh caption", done.getCaption());
+
+		// Valid edit on SCHEDULED with postedAt == null
+		service.updateVideo(5L, scheduledUnposted.getId(), new UpdatePromoVideoRequest("Scheduled title", "Hook line"));
+		assertEquals("Scheduled title", scheduledUnposted.getTitle());
+		assertEquals("Hook line", scheduledUnposted.getCaption());
+
+		// Validation: blank title or > 90 chars rejected
+		assertThrows(BusinessRuleException.class,
+				() -> service.updateVideo(5L, done.getId(), new UpdatePromoVideoRequest("   ", "ok")));
+		assertThrows(BusinessRuleException.class,
+				() -> service.updateVideo(5L, done.getId(), new UpdatePromoVideoRequest("x".repeat(91), "ok")));
+
+		// Validation: caption > 1500 rejected
+		assertThrows(BusinessRuleException.class,
+				() -> service.updateVideo(5L, done.getId(), new UpdatePromoVideoRequest("ok", "c".repeat(1501))));
+
+		// Already posted -> rejected
+		assertThrows(BusinessRuleException.class,
+				() -> service.updateVideo(5L, posted.getId(), new UpdatePromoVideoRequest("Too late", "Too late")));
 	}
 
 	private RelayPromoAsset gateVideo() {

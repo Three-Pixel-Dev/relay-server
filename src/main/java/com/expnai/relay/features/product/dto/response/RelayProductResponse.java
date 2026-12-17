@@ -331,15 +331,39 @@ public record RelayProductResponse(
 		}
 	}
 
+	@JsonInclude(JsonInclude.Include.ALWAYS)
+	public record PromoPostDto(
+			String platform,
+			String status,
+			String url,
+			String error
+	) {
+	}
+
+	public record PromoReachDto(
+			boolean youtube,
+			boolean tiktok
+	) {
+	}
+
 	@JsonInclude(JsonInclude.Include.NON_NULL)
 	public record PromoVideoDto(
+			String id,
 			String title,
 			String dur,
 			String status,
-			String url
+			String url,
+			String caption,
+			String scheduledFor,
+			List<String> platforms,
+			List<PromoPostDto> posts
 	) {
 		public PromoVideoDto(String title, String dur, String status) {
-			this(title, dur, status, null);
+			this(null, title, dur, status, null, null, null, null, null);
+		}
+
+		public PromoVideoDto(String title, String dur, String status, String url) {
+			this(null, title, dur, status, url, null, null, null, null);
 		}
 	}
 
@@ -375,10 +399,11 @@ public record RelayProductResponse(
 			PromotePinsDto pins,
 			String engine,
 			Boolean requiresHiggsfield,
-			Integer total
+			Integer total,
+			PromoReachDto reach
 	) {
 		public PromoteStateDto(List<PromoVideoDto> videos, String status, boolean scheduled) {
-			this(videos, status, scheduled, null, null, null, null, null, null, null, 10);
+			this(videos, status, scheduled, null, null, null, null, null, null, null, 10, null);
 		}
 
 		public PromoteStateDto(
@@ -387,7 +412,7 @@ public record RelayProductResponse(
 				boolean scheduled,
 				BigDecimal estimateUsd,
 				BigDecimal nextSpendUsd) {
-			this(videos, status, scheduled, estimateUsd, nextSpendUsd, null, null, null, null, null, 10);
+			this(videos, status, scheduled, estimateUsd, nextSpendUsd, null, null, null, null, null, 10, null);
 		}
 
 		public PromoteStateDto(
@@ -399,7 +424,7 @@ public record RelayProductResponse(
 				String groundingSummary,
 				String lastError,
 				PromotePinsDto pins) {
-			this(videos, status, scheduled, estimateUsd, nextSpendUsd, groundingSummary, lastError, pins, null, null, 10);
+			this(videos, status, scheduled, estimateUsd, nextSpendUsd, groundingSummary, lastError, pins, null, null, 10, null);
 		}
 
 		public PromoteStateDto(
@@ -413,7 +438,22 @@ public record RelayProductResponse(
 				PromotePinsDto pins,
 				String engine,
 				Boolean requiresHiggsfield) {
-			this(videos, status, scheduled, estimateUsd, nextSpendUsd, groundingSummary, lastError, pins, engine, requiresHiggsfield, 10);
+			this(videos, status, scheduled, estimateUsd, nextSpendUsd, groundingSummary, lastError, pins, engine, requiresHiggsfield, 10, null);
+		}
+
+		public PromoteStateDto(
+				List<PromoVideoDto> videos,
+				String status,
+				boolean scheduled,
+				BigDecimal estimateUsd,
+				BigDecimal nextSpendUsd,
+				String groundingSummary,
+				String lastError,
+				PromotePinsDto pins,
+				String engine,
+				Boolean requiresHiggsfield,
+				Integer total) {
+			this(videos, status, scheduled, estimateUsd, nextSpendUsd, groundingSummary, lastError, pins, engine, requiresHiggsfield, total, null);
 		}
 	}
 

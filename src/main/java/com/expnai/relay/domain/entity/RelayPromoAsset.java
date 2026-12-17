@@ -71,4 +71,8 @@ public class RelayPromoAsset extends MasterEntity {
 	/** Optional caption metadata (used for pin graphics and social posts). */
 	@Column(name = "caption", columnDefinition = "text")
 	private String caption;
+
+	/** Comma-separated reach platforms selected when scheduling (e.g. "youtube,tiktok"). */
+	@Column(name = "schedule_platforms", length = 100)
+	private String schedulePlatforms;
 }
