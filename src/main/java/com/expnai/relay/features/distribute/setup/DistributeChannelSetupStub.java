@@ -433,27 +433,17 @@ public class DistributeChannelSetupStub {
 		long lifetime = pinterestProperties.getPaidLifetimeBudgetMicros();
 		List<AdAccount> accounts = pinterestApiClient.listAdAccounts(access);
 		String adAccountId = accounts.isEmpty() ? null : accounts.get(0).id();
-		String campaignId = null;
-		if (adAccountId != null) {
-			campaignId = pinterestApiClient.createCappedCampaign(
-					access,
-					adAccountId,
-					"RelayGuy paid test — " + productLabel(product),
-					daily,
-					lifetime);
-		}
 		settings.put("status", "ready");
 		settings.put("dailyUsd", 5);
 		settings.put("hardStopUsd", 50);
 		settings.put("dailyBudgetMicros", daily);
 		settings.put("lifetimeBudgetMicros", lifetime);
 		settings.put("adAccountId", adAccountId);
-		settings.put("campaignId", campaignId);
-		settings.put("campaignStatus", campaignId != null ? "PAUSED" : "LOCAL_ONLY");
+		settings.put("campaignStatus", "NOT_STARTED");
 		settings.put("spentMicros", 0);
 		settings.put("hardStopped", false);
-		settings.put("note", campaignId != null
-				? "Campaign ready and paused. Approve a week to start the ad: $5 a day, stops at $50."
+		settings.put("note", adAccountId != null
+				? "Ready. Approve a week to start the ad: $5 a day, stops at $50."
 				: "Add billing to your Pinterest ad account, then approve a week to start the ad.");
 	}
 

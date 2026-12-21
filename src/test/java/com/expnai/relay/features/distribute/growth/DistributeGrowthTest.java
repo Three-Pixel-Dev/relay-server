@@ -52,4 +52,23 @@ class DistributeGrowthTest {
 		assertEquals("reactive dogs", TitleKeywords.candidates("Reactive dogs", null).get(0));
 		assertTrue(TitleKeywords.titleB("reactive dogs", "word ".repeat(40)).length() <= 80);
 	}
+
+	@Test
+	void resumedPinsStartNowAndKeepTheirSpacing() {
+		var repository = mock(com.expnai.relay.domain.repository.RelayDistributeJobRepository.class);
+		var first = new com.expnai.relay.domain.entity.RelayDistributeJob();
+		var second = new com.expnai.relay.domain.entity.RelayDistributeJob();
+		var old = java.time.Instant.now().minus(java.time.Duration.ofDays(3));
+		first.setDueAt(old);
+		second.setDueAt(old.plus(java.time.Duration.ofHours(8)));
+		org.mockito.Mockito.when(repository.findByProductIdAndJobTypeAndStatus(5L, "pin", "CANCELLED"))
+				.thenReturn(java.util.List.of(first, second));
+
+		new DistributeJobService(repository, null, null).resume(5L, "pin");
+
+		assertEquals("PENDING", first.getStatus());
+		assertTrue(first.getDueAt().isAfter(old.plus(java.time.Duration.ofDays(2))));
+		assertEquals(java.time.Duration.ofHours(8),
+				java.time.Duration.between(first.getDueAt(), second.getDueAt()));
+	}
 }

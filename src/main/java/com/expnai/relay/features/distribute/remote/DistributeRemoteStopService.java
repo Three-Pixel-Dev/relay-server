@@ -10,12 +10,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.common.security.CredentialEncryptionService;
 import com.expnai.relay.domain.entity.RelayChannel;
 import com.expnai.relay.domain.entity.RelayServiceConnection;
 import com.expnai.relay.domain.enums.RelayServiceStatus;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.features.beehiiv.BeehiivClient;
+import com.expnai.relay.features.distribute.growth.AffiliateService;
 import com.expnai.relay.features.pinterest.PinterestApiClient;
 import com.expnai.relay.features.pinterest.PinterestTokenService;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -39,6 +41,7 @@ public class DistributeRemoteStopService {
 	private final PinterestTokenService pinterestTokenService;
 	private final PinterestApiClient pinterestApiClient;
 	private final ObjectMapper objectMapper;
+	private final AffiliateService affiliates;
 
 	/** Updates the channel's settings; the caller's transaction saves them. */
 	public void stop(RelayChannel channel) {
@@ -50,6 +53,10 @@ public class DistributeRemoteStopService {
 		}
 		else if ("paid".equals(type)) {
 			pauseCampaign(channel);
+		}
+		else if ("affiliates".equals(type) && !affiliates.disableOnWhop(channel.getProduct())) {
+			// Failing the whole turn-off keeps the card honest: the programme is still paying.
+			throw new BusinessRuleException("Whop did not turn affiliates off. Try again, or turn it off in Whop.");
 		}
 	}
 

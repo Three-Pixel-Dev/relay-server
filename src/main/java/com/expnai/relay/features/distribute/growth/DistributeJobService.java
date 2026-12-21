@@ -2,7 +2,10 @@ package com.expnai.relay.features.distribute.growth;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -59,6 +62,28 @@ public class DistributeJobService {
 
 	public void cancel(Long productId, String jobType) {
 		jobs.cancel(productId, jobType);
+	}
+
+	/**
+	 * Puts back the work that turning the channel off cancelled. Anything overdue starts now and keeps
+	 * its spacing, so missed pins or emails do not all go out at once.
+	 */
+	public void resume(Long productId, String jobType) {
+		Instant now = Instant.now();
+		Map<Long, List<RelayDistributeJob>> bySubscriber = new HashMap<>();
+		for (RelayDistributeJob job : jobs.findByProductIdAndJobTypeAndStatus(productId, jobType, "CANCELLED")) {
+			bySubscriber.computeIfAbsent(job.getSubscriberId(), key -> new ArrayList<>()).add(job);
+		}
+		for (List<RelayDistributeJob> series : bySubscriber.values()) {
+			Instant first = series.stream().map(RelayDistributeJob::getDueAt).min(Instant::compareTo).orElse(now);
+			Duration shift = first.isBefore(now) ? Duration.between(first, now) : Duration.ZERO;
+			for (RelayDistributeJob job : series) {
+				job.setStatus("PENDING");
+				job.setAttempts(0);
+				job.setDueAt(job.getDueAt().plus(shift));
+				jobs.save(job);
+			}
+		}
 	}
 
 	@Scheduled(fixedDelayString = "${relay.distribute.jobs-poll-ms:60000}")

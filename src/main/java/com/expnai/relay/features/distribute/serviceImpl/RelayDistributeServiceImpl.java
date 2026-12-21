@@ -135,6 +135,9 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		}
 		channel.setEnabled(true);
 		channelRepository.save(channel);
+		if (jobService != null) {
+			jobService.resume(productId, jobTypeOf(def.id()));
+		}
 		if ("seo".equalsIgnoreCase(def.id())) {
 			seoTitleAbTestService.startIfNeeded(channel);
 			seoTitleAbTestService.syncStorefrontPixel(product, true);

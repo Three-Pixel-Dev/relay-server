@@ -73,6 +73,34 @@ public class AffiliateService {
 		}
 	}
 
+	/**
+	 * False only when Whop refused, so the programme is still paying out. True when it is off or
+	 * there is no listing or connection to act on.
+	 */
+	public boolean disableOnWhop(RelayProduct product) {
+		RelayWhopProduct listing = whopProducts.findByProductId(product.getId()).orElse(null);
+		if (listing == null || listing.getExternalProductId() == null || listing.getExternalProductId().isBlank()) {
+			return true;
+		}
+		RelayServiceConnection conn = connections
+				.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+						product.getUser().getId(), "whop", RelayServiceStatus.CONNECTED)
+				.orElse(null);
+		if (conn == null) {
+			return true;
+		}
+		try {
+			whop.updateProduct(encryption.decrypt(conn.getEncryptedCredential()),
+					listing.getExternalProductId(), Map.of("global_affiliate_status", "disabled"));
+			log.info("Whop affiliates turned off productId={}", product.getId());
+			return true;
+		}
+		catch (Exception ex) {
+			log.warn("Could not turn off Whop affiliates productId={}: {}", product.getId(), ex.getMessage());
+			return false;
+		}
+	}
+
 	/** Searching takes minutes, so it runs outside the request and saves when it ends. */
 	@Async("relayBackgroundLookupExecutor")
 	public void findCreatorsAsync(Long channelId, String niche) {
