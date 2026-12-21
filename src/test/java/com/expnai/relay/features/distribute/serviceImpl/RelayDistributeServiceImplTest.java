@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -64,6 +65,8 @@ class RelayDistributeServiceImplTest {
 	private DistributeOutboundWorker outboundWorker;
 	private RelayProductService productService;
 	private RelayDistributeServiceImpl service;
+	private final com.expnai.relay.domain.repository.RelaySubscriptionRepository subscriptions =
+			mock(com.expnai.relay.domain.repository.RelaySubscriptionRepository.class);
 
 	private RelayUser user;
 	private RelayProduct product;
@@ -100,7 +103,10 @@ class RelayDistributeServiceImplTest {
 				products, users, channels, batches, connections, whopProducts, audits, setupStub,
 				seoTitleAbTestService, outboundWorker, productService,
 				mock(com.expnai.relay.features.distribute.remote.DistributeRemoteStopService.class),
-				new ObjectMapper());
+				new ObjectMapper(),
+				subscriptions);
+		when(subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(eq(7L), any()))
+				.thenReturn(Optional.of(new com.expnai.relay.domain.entity.RelaySubscription()));
 
 		user = mock(RelayUser.class);
 		when(user.getId()).thenReturn(7L);
@@ -224,6 +230,18 @@ class RelayDistributeServiceImplTest {
 
 		assertTrue(ex.getMessage().contains("already approved"));
 		assertEquals(1, channel.getWeekNumber());
+		verify(batches, never()).save(any());
+	}
+
+	@Test
+	void withoutAPlanNothingTurnsOnOrGetsApproved() {
+		when(subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(eq(7L), any()))
+				.thenReturn(Optional.empty());
+
+		assertTrue(assertThrows(BusinessRuleException.class, () -> service.turnOn(5L, "seo"))
+				.getMessage().contains("Choose a plan"));
+		assertThrows(BusinessRuleException.class, () -> service.approveWeek(5L));
+		verify(channels, never()).saveAndFlush(any());
 		verify(batches, never()).save(any());
 	}
 

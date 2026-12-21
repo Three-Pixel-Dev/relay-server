@@ -30,6 +30,8 @@ import com.expnai.relay.domain.entity.RelayUser;
 import com.expnai.relay.domain.entity.RelayWhopProduct;
 import com.expnai.relay.domain.enums.RelayProductStage;
 import com.expnai.relay.domain.enums.RelayServiceStatus;
+import com.expnai.relay.domain.enums.RelaySubscriptionStatus;
+import com.expnai.relay.domain.repository.RelaySubscriptionRepository;
 import com.expnai.relay.domain.repository.RelayAuditEventRepository;
 import com.expnai.relay.domain.repository.RelayBatchRepository;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
@@ -77,6 +79,7 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 	private final RelayProductService productService;
 	private final DistributeRemoteStopService remoteStopService;
 	private final ObjectMapper objectMapper;
+	private final RelaySubscriptionRepository subscriptionRepository;
 
 	/** One approval covers one week of work. */
 	static final Duration APPROVAL_PERIOD = Duration.ofDays(7);
@@ -97,6 +100,7 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		DistributeChannelDef def = DistributeChannelDef.find(channelId)
 				.orElseThrow(() -> new BusinessRuleException(
 						"Unknown distribute channel. Use seo, pinterest, leads, relay, affiliates, or paid."));
+		requireActivePlan(product.getUser().getId());
 		validateNeeds(product.getUser().getId(), def);
 
 		RelayUser user = requireCurrentUser();
@@ -186,6 +190,7 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 	@Transactional
 	public ApiResponse<RelayProductResponse> approveWeek(Long productId) {
 		RelayProduct product = requireDistributeUnlocked(productId);
+		requireActivePlan(product.getUser().getId());
 		List<RelayChannel> enabled = channelRepository.findByProductIdAndEnabledTrueOrderByIdAsc(productId);
 		if (enabled.isEmpty()) {
 			throw new BusinessRuleException("Turn on at least one channel before approving this week's batch.");
@@ -301,6 +306,14 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		}
 		else {
 			action.run();
+		}
+	}
+
+	/** Turning a channel off needs no plan, so anyone can always stop it. */
+	private void requireActivePlan(Long userId) {
+		if (subscriptionRepository.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(
+				userId, List.of(RelaySubscriptionStatus.ACTIVE, RelaySubscriptionStatus.TRIALING)).isEmpty()) {
+			throw new BusinessRuleException("Choose a plan to run distribute channels.");
 		}
 	}
 
