@@ -16,6 +16,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Autowired;
 import com.expnai.relay.features.distribute.growth.AffiliateService;
 import com.expnai.relay.features.distribute.growth.BuyerSearchTerms;
+import com.expnai.relay.features.distribute.growth.TitleKeywords;
 import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.common.security.CredentialEncryptionService;
 import com.expnai.relay.domain.entity.RelayBrand;
@@ -234,38 +235,30 @@ public class DistributeChannelSetupStub {
 		settings.put("note", "Title A/B ready. The " + humanWindow(window) + " test starts now.");
 	}
 
-	/** Title B and the suggested tags come from what buyers type about the niche. */
-	@SuppressWarnings("unchecked")
+	/**
+	 * Title B and the suggested tags come from what buyers type. The niche is often a whole sentence,
+	 * which nobody types, so short phrases from it are tried in turn.
+	 */
 	private void useBuyerTerms(RelayProduct product, String titleA, Map<String, Object> settings) {
 		RelayPocket pocket = resolvePocket(product);
-		String niche = pocket != null && pocket.getNiche() != null ? pocket.getNiche() : titleA;
-		List<String> terms = searchTerms.suggest(niche);
-		if (terms.isEmpty()) {
+		List<String> phrases = TitleKeywords.candidates(pocket != null ? pocket.getNiche() : null, titleA);
+		if (phrases.isEmpty()) {
 			return;
 		}
-		settings.put("buyerTerms", terms.stream().limit(5).toList());
-		settings.put("suggestedTags", terms.stream().limit(5).toList());
-		String titleB = titleFromTerm(terms.get(0), titleA);
+		String phrase = phrases.get(0);
+		for (String candidate : phrases) {
+			List<String> suggestions = searchTerms.suggest(candidate);
+			if (TitleKeywords.isTyped(candidate, suggestions)) {
+				phrase = candidate;
+				List<String> related = TitleKeywords.related(candidate, suggestions);
+				settings.put("buyerTerms", related);
+				settings.put("suggestedTags", related);
+				break;
+			}
+		}
 		settings.put("titleVariants", List.of(
 				Map.of("id", "A", "title", titleA, "active", true),
-				Map.of("id", "B", "title", titleB, "active", false)));
-	}
-
-	/** "Search Term: Product", within the 80 characters a listing allows. */
-	static String titleFromTerm(String term, String title) {
-		StringBuilder lead = new StringBuilder();
-		for (String word : term.trim().split("\\s+")) {
-			if (!lead.isEmpty()) {
-				lead.append(' ');
-			}
-			lead.append(Character.toUpperCase(word.charAt(0))).append(word.substring(1));
-		}
-		String full = lead + ": " + title;
-		if (full.length() <= 80) {
-			return full;
-		}
-		int cut = full.lastIndexOf(' ', 80);
-		return full.substring(0, cut > 0 ? cut : 80);
+				Map.of("id", "B", "title", TitleKeywords.titleB(phrase, titleA), "active", false)));
 	}
 
 	private RelayPocket resolvePocket(RelayProduct product) {

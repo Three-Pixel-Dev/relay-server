@@ -47,7 +47,7 @@ public class BuyerSearchTerms {
 			if (response.statusCode() != 200) {
 				return List.of();
 			}
-			return parse(objectMapper.readTree(response.body()), niche);
+			return parse(objectMapper.readTree(response.body()));
 		}
 		catch (InterruptedException ex) {
 			Thread.currentThread().interrupt();
@@ -59,11 +59,11 @@ public class BuyerSearchTerms {
 		}
 	}
 
-	static List<String> parse(JsonNode root, String niche) {
+	static List<String> parse(JsonNode root) {
 		List<String> terms = new ArrayList<>();
 		for (JsonNode term : root.path(1)) {
 			String text = term.asText("").trim();
-			if (!text.isEmpty() && !text.equalsIgnoreCase(niche.trim())) {
+			if (!text.isEmpty()) {
 				terms.add(text.toLowerCase(Locale.ROOT));
 			}
 		}

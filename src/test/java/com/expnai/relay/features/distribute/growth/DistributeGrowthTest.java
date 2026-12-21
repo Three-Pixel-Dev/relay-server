@@ -40,4 +40,16 @@ class DistributeGrowthTest {
 		byte[] pdf = LeadSamplePdf.render("Guide မြန်မာ", "Ann", "Start", "word ".repeat(2000));
 		assertTrue(new String(pdf, 0, 4).equals("%PDF"));
 	}
+
+	@Test
+	void aSentenceNicheBecomesAShortTitle() {
+		var phrases = TitleKeywords.candidates(
+				"I help neurodivergent content creators build a 30-day viral pipeline",
+				"Kill the Spreadsheet: Visual Content Sprints");
+		assertEquals("neurodivergent content creators", phrases.get(0));
+		assertEquals("Neurodivergent Content Creators: Kill the Spreadsheet",
+				TitleKeywords.titleB(phrases.get(0), "Kill the Spreadsheet: Visual Content Sprints"));
+		assertEquals("reactive dogs", TitleKeywords.candidates("Reactive dogs", null).get(0));
+		assertTrue(TitleKeywords.titleB("reactive dogs", "word ".repeat(40)).length() <= 80);
+	}
 }
