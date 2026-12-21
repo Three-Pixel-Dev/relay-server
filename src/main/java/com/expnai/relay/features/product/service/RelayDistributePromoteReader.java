@@ -1,6 +1,7 @@
 package com.expnai.relay.features.product.service;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -14,6 +15,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.expnai.relay.domain.repository.RelayDistributeEventRepository;
+import com.expnai.relay.domain.repository.RelaySubscriberRepository;
 import com.expnai.relay.domain.entity.RelayChannel;
 import com.expnai.relay.domain.entity.RelayMetric;
 import com.expnai.relay.domain.entity.RelayProduct;
@@ -103,6 +106,12 @@ public class RelayDistributePromoteReader {
 		this.connectionRepository = connectionRepository;
 	}
 
+	@Autowired(required = false)
+	private RelayDistributeEventRepository events;
+
+	@Autowired(required = false)
+	private RelaySubscriberRepository subscribers;
+
 	@Transactional(readOnly = true)
 	public RelayProductResponse enrich(RelayProductResponse response, Long productId) {
 		Map<String, ChannelStateDto> distribute = toDistribute(
@@ -113,6 +122,11 @@ public class RelayDistributePromoteReader {
 				.findByProductIdAndAssetTypeOrderByIdAsc(productId, RelayPromoAssetType.IMAGE);
 		PromoteStateDto promote = toPromote(productId, videos, pins);
 		int[] leadVisit = sumLeadsVisits(metricRepository.findByProductId(productId));
+		if (events != null && subscribers != null) {
+			leadVisit[0] = (int) subscribers.countByProductIdAndConfirmedAtIsNotNullAndUnsubscribedAtIsNull(productId);
+			leadVisit[1] = (int) events.countByProductIdAndCreatedAtAfter(
+					productId, Instant.now().minus(Duration.ofDays(30)));
+		}
 		return response.withDistributePromote(distribute, promote, leadVisit[0], leadVisit[1]);
 	}
 

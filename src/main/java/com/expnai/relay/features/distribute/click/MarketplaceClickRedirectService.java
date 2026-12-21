@@ -5,6 +5,7 @@ import java.util.Locale;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -18,6 +19,8 @@ import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayWhopProduct;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
+import com.expnai.relay.features.distribute.growth.DistributeEventService;
+import com.expnai.relay.features.distribute.growth.DistributeLinks;
 
 /**
  * Public hop for Marketplace SEO A/B: {@code GET /api/go/{channelId}} increments
@@ -31,6 +34,12 @@ public class MarketplaceClickRedirectService {
 	private final RelayChannelRepository channelRepository;
 	private final RelayWhopProductRepository whopProductRepository;
 	private final String publicApiUrl;
+
+	@Autowired(required = false)
+	private DistributeEventService events;
+
+	@Autowired(required = false)
+	private DistributeLinks links;
 
 	public MarketplaceClickRedirectService(
 			RelayChannelRepository channelRepository,
@@ -75,12 +84,13 @@ public class MarketplaceClickRedirectService {
 			return ResponseEntity.notFound().build();
 		}
 
-		if (!isSeo(channel)) {
-			return ResponseEntity.notFound().build();
-		}
-
 		if (!channel.isEnabled()) {
 			return ResponseEntity.status(HttpStatus.GONE).build();
+		}
+
+		// Other channels land on the product's own page; only the title test goes straight to checkout.
+		if (!isSeo(channel)) {
+			return toProductPage(channel);
 		}
 
 		String checkout = resolveCheckoutUrl(channel);
@@ -94,6 +104,7 @@ public class MarketplaceClickRedirectService {
 			return ResponseEntity.status(HttpStatus.GONE).build();
 		}
 
+		count(channel, "click");
 		log.info("Marketplace click tracked channelId={} → {}", channelId, checkout);
 		return ResponseEntity.status(HttpStatus.FOUND)
 				.header(HttpHeaders.LOCATION, checkout.trim())
@@ -117,8 +128,28 @@ public class MarketplaceClickRedirectService {
 		if (updated == 0) {
 			return ResponseEntity.status(HttpStatus.GONE).build();
 		}
+		count(channel, "view");
 		log.info("Marketplace page view tracked channelId={}", channelId);
 		return ResponseEntity.noContent().build();
+	}
+
+	private ResponseEntity<Void> toProductPage(RelayChannel channel) {
+		if (links == null || channel.getProduct() == null) {
+			return ResponseEntity.notFound().build();
+		}
+		String type = channel.getChannelType().toLowerCase(Locale.ROOT);
+		String page = links.productPage(channel.getProduct().getId(), type);
+		if (channelRepository.incrementClicks(channel.getId()) == 0) {
+			return ResponseEntity.status(HttpStatus.GONE).build();
+		}
+		count(channel, "click");
+		return ResponseEntity.status(HttpStatus.FOUND).header(HttpHeaders.LOCATION, page).build();
+	}
+
+	private void count(RelayChannel channel, String type) {
+		if (events != null && channel.getProduct() != null) {
+			events.record(channel.getProduct().getId(), channel.getChannelType().toLowerCase(Locale.ROOT), type);
+		}
 	}
 
 	public String pixelUrl(Long channelId) {

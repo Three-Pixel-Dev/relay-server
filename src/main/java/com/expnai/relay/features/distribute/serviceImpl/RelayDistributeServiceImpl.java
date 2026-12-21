@@ -42,6 +42,8 @@ import com.expnai.relay.features.distribute.catalog.DistributeChannelDef;
 import com.expnai.relay.features.distribute.dto.DistributeChannelOnRequest;
 import com.expnai.relay.features.distribute.service.RelayDistributeService;
 import com.expnai.relay.features.distribute.remote.DistributeRemoteStopService;
+import com.expnai.relay.features.distribute.growth.DistributeJobService;
+import com.expnai.relay.features.distribute.growth.LeadSequenceService;
 import com.expnai.relay.features.distribute.setup.DistributeChannelSetupStub;
 import com.expnai.relay.features.distribute.seo.SeoSearchInterestWorker;
 import com.expnai.relay.features.distribute.seo.SeoTitleAbTestService;
@@ -81,6 +83,9 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 
 	@Autowired(required = false)
 	private PromotePinWorker promotePinWorker;
+
+	@Autowired(required = false)
+	private DistributeJobService jobService;
 
 	@Autowired(required = false)
 	private SeoSearchInterestWorker seoSearchInterestWorker;
@@ -165,6 +170,9 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 			seoTitleAbTestService.syncStorefrontPixel(product, false);
 		}
 		remoteStopService.stop(channel);
+		if (jobService != null) {
+			jobService.cancel(productId, jobTypeOf(def.id()));
+		}
 		return productService.getProduct(productId);
 	}
 
@@ -238,6 +246,15 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		catch (Exception ex) {
 			return settingsJson;
 		}
+	}
+
+	private static String jobTypeOf(String channel) {
+		return switch (channel) {
+			case "leads" -> LeadSequenceService.JOB;
+			case "pinterest" -> "pin";
+			case "paid" -> "paid_check";
+			default -> "none";
+		};
 	}
 
 	private static void runAfterCommit(Runnable action) {

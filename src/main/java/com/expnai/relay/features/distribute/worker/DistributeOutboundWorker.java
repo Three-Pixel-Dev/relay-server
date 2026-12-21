@@ -32,6 +32,8 @@ import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
 import com.expnai.relay.features.distribute.discovery.RelayDiscoveryService;
+import com.expnai.relay.features.distribute.growth.DistributeLinks;
+import com.expnai.relay.features.distribute.growth.LeadSequenceService;
 import com.expnai.relay.features.distribute.remote.DistributeRemoteStopService;
 import com.expnai.relay.features.distribute.seo.SeoTitleAbTestService;
 import com.expnai.relay.features.pinterest.PinterestApiClient;
@@ -67,6 +69,8 @@ public class DistributeOutboundWorker {
 	private final ObjectMapper objectMapper;
 	private final TransactionTemplate transactionTemplate;
 	private final DistributeRemoteStopService remoteStopService;
+	private final LeadSequenceService leadSequence;
+	private final DistributeLinks links;
 
 	@Async("relayIngestionTaskExecutor")
 	public void processBatchAsync(Long batchId, Long userId) {
@@ -162,7 +166,7 @@ public class DistributeOutboundWorker {
 		Map<String, Object> settings = readMap(channel.getSettingsJson());
 		settings.putAll(featured);
 		settings.put("discovery", true);
-		settings.put("note", "Added to this week's discovery list. The email and storefront are not live yet.");
+		settings.put("note", "Listed on the RelayGuy storefront this week and in Thursday's email.");
 		channel.setSettingsJson(writeJson(settings));
 		channelRepository.save(channel);
 
@@ -226,17 +230,22 @@ public class DistributeOutboundWorker {
 	}
 
 	/**
-	 * Nothing is mailed from here: a beehiiv post goes to the seller's whole list, which is not the
-	 * lead sequence. Posts an earlier version scheduled are cancelled.
+	 * Emails go only to people who signed up on the sample page, never to the seller's whole beehiiv
+	 * list.
 	 */
 	private void runLeadsWeek(RelayChannel channel, RelayBatch batch, Map<String, Object> payload) {
+		// Cancels broadcasts an earlier version scheduled to the whole list.
 		remoteStopService.stop(channel);
 		Map<String, Object> settings = readMap(channel.getSettingsJson());
-		settings.put("note", "Email sequence is not sending yet. Nothing is sent to your beehiiv list.");
+		leadSequence.startForAll(channel.getProduct().getId());
+		settings.put("note", "Sample page is live: " + links.tracked(
+				channel.getId(), channel.getProduct().getId(), "leads")
+				+ " . Each new reader gets 5 emails, one a day.");
 		channel.setSettingsJson(writeJson(settings));
 		channelRepository.save(channel);
-		payload.put("posted", false);
+		payload.put("posted", true);
 		payload.put("note", settings.get("note"));
+		batch.setPostedAt(Instant.now());
 		batch.setItemsJson(writeJson(payload));
 		batchRepository.save(batch);
 	}

@@ -121,6 +121,16 @@ public class BeehiivClient {
 		}
 	}
 
+	/** Adds a reader to the publication without beehiiv sending its own welcome email. */
+	public void createSubscription(String apiKey, String publicationId, String email) {
+		Map<String, Object> body = new LinkedHashMap<>();
+		body.put("email", email);
+		body.put("reactivate_existing", false);
+		body.put("send_welcome_email", false);
+		body.put("utm_source", "relayguy");
+		post(apiKey, "/publications/" + publicationId + "/subscriptions", body);
+	}
+
 	/** Archives a confirmed (scheduled) post so it is not sent; a draft is removed. */
 	public void deletePost(String apiKey, String publicationId, String postId) {
 		exchange(apiKey, "DELETE", "/publications/" + publicationId + "/posts/" + postId, null);

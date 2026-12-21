@@ -383,7 +383,7 @@ public class DistributeChannelSetupStub {
 				"cta", checkout != null ? checkout : "product checkout",
 				"utm", "utm_source=relay&utm_medium=leads&utm_campaign=lead-magnet"));
 		settings.put("note",
-				"beehiiv publication linked. The email sequence is not sending yet.");
+				"beehiiv publication linked. Approve a week to start the sample page and the 5-email sequence.");
 	}
 
 	private void setupPaid(RelayProduct product, Map<String, Object> settings) {
