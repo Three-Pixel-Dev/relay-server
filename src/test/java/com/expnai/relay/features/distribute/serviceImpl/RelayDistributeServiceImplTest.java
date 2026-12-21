@@ -98,7 +98,9 @@ class RelayDistributeServiceImplTest {
 		var seoTitleAbTestService = mock(com.expnai.relay.features.distribute.seo.SeoTitleAbTestService.class);
 		service = new RelayDistributeServiceImpl(
 				products, users, channels, batches, connections, whopProducts, audits, setupStub,
-				seoTitleAbTestService, outboundWorker, productService);
+				seoTitleAbTestService, outboundWorker, productService,
+				mock(com.expnai.relay.features.distribute.remote.DistributeRemoteStopService.class),
+				new ObjectMapper());
 
 		user = mock(RelayUser.class);
 		when(user.getId()).thenReturn(7L);
@@ -203,6 +205,26 @@ class RelayDistributeServiceImplTest {
 		assertNull(batch.getPostedAt());
 		assertEquals(1, channel.getWeekNumber());
 		verify(outboundWorker).processBatchAsync(batch.getId(), 7L);
+	}
+
+	@Test
+	void approveWeekIsRefusedInsideSevenDays() {
+		RelayChannel channel = new RelayChannel();
+		channel.setId(9L);
+		channel.setProduct(product);
+		channel.setChannelType("seo");
+		channel.setEnabled(true);
+		channel.setWeekNumber(1);
+		when(channels.findByProductIdAndEnabledTrueOrderByIdAsc(5L)).thenReturn(List.of(channel));
+		RelayBatch last = new RelayBatch();
+		last.setApprovedAt(java.time.Instant.now().minus(java.time.Duration.ofDays(2)));
+		when(batches.findFirstByChannelIdOrderByApprovedAtDesc(9L)).thenReturn(Optional.of(last));
+
+		BusinessRuleException ex = assertThrows(BusinessRuleException.class, () -> service.approveWeek(5L));
+
+		assertTrue(ex.getMessage().contains("already approved"));
+		assertEquals(1, channel.getWeekNumber());
+		verify(batches, never()).save(any());
 	}
 
 	@Test

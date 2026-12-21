@@ -105,8 +105,7 @@ public class RelayDiscoveryService {
 		digest.setSubject("RelayGuy discovery — new products (" + weekKey + ")");
 		digest.setBodyHtml(html.toString());
 		digest.setFeatureCount(features.size());
-		digest.setStatus("sent");
-		digest.setSentAt(Instant.now());
+		digest.setStatus("composed");
 		return digestRepository.save(digest);
 	}
 

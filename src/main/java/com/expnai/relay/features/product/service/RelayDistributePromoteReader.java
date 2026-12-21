@@ -1,6 +1,7 @@
 package com.expnai.relay.features.product.service;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -165,9 +166,21 @@ public class RelayDistributePromoteReader {
 					titleB,
 					titlePhase,
 					titleSwitchAt,
-					titleEndsAt));
+					titleEndsAt,
+					upcoming(settings.get("nextApproveAt"))));
 		}
 		return map;
+	}
+
+	private static String upcoming(Object value) {
+		try {
+			return value != null && Instant.parse(String.valueOf(value)).isAfter(Instant.now())
+					? String.valueOf(value)
+					: null;
+		}
+		catch (Exception ex) {
+			return null;
+		}
 	}
 
 	private Map<String, Object> parseSettings(String settingsJson) {

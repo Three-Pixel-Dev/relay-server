@@ -121,6 +121,11 @@ public class BeehiivClient {
 		}
 	}
 
+	/** Archives a confirmed (scheduled) post so it is not sent; a draft is removed. */
+	public void deletePost(String apiKey, String publicationId, String postId) {
+		exchange(apiKey, "DELETE", "/publications/" + publicationId + "/posts/" + postId, null);
+	}
+
 	private JsonNode get(String apiKey, String path) {
 		return exchange(apiKey, "GET", path, null);
 	}
@@ -140,6 +145,9 @@ public class BeehiivClient {
 				String json = objectMapper.writeValueAsString(body != null ? body : Map.of());
 				builder.header("Content-Type", "application/json");
 				builder.POST(HttpRequest.BodyPublishers.ofString(json));
+			}
+			else if ("DELETE".equals(method)) {
+				builder.DELETE();
 			}
 			else {
 				builder.GET();

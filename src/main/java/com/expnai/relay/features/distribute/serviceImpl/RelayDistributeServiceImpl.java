@@ -1,6 +1,10 @@
 package com.expnai.relay.features.distribute.serviceImpl;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -37,6 +41,7 @@ import com.expnai.relay.features.auth.security.RelayUserPrincipal;
 import com.expnai.relay.features.distribute.catalog.DistributeChannelDef;
 import com.expnai.relay.features.distribute.dto.DistributeChannelOnRequest;
 import com.expnai.relay.features.distribute.service.RelayDistributeService;
+import com.expnai.relay.features.distribute.remote.DistributeRemoteStopService;
 import com.expnai.relay.features.distribute.setup.DistributeChannelSetupStub;
 import com.expnai.relay.features.distribute.seo.SeoSearchInterestWorker;
 import com.expnai.relay.features.distribute.seo.SeoTitleAbTestService;
@@ -44,13 +49,18 @@ import com.expnai.relay.features.distribute.worker.DistributeOutboundWorker;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.service.RelayProductService;
 import com.expnai.relay.features.promote.worker.PromotePinWorker;
-import com.expnai.relay.features.promote.worker.PromotePinWorker;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import lombok.RequiredArgsConstructor;
 
 @Service
 @RequiredArgsConstructor
 public class RelayDistributeServiceImpl implements RelayDistributeService {
+
+	private static final DateTimeFormatter APPROVAL_DATE =
+			DateTimeFormatter.ofPattern("d MMM, HH:mm", Locale.ENGLISH).withZone(ZoneOffset.UTC);
 
 	private final RelayProductRepository productRepository;
 	private final RelayUserRepository userRepository;
@@ -63,6 +73,11 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 	private final SeoTitleAbTestService seoTitleAbTestService;
 	private final DistributeOutboundWorker outboundWorker;
 	private final RelayProductService productService;
+	private final DistributeRemoteStopService remoteStopService;
+	private final ObjectMapper objectMapper;
+
+	/** One approval covers one week of work. */
+	static final Duration APPROVAL_PERIOD = Duration.ofDays(7);
 
 	@Autowired(required = false)
 	private PromotePinWorker promotePinWorker;
@@ -149,6 +164,7 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		if ("seo".equalsIgnoreCase(def.id())) {
 			seoTitleAbTestService.syncStorefrontPixel(product, false);
 		}
+		remoteStopService.stop(channel);
 		return productService.getProduct(productId);
 	}
 
@@ -161,19 +177,40 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 			throw new BusinessRuleException("Turn on at least one channel before approving this week's batch.");
 		}
 
+		Instant now = Instant.now();
+		List<RelayChannel> due = new ArrayList<>();
+		Instant nextAt = null;
+		for (RelayChannel channel : enabled) {
+			Instant last = batchRepository.findFirstByChannelIdOrderByApprovedAtDesc(channel.getId())
+					.map(RelayBatch::getApprovedAt)
+					.orElse(null);
+			Instant free = last != null ? last.plus(APPROVAL_PERIOD) : null;
+			if (free == null || !free.isAfter(now)) {
+				due.add(channel);
+			}
+			else if (nextAt == null || free.isBefore(nextAt)) {
+				nextAt = free;
+			}
+		}
+		if (due.isEmpty()) {
+			throw new BusinessRuleException("This week is already approved. You can approve again on "
+					+ APPROVAL_DATE.format(nextAt) + " (UTC).");
+		}
+
 		RelayUser user = requireCurrentUser();
 		recordAudit(user, product, "DISTRIBUTE_WEEK_APPROVE",
-				"Approved weekly batch for " + enabled.size() + " channel(s)");
+				"Approved weekly batch for " + due.size() + " channel(s)");
 
-		List<Long> batchIds = new java.util.ArrayList<>();
-		for (RelayChannel channel : enabled) {
+		List<Long> batchIds = new ArrayList<>();
+		for (RelayChannel channel : due) {
 			int nextWeek = (channel.getWeekNumber() != null ? channel.getWeekNumber() : 0) + 1;
 			channel.setWeekNumber(nextWeek);
+			channel.setSettingsJson(withNextApproval(channel.getSettingsJson(), now.plus(APPROVAL_PERIOD)));
 			channelRepository.save(channel);
 
 			RelayBatch batch = new RelayBatch();
 			batch.setChannel(channel);
-			batch.setApprovedAt(Instant.now());
+			batch.setApprovedAt(now);
 			batch.setPostedAt(null); // nothing posts without this approve + worker
 			batch.setItemsJson(setupStub.buildWeekItemsJson(channel, nextWeek));
 			batch = batchRepository.save(batch);
@@ -188,6 +225,19 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		});
 
 		return productService.getProduct(productId);
+	}
+
+	private String withNextApproval(String settingsJson, Instant nextAt) {
+		try {
+			ObjectNode settings = settingsJson == null || settingsJson.isBlank()
+					? objectMapper.createObjectNode()
+					: (ObjectNode) objectMapper.readTree(settingsJson);
+			settings.put("nextApproveAt", nextAt.toString());
+			return objectMapper.writeValueAsString(settings);
+		}
+		catch (Exception ex) {
+			return settingsJson;
+		}
 	}
 
 	private static void runAfterCommit(Runnable action) {
