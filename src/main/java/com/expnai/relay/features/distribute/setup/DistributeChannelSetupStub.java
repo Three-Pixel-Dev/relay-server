@@ -13,6 +13,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import com.expnai.relay.features.distribute.growth.AffiliateService;
+import com.expnai.relay.features.distribute.growth.BuyerSearchTerms;
 import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.common.security.CredentialEncryptionService;
 import com.expnai.relay.domain.entity.RelayBrand;
@@ -70,6 +73,12 @@ public class DistributeChannelSetupStub {
 	private final DistributeSeoProperties seoProperties;
 	private final MarketplaceClickRedirectService marketplaceClickRedirectService;
 	private final ObjectMapper objectMapper;
+
+	@Autowired(required = false)
+	private AffiliateService affiliates;
+
+	@Autowired(required = false)
+	private BuyerSearchTerms searchTerms;
 
 	public void setup(RelayProduct product, RelayChannel channel) {
 		setup(product, channel, null);
@@ -219,8 +228,44 @@ public class DistributeChannelSetupStub {
 			settings.put("clickUrl", clickUrl);
 		}
 		settings.put("clickPath", MarketplaceClickRedirectService.relativeTrackPath(channel.getId()));
-		settings.put("note", "Title A/B ready. Approve a week (or wait for auto-start) to run the "
-				+ humanWindow(window) + " test. Share clickUrl so Marketplace SEO clicks increment.");
+		if (searchTerms != null && custom == null) {
+			useBuyerTerms(product, variantA, settings);
+		}
+		settings.put("note", "Title A/B ready. The " + humanWindow(window) + " test starts now.");
+	}
+
+	/** Title B and the suggested tags come from what buyers type about the niche. */
+	@SuppressWarnings("unchecked")
+	private void useBuyerTerms(RelayProduct product, String titleA, Map<String, Object> settings) {
+		RelayPocket pocket = resolvePocket(product);
+		String niche = pocket != null && pocket.getNiche() != null ? pocket.getNiche() : titleA;
+		List<String> terms = searchTerms.suggest(niche);
+		if (terms.isEmpty()) {
+			return;
+		}
+		settings.put("buyerTerms", terms.stream().limit(5).toList());
+		settings.put("suggestedTags", terms.stream().limit(5).toList());
+		String titleB = titleFromTerm(terms.get(0), titleA);
+		settings.put("titleVariants", List.of(
+				Map.of("id", "A", "title", titleA, "active", true),
+				Map.of("id", "B", "title", titleB, "active", false)));
+	}
+
+	/** "Search Term: Product", within the 80 characters a listing allows. */
+	static String titleFromTerm(String term, String title) {
+		StringBuilder lead = new StringBuilder();
+		for (String word : term.trim().split("\\s+")) {
+			if (!lead.isEmpty()) {
+				lead.append(' ');
+			}
+			lead.append(Character.toUpperCase(word.charAt(0))).append(word.substring(1));
+		}
+		String full = lead + ": " + title;
+		if (full.length() <= 80) {
+			return full;
+		}
+		int cut = full.lastIndexOf(' ', 80);
+		return full.substring(0, cut > 0 ? cut : 80);
 	}
 
 	private RelayPocket resolvePocket(RelayProduct product) {
@@ -328,9 +373,11 @@ public class DistributeChannelSetupStub {
 		settings.put("status", "ready");
 		settings.put("affiliateRate", rate);
 		settings.put("pitch", pitch);
-		settings.put("note", whop != null && whop.getCheckoutUrl() != null
-				? "Affiliate rate set on Whop product; pitch ready."
-				: "Pitch ready. Publish to Whop so the affiliate rate can apply on checkout.");
+		boolean onWhop = affiliates != null && affiliates.enableOnWhop(product, rate);
+		settings.put("note", onWhop
+				? "Affiliate programme is on in Whop at " + rate.stripTrailingZeros().toPlainString()
+						+ "%. Approve a week to find creators."
+				: "Pitch ready. Whop did not turn affiliates on; publish to Whop, then turn this off and on.");
 	}
 
 	private void setupPinterest(RelayProduct product, Map<String, Object> settings) {
@@ -352,7 +399,7 @@ public class DistributeChannelSetupStub {
 				"total", 40,
 				"perDay", 2,
 				"days", 60));
-		settings.put("note", "4 boards ready. Weekly approve queues 14 pins (2/day); posts need a public image URL + UTM link.");
+		settings.put("note", "4 boards ready. Each weekly approve schedules 14 pins, 2 a day.");
 	}
 
 	private void setupLeads(RelayProduct product, Map<String, Object> settings) {
@@ -413,8 +460,8 @@ public class DistributeChannelSetupStub {
 		settings.put("spentMicros", 0);
 		settings.put("hardStopped", false);
 		settings.put("note", campaignId != null
-				? "Pinterest campaign created PAUSED with $5/day and $50 lifetime caps. First weekly approve activates it; RelayGuy pauses at $50."
-				: "Budget caps recorded ($5/day, $50 hard stop). Connect a Pinterest ad account with billing to create the remote campaign.");
+				? "Campaign ready and paused. Approve a week to start the ad: $5 a day, stops at $50."
+				: "Add billing to your Pinterest ad account, then approve a week to start the ad.");
 	}
 
 	private RelayServiceConnection requireConnection(Long userId, String serviceId) {

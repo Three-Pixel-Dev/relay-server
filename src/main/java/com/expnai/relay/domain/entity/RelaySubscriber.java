@@ -35,6 +35,10 @@ public class RelaySubscriber extends MasterEntity {
 	@Column(name = "confirmed_at")
 	private Instant confirmedAt;
 
+	/** The channel whose link brought them, for cost per lead. */
+	@Column(name = "source", length = 30)
+	private String source;
+
 	@Column(name = "unsubscribed_at")
 	private Instant unsubscribedAt;
 

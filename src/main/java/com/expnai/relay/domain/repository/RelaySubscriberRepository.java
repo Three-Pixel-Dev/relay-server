@@ -25,5 +25,7 @@ public interface RelaySubscriberRepository extends BaseRepository<RelaySubscribe
 
 	long countByProductIdAndConfirmedAtIsNotNullAndUnsubscribedAtIsNull(Long productId);
 
+	long countByProductIdAndSourceAndConfirmedAtIsNotNull(Long productId, String source);
+
 	long countByProductIdAndCreatedAtAfter(Long productId, Instant after);
 }

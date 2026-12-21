@@ -43,7 +43,7 @@ public class DistributePublicController {
 			String checkoutUrl, boolean sample, String sampleUrl) {
 	}
 
-	public record SignupRequest(String email, Boolean consent) {
+	public record SignupRequest(String email, Boolean consent, String source) {
 	}
 
 	@GetMapping("/products/{productId}")
@@ -114,7 +114,7 @@ public class DistributePublicController {
 		if (request == null || !Boolean.TRUE.equals(request.consent())) {
 			throw new BusinessRuleException("Tick the box to agree to receive the emails.");
 		}
-		subscribers.signup(productId, request.email());
+		subscribers.signup(productId, request.email(), request.source());
 	}
 
 	private RelayProduct publicProduct(Long productId) {

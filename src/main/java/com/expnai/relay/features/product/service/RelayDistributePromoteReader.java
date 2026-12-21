@@ -15,6 +15,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.expnai.relay.features.distribute.growth.ChannelNumbersService;
 import com.expnai.relay.domain.repository.RelayDistributeEventRepository;
 import com.expnai.relay.domain.repository.RelaySubscriberRepository;
 import com.expnai.relay.domain.entity.RelayChannel;
@@ -112,6 +113,9 @@ public class RelayDistributePromoteReader {
 	@Autowired(required = false)
 	private RelaySubscriberRepository subscribers;
 
+	@Autowired(required = false)
+	private ChannelNumbersService numbers;
+
 	@Transactional(readOnly = true)
 	public RelayProductResponse enrich(RelayProductResponse response, Long productId) {
 		Map<String, ChannelStateDto> distribute = toDistribute(
@@ -181,7 +185,9 @@ public class RelayDistributePromoteReader {
 					titlePhase,
 					titleSwitchAt,
 					titleEndsAt,
-					upcoming(settings.get("nextApproveAt"))));
+					upcoming(settings.get("nextApproveAt")),
+					numbers != null && channel.isEnabled() ? numbers.numbers(channel, settings) : null,
+					channel.isEnabled() ? ChannelNumbersService.extras(settings) : null));
 		}
 		return map;
 	}

@@ -85,6 +85,11 @@ public class SeoTitleAbTestService {
 		Instant switchAt = now.plus(window.dividedBy(2));
 		int clicks = channel.getClicks() != null ? channel.getClicks() : 0;
 
+		if (channel.getProduct() != null) {
+			listingRepository.findFirstByProductIdAndPlatformIgnoreCase(channel.getProduct().getId(), "whop")
+					.map(listing -> listing.getTitle())
+					.ifPresent(original -> settings.put("originalTitle", original));
+		}
 		ab.put("status", "running");
 		ab.put("startedAt", now.toString());
 		ab.put("endsAt", endsAt.toString());
@@ -111,6 +116,21 @@ public class SeoTitleAbTestService {
 		channelRepository.save(channel);
 		log.info("SEO title A/B started channelId={} window={} endsAt={}",
 				channel.getId(), window, endsAt);
+	}
+
+	/** Turning the channel off mid-test puts the title from before the test back. */
+	@Transactional
+	public void restoreIfRunning(RelayChannel channel) {
+		Map<String, Object> settings = readMap(channel.getSettingsJson());
+		Map<String, Object> ab = asMap(settings.get("abTest"));
+		String original = stringVal(settings.get("originalTitle"));
+		if (!"running".equals(stringVal(ab.get("status"))) || original == null) {
+			return;
+		}
+		applyListingTitle(channel.getProduct(), original);
+		ab.put("status", "stopped");
+		settings.put("abTest", ab);
+		channel.setSettingsJson(writeJson(settings));
 	}
 
 	@Transactional
@@ -220,7 +240,6 @@ public class SeoTitleAbTestService {
 		listingRepository.findFirstByProductIdAndPlatformIgnoreCase(product.getId(), "whop")
 				.ifPresent(listing -> {
 					listing.setTitle(nextTitle);
-					listing.setHeadline(nextTitle);
 					listingRepository.save(listing);
 				});
 
@@ -247,7 +266,6 @@ public class SeoTitleAbTestService {
 			String apiKey = credentialEncryptionService.decrypt(conn.getEncryptedCredential());
 			Map<String, Object> fields = new LinkedHashMap<>();
 			fields.put("title", title);
-			fields.put("headline", title);
 			String description = trackingDescription(product, whop, apiKey, whop.getExternalProductId(), true);
 			if (description != null) {
 				fields.put("description", description);

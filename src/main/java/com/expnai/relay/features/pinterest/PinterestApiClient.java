@@ -5,7 +5,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -134,7 +136,7 @@ public class PinterestApiClient {
 		campaign.put("lifetime_spend_cap", lifetimeBudgetMicros);
 		campaign.put("is_flexible_daily_budgets", false);
 
-		Map<String, Object> body = Map.of("campaigns", List.of(campaign));
+		List<Map<String, Object>> body = List.of(campaign);
 		try {
 			JsonNode root = post(accessToken, "/ad_accounts/" + adAccountId + "/campaigns", body);
 			JsonNode items = root.get("items");
@@ -168,13 +170,9 @@ public class PinterestApiClient {
 			String adAccountId,
 			String campaignId,
 			String status) {
-		Map<String, Object> patch = new LinkedHashMap<>();
-		patch.put("id", campaignId);
-		patch.put("ad_account_id", adAccountId);
-		patch.put("status", status);
-		Map<String, Object> body = Map.of("campaigns", List.of(patch));
 		try {
-			post(accessToken, "/ad_accounts/" + adAccountId + "/campaigns", body);
+			send(accessToken, "PATCH", "/ad_accounts/" + adAccountId + "/campaigns",
+					List.of(Map.of("id", campaignId, "status", status)));
 		}
 		catch (BusinessRuleException ex) {
 			log.warn("Could not set Pinterest campaign {} to {}: {}", campaignId, status, ex.getMessage());
@@ -182,25 +180,96 @@ public class PinterestApiClient {
 		}
 	}
 
-	/** Returns lifetime spend in micros if available; null when unknown. */
-	public Long getCampaignLifetimeSpendMicros(String accessToken, String adAccountId, String campaignId) {
-		try {
-			JsonNode root = get(accessToken,
-					"/ad_accounts/" + adAccountId + "/campaigns/" + campaignId);
-			if (root.has("lifetime_spend_cap")) {
-				// Prefer analytics when present
-			}
-			JsonNode spend = root.get("lifetime_spend");
-			if (spend != null && spend.isNumber()) {
-				return spend.asLong();
-			}
-			JsonNode summary = root.get("summary_status");
-			return null;
+	/** A pin uploaded as image bytes, so no public image address is needed. */
+	public PinResult createImagePin(
+			String accessToken,
+			String boardId,
+			String title,
+			String description,
+			String link,
+			byte[] image,
+			String contentType) {
+		Map<String, Object> body = new LinkedHashMap<>();
+		body.put("board_id", boardId);
+		body.put("title", truncate(title, 100));
+		body.put("description", truncate(description, 500));
+		body.put("link", link);
+		body.put("media_source", Map.of(
+				"source_type", "image_base64",
+				"content_type", contentType,
+				"data", Base64.getEncoder().encodeToString(image)));
+		JsonNode root = post(accessToken, "/pins", body);
+		String id = text(root, "id");
+		if (id == null) {
+			throw new BusinessRuleException("Pinterest did not return a pin id.");
 		}
-		catch (Exception ex) {
-			log.debug("Could not read campaign spend: {}", ex.getMessage());
-			return null;
+		return new PinResult(id);
+	}
+
+	public record PinStats(long impressions, long clicks, long saves) {
+	}
+
+	/** Totals for one pin since {@code from} (Pinterest keeps 90 days). */
+	public PinStats getPinStats(String accessToken, String pinId, LocalDate from, LocalDate to) {
+		JsonNode root = get(accessToken, "/pins/" + pinId + "/analytics?start_date=" + from
+				+ "&end_date=" + to + "&metric_types=IMPRESSION,OUTBOUND_CLICK,SAVE");
+		JsonNode summary = root.path("all").path("summary_metrics");
+		return new PinStats(
+				summary.path("IMPRESSION").asLong(0),
+				summary.path("OUTBOUND_CLICK").asLong(0),
+				summary.path("SAVE").asLong(0));
+	}
+
+	/** An ad group with automatic bidding under an existing campaign. */
+	public String createAdGroup(String accessToken, String adAccountId, String campaignId, String name,
+			long dailyBudgetMicros) {
+		Map<String, Object> group = new LinkedHashMap<>();
+		group.put("campaign_id", campaignId);
+		group.put("name", truncate(name, 120));
+		group.put("status", "ACTIVE");
+		group.put("billable_event", "CLICKTHROUGH");
+		group.put("bid_strategy_type", "AUTOMATIC_BID");
+		group.put("budget_type", "DAILY");
+		group.put("budget_in_micro_currency", dailyBudgetMicros);
+		group.put("start_time", java.time.Instant.now().getEpochSecond());
+		group.put("targeting_spec", Map.of("LOCATION", List.of("US")));
+		return createdId(post(accessToken, "/ad_accounts/" + adAccountId + "/ad_groups", List.of(group)),
+				"ad group");
+	}
+
+	/** Promotes an existing pin, sending clicks to {@code destinationUrl}. */
+	public String createAd(String accessToken, String adAccountId, String adGroupId, String pinId,
+			String destinationUrl) {
+		Map<String, Object> ad = new LinkedHashMap<>();
+		ad.put("ad_group_id", adGroupId);
+		ad.put("pin_id", pinId);
+		ad.put("creative_type", "REGULAR");
+		ad.put("status", "ACTIVE");
+		ad.put("destination_url", destinationUrl);
+		return createdId(post(accessToken, "/ad_accounts/" + adAccountId + "/ads", List.of(ad)), "ad");
+	}
+
+	private String createdId(JsonNode root, String what) {
+		JsonNode first = root.path("items").path(0);
+		String id = text(first.path("data"), "id");
+		if (id == null) {
+			log.warn("Pinterest did not create the {}: {}", what, truncate(first.toString()));
+			throw new BusinessRuleException("Pinterest did not create the " + what + ".");
 		}
+		return id;
+	}
+
+	/** Spend in micros since {@code from}. Throws when Pinterest cannot say. */
+	public long getCampaignSpendMicros(String accessToken, String adAccountId, String campaignId,
+			LocalDate from, LocalDate to) {
+		JsonNode root = get(accessToken, "/ad_accounts/" + adAccountId + "/campaigns/analytics?campaign_ids="
+				+ campaignId + "&start_date=" + from + "&end_date=" + to
+				+ "&columns=SPEND_IN_MICRO_DOLLAR&granularity=TOTAL");
+		long spend = 0;
+		for (JsonNode row : root) {
+			spend += row.path("SPEND_IN_MICRO_DOLLAR").asLong(0);
+		}
+		return spend;
 	}
 
 	private JsonNode get(String accessToken, String path) {
@@ -225,6 +294,10 @@ public class PinterestApiClient {
 	}
 
 	private JsonNode post(String accessToken, String path, Object body) {
+		return send(accessToken, "POST", path, body);
+	}
+
+	private JsonNode send(String accessToken, String method, String path, Object body) {
 		try {
 			String json = objectMapper.writeValueAsString(body);
 			HttpRequest req = HttpRequest.newBuilder()
@@ -233,7 +306,7 @@ public class PinterestApiClient {
 					.header("Authorization", "Bearer " + accessToken)
 					.header("Content-Type", "application/json")
 					.header("Accept", "application/json")
-					.POST(HttpRequest.BodyPublishers.ofString(json))
+					.method(method, HttpRequest.BodyPublishers.ofString(json))
 					.build();
 			HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
 			return parse(resp, path);
@@ -242,7 +315,7 @@ public class PinterestApiClient {
 			throw ex;
 		}
 		catch (Exception ex) {
-			log.warn("Pinterest POST {} failed: {}", path, ex.getMessage());
+			log.warn("Pinterest {} {} failed: {}", method, path, ex.getMessage());
 			throw new BusinessRuleException("Pinterest API request failed.");
 		}
 	}

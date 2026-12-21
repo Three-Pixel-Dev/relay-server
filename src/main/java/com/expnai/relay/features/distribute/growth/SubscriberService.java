@@ -50,7 +50,7 @@ public class SubscriberService {
 	private final LeadSequenceService sequence;
 
 	@Transactional
-	public void signup(Long productId, String rawEmail) {
+	public void signup(Long productId, String rawEmail, String source) {
 		String email = rawEmail == null ? "" : rawEmail.trim().toLowerCase(Locale.ROOT);
 		if (email.length() > 320 || !EMAIL.matcher(email).matches()) {
 			throw new BusinessRuleException("Enter a valid email address.");
@@ -82,6 +82,7 @@ public class SubscriberService {
 		subscriber.setProductId(productId);
 		subscriber.setEmail(email);
 		subscriber.setToken(newToken());
+		subscriber.setSource(source != null && source.matches("[a-z]{1,30}") ? source : null);
 		subscriber.setUnsubscribedAt(null);
 		subscriber.setConfirmedAt(null);
 		subscribers.save(subscriber);
