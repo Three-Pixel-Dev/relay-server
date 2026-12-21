@@ -49,7 +49,7 @@ public class DistributeMailService {
 	/** For scheduled mail: waits for tomorrow once today's limit is used. */
 	public void sendScheduled(String to, String subject, String body, String token) {
 		if (jobs.countByJobTypeInAndStatusAndUpdatedAtAfter(
-				MAIL_JOBS, "DONE", Instant.now().minus(Duration.ofDays(1))) >= dailyCap) {
+				MAIL_JOBS, "DONE", Instant.now().minus(Duration.ofDays(1))) >= Math.max(1, dailyCap - 50)) {
 			throw new DeferJobException("Daily email limit reached", Duration.ofHours(1));
 		}
 		send(to, subject, body, token);

@@ -37,6 +37,8 @@ public class SubscriberService {
 	private static final Logger log = LoggerFactory.getLogger(SubscriberService.class);
 	private static final Pattern EMAIL = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$");
 	private static final int SIGNUPS_PER_DAY = 50;
+	/** All lists together; the mailbox also sends sign-in codes. */
+	private static final int CONFIRMATIONS_PER_DAY = 50;
 	private static final SecureRandom RANDOM = new SecureRandom();
 
 	private final RelaySubscriberRepository subscribers;
@@ -76,6 +78,10 @@ public class SubscriberService {
 		}
 		if (subscribers.countByProductIdAndCreatedAtAfter(productId,
 				Instant.now().minus(Duration.ofDays(1))) >= SIGNUPS_PER_DAY) {
+			throw new BusinessRuleException("Too many sign-ups today. Try again tomorrow.");
+		}
+		if (subscribers.countByUpdatedAtAfterAndConfirmedAtIsNull(
+				Instant.now().minus(Duration.ofDays(1))) >= CONFIRMATIONS_PER_DAY) {
 			throw new BusinessRuleException("Too many sign-ups today. Try again tomorrow.");
 		}
 		RelaySubscriber subscriber = existing != null ? existing : new RelaySubscriber();

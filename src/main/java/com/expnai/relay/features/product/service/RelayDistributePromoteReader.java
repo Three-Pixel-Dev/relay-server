@@ -128,8 +128,8 @@ public class RelayDistributePromoteReader {
 		int[] leadVisit = sumLeadsVisits(metricRepository.findByProductId(productId));
 		if (events != null && subscribers != null) {
 			leadVisit[0] = (int) subscribers.countByProductIdAndConfirmedAtIsNotNullAndUnsubscribedAtIsNull(productId);
-			leadVisit[1] = (int) events.countByProductIdAndCreatedAtAfter(
-					productId, Instant.now().minus(Duration.ofDays(30)));
+			leadVisit[1] = (int) events.countByProductIdAndEventTypeAndCreatedAtAfter(
+					productId, "view", Instant.now().minus(Duration.ofDays(30)));
 		}
 		return response.withDistributePromote(distribute, promote, leadVisit[0], leadVisit[1]);
 	}

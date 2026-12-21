@@ -17,7 +17,7 @@ import com.expnai.relay.domain.entity.RelayDistributeEvent;
 @Repository
 public interface RelayDistributeEventRepository extends BaseRepository<RelayDistributeEvent> {
 
-	long countByProductIdAndCreatedAtAfter(Long productId, Instant after);
+	long countByProductIdAndEventTypeAndCreatedAtAfter(Long productId, String eventType, Instant after);
 
 	long countByProductIdAndChannelTypeAndEventType(Long productId, String channelType, String eventType);
 }

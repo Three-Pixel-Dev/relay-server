@@ -105,7 +105,10 @@ public class PinScheduleService implements DistributeJobHandler {
 			throw new IllegalStateException("The public web address is not configured");
 		}
 		List<Image> images = images(product);
-		if (images.isEmpty()) {
+		boolean graphicsReady = assets.findByProductIdAndAssetTypeOrderByIdAsc(
+				product.getId(), RelayPromoAssetType.IMAGE).stream()
+				.anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.DONE && a.getUrl() != null);
+		if (!graphicsReady) {
 			throw new DeferJobException("Pin graphics are not ready yet", Duration.ofHours(6));
 		}
 		List<String> boards = boardIds(channel);
@@ -113,6 +116,9 @@ public class PinScheduleService implements DistributeJobHandler {
 			throw new IllegalStateException("No Pinterest boards; turn the channel off and on again");
 		}
 		int number = Integer.parseInt(job.getData());
+		if (number / images.size() >= 3) {
+			return "skipped: every image has been posted three times";
+		}
 		int index = number % images.size();
 		Image image = images.get(index);
 		String board = boards.get((index + number / images.size()) % boards.size());

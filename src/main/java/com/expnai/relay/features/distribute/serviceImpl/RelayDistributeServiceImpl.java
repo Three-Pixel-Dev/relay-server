@@ -117,11 +117,15 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 			return productService.getProduct(productId);
 		}
 
+		String previous = channel.getSettingsJson();
 		channel.setEnabled(false);
 		channel.setSettingsJson("{\"setting\":true}");
 		channel = channelRepository.saveAndFlush(channel);
 
 		setupStub.setup(product, channel, "seo".equalsIgnoreCase(def.id()) ? request : null);
+		if ("paid".equalsIgnoreCase(def.id())) {
+			channel.setSettingsJson(keepPaidHistory(previous, channel.getSettingsJson()));
+		}
 		channel.setEnabled(true);
 		channelRepository.save(channel);
 		if ("seo".equalsIgnoreCase(def.id())) {
@@ -235,6 +239,33 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		});
 
 		return productService.getProduct(productId);
+	}
+
+	/** The test is once per product: its campaign, spend and finished mark carry over. */
+	String keepPaidHistory(String previous, String next) {
+		if (previous == null || previous.isBlank()) {
+			return next;
+		}
+		try {
+			ObjectNode old = (ObjectNode) objectMapper.readTree(previous);
+			ObjectNode settings = next == null || next.isBlank()
+					? objectMapper.createObjectNode()
+					: (ObjectNode) objectMapper.readTree(next);
+			for (String key : List.of("adAccountId", "campaignId", "adGroupId", "adId", "adPinId",
+					"activatedAt", "spentMicros", "hardStopped")) {
+				if (old.hasNonNull(key)) {
+					settings.set(key, old.get(key));
+				}
+			}
+			if (old.path("hardStopped").asBoolean(false)) {
+				settings.put("note", "The $50 test is finished. It will not spend again.");
+			}
+			return objectMapper.writeValueAsString(settings);
+		}
+		catch (Exception ex) {
+			// Losing the history could start a second $50 test.
+			throw new BusinessRuleException("Could not read the earlier paid test. Contact support.");
+		}
 	}
 
 	private String withNextApproval(String settingsJson, Instant nextAt) {
