@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Short search phrases taken from a niche that may be a whole sentence, and the title made from one. */
@@ -12,6 +13,8 @@ public final class TitleKeywords {
 
 	public static final int MAX_TITLE = 80;
 	private static final int MAX_WORDS = 4;
+	private static final Set<String> ACRONYMS = Set.of(
+			"adhd", "ai", "asd", "diy", "hr", "ocd", "ptsd", "seo", "ui", "ux");
 
 	private static final Pattern LEAD_IN = Pattern.compile(
 			"^(i|we)?\\s*(am |are )?(help(s|ing)?|teach(es|ing)?|show(s|ing)?|for)\\s+");
@@ -59,7 +62,7 @@ public final class TitleKeywords {
 		String core = String.join(" ", words.subList(Math.max(0, words.size() - 2), words.size()));
 		LinkedHashSet<String> out = new LinkedHashSet<>();
 		out.add(phrase);
-		suggestions.stream().filter(s -> s.contains(core)).forEach(out::add);
+		suggestions.stream().filter(s -> s.startsWith(core)).forEach(out::add);
 		return out.stream().limit(5).toList();
 	}
 
@@ -70,7 +73,9 @@ public final class TitleKeywords {
 			if (!lead.isEmpty()) {
 				lead.append(' ');
 			}
-			lead.append(Character.toUpperCase(word.charAt(0))).append(word.substring(1));
+			lead.append(ACRONYMS.contains(word)
+					? word.toUpperCase(Locale.ROOT)
+					: Character.toUpperCase(word.charAt(0)) + word.substring(1));
 		}
 		int colon = title.indexOf(':');
 		String main = colon > 0 ? title.substring(0, colon).trim() : title.trim();
