@@ -62,6 +62,7 @@ public class LeadSequenceService implements DistributeJobHandler {
 		return JOB;
 	}
 
+	@Transactional
 	@Override
 	public String run(RelayDistributeJob job) {
 		RelaySubscriber subscriber = subscribers.findById(job.getSubscriberId()).orElse(null);

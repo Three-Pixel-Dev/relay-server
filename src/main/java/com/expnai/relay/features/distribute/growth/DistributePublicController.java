@@ -3,6 +3,7 @@ package com.expnai.relay.features.distribute.growth;
 import java.util.List;
 import java.util.Map;
 
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -46,6 +47,7 @@ public class DistributePublicController {
 	public record SignupRequest(String email, Boolean consent, String source) {
 	}
 
+	@Transactional
 	@GetMapping("/products/{productId}")
 	public ApiResponse<ProductPage> product(@PathVariable Long productId,
 			@RequestParam(required = false) String src) {
@@ -63,6 +65,7 @@ public class DistributePublicController {
 				sample ? links.sample(productId) : null));
 	}
 
+	@Transactional
 	@GetMapping("/products/{productId}/sample.pdf")
 	public ResponseEntity<byte[]> sample(@PathVariable Long productId) {
 		RelayProduct product = publicProduct(productId);
@@ -84,6 +87,7 @@ public class DistributePublicController {
 		return ApiResponse.ok("Check your email to confirm.", null);
 	}
 
+	@Transactional
 	@GetMapping("/storefront")
 	public ApiResponse<Map<String, Object>> storefront() {
 		String week = RelayDiscoveryService.currentWeekKey();

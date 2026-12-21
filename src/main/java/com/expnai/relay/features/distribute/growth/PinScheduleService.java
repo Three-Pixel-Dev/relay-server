@@ -94,6 +94,7 @@ public class PinScheduleService implements DistributeJobHandler {
 		return JOB;
 	}
 
+	@Transactional
 	@Override
 	public String run(RelayDistributeJob job) {
 		RelayProduct product = products.findById(job.getProductId()).orElse(null);
