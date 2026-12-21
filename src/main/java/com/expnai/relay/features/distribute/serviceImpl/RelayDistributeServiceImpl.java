@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -82,7 +83,9 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 	private final RelaySubscriptionRepository subscriptionRepository;
 
 	/** One approval covers one week of work. */
-	static final Duration APPROVAL_PERIOD = Duration.ofDays(7);
+	/** How long one approval lasts. Shorten only to test a week's work. */
+	@Value("${relay.distribute.approval-period:7d}")
+	private Duration approvalPeriod = Duration.ofDays(7);
 
 	@Autowired(required = false)
 	private PromotePinWorker promotePinWorker;
@@ -203,7 +206,7 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 			Instant last = batchRepository.findFirstByChannelIdOrderByApprovedAtDesc(channel.getId())
 					.map(RelayBatch::getApprovedAt)
 					.orElse(null);
-			Instant free = last != null ? last.plus(APPROVAL_PERIOD) : null;
+			Instant free = last != null ? last.plus(approvalPeriod) : null;
 			if (free == null || !free.isAfter(now)) {
 				due.add(channel);
 			}
@@ -224,7 +227,7 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		for (RelayChannel channel : due) {
 			int nextWeek = (channel.getWeekNumber() != null ? channel.getWeekNumber() : 0) + 1;
 			channel.setWeekNumber(nextWeek);
-			channel.setSettingsJson(withNextApproval(channel.getSettingsJson(), now.plus(APPROVAL_PERIOD)));
+			channel.setSettingsJson(withNextApproval(channel.getSettingsJson(), now.plus(approvalPeriod)));
 			channelRepository.save(channel);
 
 			RelayBatch batch = new RelayBatch();
