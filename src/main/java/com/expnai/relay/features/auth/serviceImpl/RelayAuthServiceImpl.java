@@ -15,6 +15,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.LockedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -525,7 +526,7 @@ public class RelayAuthServiceImpl implements RelayAuthService {
 
 	private void rejectIfBlocked(RelayUser user) {
 		if (user != null && user.isBlocked()) {
-			throw new BadCredentialsException("This account is blocked. Contact support.");
+			throw new LockedException("This account has been suspended. Contact support@relayguy.com");
 		}
 	}
 

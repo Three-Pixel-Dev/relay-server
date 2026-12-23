@@ -70,7 +70,13 @@ public class GlobalExceptionHandler {
 		return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(ApiResponse.fail(400, "Validation failed", fields));
 	}
 
-	@ExceptionHandler({ BadCredentialsException.class, DisabledException.class, LockedException.class })
+	/** Suspended account. Only thrown once the caller has proved who they are, so the reason can be shown. */
+	@ExceptionHandler(LockedException.class)
+	public ResponseEntity<ApiResponse<Void>> handleSuspended(LockedException ex) {
+		return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResponse.fail(401, ex.getMessage(), null));
+	}
+
+	@ExceptionHandler({ BadCredentialsException.class, DisabledException.class })
 	public ResponseEntity<ApiResponse<Void>> handleAuthFailure(AuthenticationException ex) {
 		return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
 				.body(ApiResponse.fail(401, "Invalid email or password", null));
