@@ -9,6 +9,7 @@ import java.util.function.Consumer;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -30,18 +31,18 @@ import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient;
+import com.expnai.relay.features.promote.render.runtime.FlipThroughTextLayout;
 import com.expnai.relay.features.promote.service.PromoCaptionBuilder;
 import com.expnai.relay.features.promote.service.PromoLinkBuilder;
 import com.expnai.relay.features.promote.service.PromoPostResults;
 import com.expnai.relay.features.promote.service.PromoPostResults.PlatformPostResult;
+import com.expnai.relay.features.promote.service.PromoPromiseResolver;
 import com.expnai.relay.features.reach.ReachAuthException;
 import com.expnai.relay.features.reach.ReachPublishClient;
 import com.expnai.relay.features.reach.ReachPublishClient.ReachPublishResult;
 import com.expnai.relay.features.reach.ReachTokenStore;
 import com.expnai.relay.features.reach.ReachTokenStore.Tokens;
 import com.fasterxml.jackson.databind.ObjectMapper;
-
-import lombok.RequiredArgsConstructor;
 
 /**
  * Posts at most one due scheduled Short per tick to each selected YouTube / TikTok platform.
@@ -57,7 +58,6 @@ import lombok.RequiredArgsConstructor;
  *   leaves the due queue and {@code errorMessage} summarizes any failures (null if all succeeded).
  */
 @Service
-@RequiredArgsConstructor
 public class PromoteScheduleWorker {
 
 	private static final Logger log = LoggerFactory.getLogger(PromoteScheduleWorker.class);
@@ -71,6 +71,45 @@ public class PromoteScheduleWorker {
 	private final ReachPublishClient publishClient;
 	private final ObjectMapper objectMapper;
 	private final TransactionTemplate transactionTemplate;
+	private final PromoPromiseResolver promiseResolver;
+
+	@Autowired
+	public PromoteScheduleWorker(
+			RelayPromoAssetRepository promoAssetRepository,
+			RelayServiceConnectionRepository connectionRepository,
+			RelayBrandRepository brandRepository,
+			RelayWhopProductRepository whopProductRepository,
+			RelayThreadMessageRepository threadMessageRepository,
+			ReachTokenStore tokenStore,
+			ReachPublishClient publishClient,
+			ObjectMapper objectMapper,
+			TransactionTemplate transactionTemplate,
+			PromoPromiseResolver promiseResolver) {
+		this.promoAssetRepository = promoAssetRepository;
+		this.connectionRepository = connectionRepository;
+		this.brandRepository = brandRepository;
+		this.whopProductRepository = whopProductRepository;
+		this.threadMessageRepository = threadMessageRepository;
+		this.tokenStore = tokenStore;
+		this.publishClient = publishClient;
+		this.objectMapper = objectMapper;
+		this.transactionTemplate = transactionTemplate;
+		this.promiseResolver = promiseResolver;
+	}
+
+	public PromoteScheduleWorker(
+			RelayPromoAssetRepository promoAssetRepository,
+			RelayServiceConnectionRepository connectionRepository,
+			RelayBrandRepository brandRepository,
+			RelayWhopProductRepository whopProductRepository,
+			RelayThreadMessageRepository threadMessageRepository,
+			ReachTokenStore tokenStore,
+			ReachPublishClient publishClient,
+			ObjectMapper objectMapper,
+			TransactionTemplate transactionTemplate) {
+		this(promoAssetRepository, connectionRepository, brandRepository, whopProductRepository,
+				threadMessageRepository, tokenStore, publishClient, objectMapper, transactionTemplate, null);
+	}
 
 	@Scheduled(fixedDelayString = "${relay.reach.schedule-poll-ms:60000}")
 	public void tick() {
@@ -114,15 +153,28 @@ public class PromoteScheduleWorker {
 
 			int variantIndex = resolveVariantIndex(product.getId(), assetId);
 			int shortNumber = variantIndex + 1;
-			String bookTitle = resolveBookTitle(product);
 			String checkoutUrl = resolveCheckoutUrl(product.getId());
-
+			String bookTitle = resolveBookTitle(product);
+			String promise = promiseResolver != null ? promiseResolver.resolve(product, bookTitle) : null;
 			String title = (asset.getTitle() != null && !asset.getTitle().isBlank())
 					? asset.getTitle().trim()
-					: PromoCaptionBuilder.title(bookTitle, variantIndex);
-			String baseCaption = (asset.getCaption() != null && !asset.getCaption().isBlank())
-					? asset.getCaption().trim()
-					: title;
+					: PromoCaptionBuilder.title(bookTitle, promise, variantIndex);
+			if (promise != null && !promise.isBlank()
+					&& (FlipThroughTextLayout.isGenericLegacyTitle(title)
+							|| PromoCaptionBuilder.isAutoTitle(bookTitle, title))) {
+				title = PromoCaptionBuilder.title(bookTitle, promise, variantIndex);
+			}
+			String baseCaption;
+			if (asset.getCaption() != null && !asset.getCaption().isBlank()
+					&& !(promise != null && !promise.isBlank() && PromoCaptionBuilder.isAutoCaption(bookTitle, asset.getCaption()))) {
+				baseCaption = asset.getCaption().trim();
+			}
+			else if (asset.getCaption() == null || asset.getCaption().isBlank()) {
+				baseCaption = title;
+			}
+			else {
+				baseCaption = PromoCaptionBuilder.baseCaption(bookTitle, promise, variantIndex);
+			}
 
 			Map<String, PlatformPostResult> results = PromoPostResults.read(objectMapper, asset.getPostResultsJson());
 

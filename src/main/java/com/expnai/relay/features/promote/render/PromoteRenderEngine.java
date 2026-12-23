@@ -25,7 +25,8 @@ public interface PromoteRenderEngine {
 			BrandPalette brandPalette,
 			String pdfStorageKey,
 			List<String> sectionTitles,
-			String priceDisplay
+			String priceDisplay,
+			String promise
 	) {
 		public RenderRequest(
 				Long productId,
@@ -34,7 +35,7 @@ public interface PromoteRenderEngine {
 				String clipTitle,
 				GroundedMedia media,
 				boolean firstVideoGate) {
-			this(productId, userId, assetId, clipTitle, media, firstVideoGate, 0, null, null, null, null);
+			this(productId, userId, assetId, clipTitle, media, firstVideoGate, 0, null, null, null, null, null);
 		}
 
 		public RenderRequest(
@@ -45,7 +46,7 @@ public interface PromoteRenderEngine {
 				GroundedMedia media,
 				boolean firstVideoGate,
 				int variantIndex) {
-			this(productId, userId, assetId, clipTitle, media, firstVideoGate, variantIndex, null, null, null, null);
+			this(productId, userId, assetId, clipTitle, media, firstVideoGate, variantIndex, null, null, null, null, null);
 		}
 	}
 

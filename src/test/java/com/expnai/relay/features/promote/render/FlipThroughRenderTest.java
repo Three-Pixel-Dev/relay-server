@@ -57,6 +57,7 @@ import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderReques
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderResult;
 import com.expnai.relay.features.promote.render.PromoteRenderProperties.EngineMode;
 import com.expnai.relay.features.promote.render.runtime.BrandVisualTheme;
+import com.expnai.relay.features.promote.service.PromoCaptionBuilder;
 import com.expnai.relay.features.promote.render.runtime.FlipThroughTextLayout;
 import com.expnai.relay.features.promote.render.runtime.FlipThroughTextLayout.WrappedText;
 import com.expnai.relay.features.promote.render.runtime.FlipThroughTimeline;
@@ -1107,6 +1108,20 @@ class FlipThroughRenderTest {
 				.contains("Calm Walk Guide"));
 		assertEquals("Why your leash walks feel chaotic",
 				FlipThroughTextLayout.resolveHookText("Why your leash walks feel chaotic", "Calm Walk Guide", 0));
+	}
+
+	@Test
+	void hookTextWithPromiseReplacesGenericAndOldAutoButKeepsCustom() {
+		String promise = "Turn messy notes into 30 days of content without rigid spreadsheets";
+		String generic = FlipThroughTextLayout.resolveHookText("3 things inside", "Calm Walk Guide", 0, promise);
+		assertTrue(generic.contains("Turn messy notes"), generic);
+		String oldAuto = FlipThroughTextLayout.resolveHookText(
+				PromoCaptionBuilder.title("Calm Walk Guide", 1), "Calm Walk Guide", 0, promise);
+		assertTrue(oldAuto.contains("Turn messy notes"), oldAuto);
+		assertEquals("My custom hook",
+				FlipThroughTextLayout.resolveHookText("My custom hook", "Calm Walk Guide", 0, promise));
+		assertEquals("My custom hook",
+				FlipThroughTextLayout.resolveHookText("My custom hook", "Calm Walk Guide", 0, null));
 	}
 
 	@Test

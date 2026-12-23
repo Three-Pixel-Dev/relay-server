@@ -60,8 +60,10 @@ import com.expnai.relay.features.product.storage.FileStorageService;
 import com.expnai.relay.features.promote.dto.SchedulePromoteRequest;
 import com.expnai.relay.features.promote.dto.UpdatePromoVideoRequest;
 import com.expnai.relay.features.promote.higgsfield.RelayHiggsfieldCredentialService;
+import com.expnai.relay.features.promote.service.PromoCaptionBuilder;
 import com.expnai.relay.features.promote.service.PromoPostResults;
 import com.expnai.relay.features.promote.service.PromoPostResults.PlatformPostResult;
+import com.expnai.relay.features.promote.service.PromoPromiseResolver;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
@@ -378,6 +380,30 @@ class RelayPromoteServiceImplTest {
 		service.generatePins(5L);
 
 		verify(pinWorker, org.mockito.Mockito.times(1)).generatePinsAsync(5L, 7L);
+	}
+
+	@Test
+	void scheduleUpgradesOldAutoTitleAndCaptionAndPreservesUserEdited() {
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				eq(7L), eq("youtube"), eq(RelayServiceStatus.CONNECTED)))
+				.thenReturn(Optional.of(mock(RelayServiceConnection.class)));
+		RelayBrand brand = new RelayBrand();
+		brand.setTitle("Loose-Leash Playbook");
+		when(brands.findByProductId(5L)).thenReturn(Optional.of(brand));
+		RelayPromoAsset oldAuto = doneVideoWithTitle(0,
+				PromoCaptionBuilder.title("Loose-Leash Playbook", 0), "https://cdn.example.com/v0.mp4");
+		oldAuto.setCaption(PromoCaptionBuilder.baseCaption("Loose-Leash Playbook", 0));
+		RelayPromoAsset userEdited = doneVideoWithTitle(1, "My Custom Hook Title", "https://cdn.example.com/v1.mp4");
+		userEdited.setCaption("User custom caption.");
+		storedVideos.addAll(List.of(oldAuto, userEdited));
+		PromoPromiseResolver resolver = mock(PromoPromiseResolver.class);
+		when(resolver.resolve(any(), any())).thenReturn("Turn messy notes into 30 days of content");
+		org.springframework.test.util.ReflectionTestUtils.setField(service, "promiseResolver", resolver);
+		service.schedule(5L);
+		assertEquals("Turn messy notes into 30 days of content", oldAuto.getTitle());
+		assertTrue(oldAuto.getCaption().toLowerCase().contains("turn messy notes"), oldAuto.getCaption());
+		assertEquals("My Custom Hook Title", userEdited.getTitle());
+		assertEquals("User custom caption.", userEdited.getCaption());
 	}
 
 	@Test

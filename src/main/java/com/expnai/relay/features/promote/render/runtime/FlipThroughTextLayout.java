@@ -63,11 +63,19 @@ public final class FlipThroughTextLayout {
 	 * otherwise builds a deterministic hook from {@link PromoCaptionBuilder#title(String, int)}.
 	 */
 	public static String resolveHookText(String clipTitle, String bookTitle, int variantIndex) {
+		return resolveHookText(clipTitle, bookTitle, variantIndex, null);
+	}
+
+	public static String resolveHookText(String clipTitle, String bookTitle, int variantIndex, String promise) {
 		if (clipTitle != null && !clipTitle.isBlank()) {
 			String trimmed = clipTitle.trim().replaceAll("\\s+", " ");
-			if (!isGenericLegacyTitle(trimmed)) {
+			if (!isGenericLegacyTitle(trimmed)
+					&& !(promise != null && !promise.isBlank() && PromoCaptionBuilder.isAutoTitle(bookTitle, trimmed))) {
 				return trimmed;
 			}
+		}
+		if (promise != null && !promise.isBlank()) {
+			return PromoCaptionBuilder.title(bookTitle, promise, variantIndex);
 		}
 		return PromoCaptionBuilder.title(bookTitle, variantIndex);
 	}

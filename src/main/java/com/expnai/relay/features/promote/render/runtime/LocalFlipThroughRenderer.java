@@ -99,10 +99,15 @@ public class LocalFlipThroughRenderer {
 			BrandPalette brandPalette,
 			String pdfStorageKey,
 			List<String> sectionTitles,
-			String priceDisplay
+			String priceDisplay,
+			String promise
 	) {
+		public RenderOptions(BrandPalette brandPalette, String pdfStorageKey, List<String> sectionTitles, String priceDisplay) {
+			this(brandPalette, pdfStorageKey, sectionTitles, priceDisplay, null);
+		}
+
 		public static RenderOptions empty() {
-			return new RenderOptions(null, null, List.of(), null);
+			return new RenderOptions(null, null, List.of(), null, null);
 		}
 	}
 
@@ -140,7 +145,7 @@ public class LocalFlipThroughRenderer {
 		String bookTitle = (media != null && media.productTitle() != null && !media.productTitle().isBlank())
 				? media.productTitle().trim()
 				: "Digital Guide";
-		String hookText = FlipThroughTextLayout.resolveHookText(clipTitle, bookTitle, variantIndex);
+		String hookText = FlipThroughTextLayout.resolveHookText(clipTitle, bookTitle, variantIndex, opts.promise());
 		List<String> sectionTitles = resolveSectionTitles(opts, media);
 		MusicLibrary.Track selectedTrack = resolveMusicTrack(assetId, media, clipTitle);
 

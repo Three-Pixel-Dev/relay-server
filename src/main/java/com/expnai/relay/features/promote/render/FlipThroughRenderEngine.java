@@ -39,7 +39,8 @@ public class FlipThroughRenderEngine implements PromoteRenderEngine {
 				request.brandPalette(),
 				request.pdfStorageKey(),
 				request.sectionTitles(),
-				request.priceDisplay());
+				request.priceDisplay(),
+				request.promise());
 		FlipRenderOutput output = renderer.render(
 				request.productId(), request.assetId(), request.media(), request.clipTitle(), request.variantIndex(),
 				options);

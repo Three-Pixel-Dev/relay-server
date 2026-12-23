@@ -38,6 +38,7 @@ import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderResult
 import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
 import com.expnai.relay.features.promote.render.runtime.BrandVisualTheme;
 import com.expnai.relay.features.promote.render.runtime.ProductPdfPageExtractor;
+import com.expnai.relay.features.promote.service.PromoPromiseResolver;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.PageMedia;
@@ -65,6 +66,7 @@ public class PromoteVideoWorker {
 	private final TransactionTemplate transactionTemplate;
 	private final RelayProductFileRepository productFileRepository;
 	private final RelayListingRepository listingRepository;
+	private final PromoPromiseResolver promiseResolver;
 
 	@Autowired
 	public PromoteVideoWorker(
@@ -76,7 +78,8 @@ public class PromoteVideoWorker {
 			ProductSseHub productSseHub,
 			TransactionTemplate transactionTemplate,
 			RelayProductFileRepository productFileRepository,
-			RelayListingRepository listingRepository) {
+			RelayListingRepository listingRepository,
+			PromoPromiseResolver promiseResolver) {
 		this.productRepository = productRepository;
 		this.promoAssetRepository = promoAssetRepository;
 		this.threadMessageRepository = threadMessageRepository;
@@ -86,6 +89,7 @@ public class PromoteVideoWorker {
 		this.transactionTemplate = transactionTemplate;
 		this.productFileRepository = productFileRepository;
 		this.listingRepository = listingRepository;
+		this.promiseResolver = promiseResolver;
 	}
 
 	/** Backward-compatible constructor for unit tests that do not supply export/listing repositories. */
@@ -98,7 +102,22 @@ public class PromoteVideoWorker {
 			ProductSseHub productSseHub,
 			TransactionTemplate transactionTemplate) {
 		this(productRepository, promoAssetRepository, threadMessageRepository, mediaSelector,
-				renderEngineSelector, productSseHub, transactionTemplate, null, null);
+				renderEngineSelector, productSseHub, transactionTemplate, null, null, null);
+	}
+
+	/** Backward-compatible constructor for unit tests that do not supply a promise resolver. */
+	public PromoteVideoWorker(
+			RelayProductRepository productRepository,
+			RelayPromoAssetRepository promoAssetRepository,
+			RelayThreadMessageRepository threadMessageRepository,
+			PromoteMediaSelector mediaSelector,
+			PromoteRenderEngineSelector renderEngineSelector,
+			ProductSseHub productSseHub,
+			TransactionTemplate transactionTemplate,
+			RelayProductFileRepository productFileRepository,
+			RelayListingRepository listingRepository) {
+		this(productRepository, promoAssetRepository, threadMessageRepository, mediaSelector,
+				renderEngineSelector, productSseHub, transactionTemplate, productFileRepository, listingRepository, null);
 	}
 
 	@Async("promoRenderTaskExecutor")
@@ -124,7 +143,7 @@ public class PromoteVideoWorker {
 
 			RenderRequest req = new RenderRequest(
 					productId, userId, assetId, ctx.clipTitle(), ctx.media(), firstVideoGate, ctx.variantIndex(),
-					ctx.brandPalette(), ctx.pdfStorageKey(), ctx.sectionTitles(), ctx.priceDisplay());
+					ctx.brandPalette(), ctx.pdfStorageKey(), ctx.sectionTitles(), ctx.priceDisplay(), ctx.promise());
 			RenderResult result = renderEngineSelector.execute(
 					req, progress -> updateProviderProgressQuietly(assetId, progress));
 
@@ -183,8 +202,14 @@ public class PromoteVideoWorker {
 					}
 				}
 			}
+			String promise = null;
+			if (isFlipThrough && promiseResolver != null) {
+				String bookTitle = media != null && media.productTitle() != null && !media.productTitle().isBlank()
+						? media.productTitle() : null;
+				promise = promiseResolver.resolve(product, bookTitle);
+			}
 			return new RenderContext(
-					clipTitle, media, variantIndex, brandPalette, pdfStorageKey, sectionTitles, priceDisplay);
+					clipTitle, media, variantIndex, brandPalette, pdfStorageKey, sectionTitles, priceDisplay, promise);
 		});
 	}
 
@@ -365,7 +390,8 @@ public class PromoteVideoWorker {
 			BrandPalette brandPalette,
 			String pdfStorageKey,
 			List<String> sectionTitles,
-			String priceDisplay
+			String priceDisplay,
+			String promise
 	) {
 	}
 

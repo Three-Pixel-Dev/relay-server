@@ -66,8 +66,10 @@ import com.expnai.relay.features.promote.render.FlipThroughRenderEngine;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderRequest;
 import com.expnai.relay.features.promote.render.PromoteRenderEngine.RenderResult;
 import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
+import com.expnai.relay.features.promote.service.PromoCaptionBuilder;
 import com.expnai.relay.features.promote.service.PromoPostResults;
 import com.expnai.relay.features.promote.service.PromoPostResults.PlatformPostResult;
+import com.expnai.relay.features.promote.service.PromoPromiseResolver;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.service.PromoteMediaTokenService;
@@ -161,6 +163,105 @@ class PromoteMediaAndWorkersTest {
 				.toLowerCase().contains("timed out"));
 		assertTrue(HiggsfieldClient.mapTerminalFailure(new StatusResult("completed", "http://bad.example/v.mp4", null))
 				.toLowerCase().contains("https"));
+	}
+
+	@Test
+	void scheduleWorkerUpgradesOldAutoTitleAndCaptionAndPreservesUserEdited() {
+		RelayPromoAssetRepository promoAssets = mock(RelayPromoAssetRepository.class);
+		RelayServiceConnectionRepository connections = mock(RelayServiceConnectionRepository.class);
+		RelayBrandRepository brands = mock(RelayBrandRepository.class);
+		RelayWhopProductRepository whopProducts = mock(RelayWhopProductRepository.class);
+		RelayThreadMessageRepository threads = mock(RelayThreadMessageRepository.class);
+		ReachTokenStore tokenStore = mock(ReachTokenStore.class);
+		ReachPublishClient publishClient = mock(ReachPublishClient.class);
+		TransactionTemplate tx = syncTx();
+		PromoPromiseResolver resolver = mock(PromoPromiseResolver.class);
+		when(resolver.resolve(any(), any())).thenReturn("Turn messy notes into 30 days of content");
+		PromoteScheduleWorker worker = new PromoteScheduleWorker(
+				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, tx, resolver);
+		RelayUser user = mock(RelayUser.class);
+		when(user.getId()).thenReturn(7L);
+		RelayProduct product = mock(RelayProduct.class);
+		when(product.getId()).thenReturn(5L);
+		when(product.getName()).thenReturn("Calm Walk Guide");
+		when(product.getUser()).thenReturn(user);
+		RelayWhopProduct whop = new RelayWhopProduct();
+		whop.setCheckoutUrl("https://whop.com/checkout/plan_99");
+		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(whop));
+		when(brands.findByProductId(5L)).thenReturn(Optional.empty());
+		RelayPromoAsset asset = new RelayPromoAsset();
+		asset.setId(99L);
+		asset.setProduct(product);
+		asset.setAssetType(RelayPromoAssetType.VIDEO);
+		asset.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		asset.setScheduledFor(Instant.now().minusSeconds(60));
+		asset.setSchedulePlatforms("youtube");
+		asset.setTitle(PromoCaptionBuilder.title("Calm Walk Guide", 0));
+		asset.setCaption(PromoCaptionBuilder.baseCaption("Calm Walk Guide", 0));
+		asset.setUrl("https://cdn.example.com/short1.mp4");
+		when(promoAssets.findById(99L)).thenReturn(Optional.of(asset));
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(5L, RelayPromoAssetType.VIDEO))
+				.thenReturn(List.of(asset));
+		when(promoAssets.save(any())).thenAnswer(inv -> inv.getArgument(0));
+		RelayServiceConnection conn = mock(RelayServiceConnection.class);
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				7L, "youtube", RelayServiceStatus.CONNECTED)).thenReturn(Optional.of(conn));
+		Tokens tokens = mock(Tokens.class);
+		when(tokenStore.require(conn)).thenReturn(tokens);
+		ArgumentCaptor<String> titleCap = ArgumentCaptor.forClass(String.class);
+		ArgumentCaptor<String> captionCap = ArgumentCaptor.forClass(String.class);
+		when(publishClient.publishYouTube(eq(tokens), titleCap.capture(), captionCap.capture(),
+				eq("https://cdn.example.com/short1.mp4"), any())).thenReturn("yt_1");
+		worker.postAsset(99L);
+		assertEquals("Turn messy notes into 30 days of content", titleCap.getValue());
+		assertTrue(captionCap.getValue().toLowerCase().contains("turn messy notes"), captionCap.getValue());
+		assertTrue(captionCap.getValue().contains("Get it here:"));
+	}
+
+	@Test
+	void scheduleWorkerBlankCaptionPostsCustomTitleAsCaption() {
+		RelayPromoAssetRepository promoAssets = mock(RelayPromoAssetRepository.class);
+		RelayServiceConnectionRepository connections = mock(RelayServiceConnectionRepository.class);
+		RelayBrandRepository brands = mock(RelayBrandRepository.class);
+		RelayWhopProductRepository whopProducts = mock(RelayWhopProductRepository.class);
+		RelayThreadMessageRepository threads = mock(RelayThreadMessageRepository.class);
+		ReachTokenStore tokenStore = mock(ReachTokenStore.class);
+		ReachPublishClient publishClient = mock(ReachPublishClient.class);
+		PromoteScheduleWorker worker = new PromoteScheduleWorker(
+				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, syncTx());
+		RelayUser user = mock(RelayUser.class);
+		when(user.getId()).thenReturn(7L);
+		RelayProduct product = mock(RelayProduct.class);
+		when(product.getId()).thenReturn(5L);
+		when(product.getName()).thenReturn("Calm Walk Guide");
+		when(product.getUser()).thenReturn(user);
+		RelayWhopProduct whop = new RelayWhopProduct();
+		whop.setCheckoutUrl("https://whop.com/checkout/plan_99");
+		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(whop));
+		when(brands.findByProductId(5L)).thenReturn(Optional.empty());
+		RelayPromoAsset asset = new RelayPromoAsset();
+		asset.setId(99L);
+		asset.setProduct(product);
+		asset.setAssetType(RelayPromoAssetType.VIDEO);
+		asset.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		asset.setScheduledFor(Instant.now().minusSeconds(60));
+		asset.setSchedulePlatforms("youtube");
+		asset.setTitle("My Custom Title");
+		asset.setCaption("  ");
+		asset.setUrl("https://cdn.example.com/short1.mp4");
+		when(promoAssets.findById(99L)).thenReturn(Optional.of(asset));
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(5L, RelayPromoAssetType.VIDEO))
+				.thenReturn(List.of(asset));
+		when(promoAssets.save(any())).thenAnswer(inv -> inv.getArgument(0));
+		RelayServiceConnection conn = mock(RelayServiceConnection.class);
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				7L, "youtube", RelayServiceStatus.CONNECTED)).thenReturn(Optional.of(conn));
+		when(tokenStore.require(conn)).thenReturn(mock(Tokens.class));
+		ArgumentCaptor<String> captionCap = ArgumentCaptor.forClass(String.class);
+		when(publishClient.publishYouTube(any(), anyString(), captionCap.capture(), anyString(), any()))
+				.thenReturn("yt_1");
+		worker.postAsset(99L);
+		assertTrue(captionCap.getValue().startsWith("My Custom Title"), captionCap.getValue());
 	}
 
 	@Test
@@ -258,7 +359,9 @@ class PromoteMediaAndWorkersTest {
 		verify(publishClient, times(1)).publishYouTube(any(), anyString(), anyString(), anyString(), any());
 		ArgumentCaptor<String> ttCaptionCap = ArgumentCaptor.forClass(String.class);
 		verify(publishClient, times(2)).publishTikTokWithStatus(any(), ttCaptionCap.capture(), anyString(), any());
-		assertTrue(ttCaptionCap.getValue().contains("utm_source=tiktok&utm_medium=shorts&utm_campaign=promote&utm_content=short-1"));
+		assertTrue(ttCaptionCap.getValue().contains("Link in bio"));
+		assertFalse(ttCaptionCap.getValue().contains("http"));
+		assertFalse(ttCaptionCap.getValue().contains("utm_"));
 		assertFalse(ttCaptionCap.getValue().contains("#Shorts"));
 
 		assertNotNull(asset.getPostedAt());

@@ -66,6 +66,7 @@ import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
 import com.expnai.relay.features.promote.render.PromoteRenderProperties;
 import com.expnai.relay.features.promote.service.PromoCaptionBuilder;
 import com.expnai.relay.features.promote.service.PromoPostResults;
+import com.expnai.relay.features.promote.service.PromoPromiseResolver;
 import com.expnai.relay.features.promote.service.PromoPostResults.PlatformPostResult;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
@@ -115,6 +116,9 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 
 	@Autowired(required = false)
 	private PromoteRenderProperties renderProperties;
+
+	@Autowired(required = false)
+	private PromoPromiseResolver promiseResolver;
 
 	@Override
 	@Transactional
@@ -344,15 +348,20 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 						+ " (nothing posts without this Schedule action)");
 
 		String bookTitle = resolveBookTitle(product);
+		String promise = promiseResolver != null ? promiseResolver.resolve(product, bookTitle) : null;
 		String platformsCsv = PromoPostResults.joinPlatforms(platforms);
 		int day = 0;
 		for (RelayPromoAsset asset : ready) {
 			int variantIndex = Math.max(0, existing.indexOf(asset));
-			if (isDefaultGenericTitle(asset.getTitle())) {
-				asset.setTitle(PromoCaptionBuilder.title(bookTitle, variantIndex));
+			if (isDefaultGenericTitle(asset.getTitle())
+					|| (promise != null && !promise.isBlank()
+							&& PromoCaptionBuilder.isAutoTitle(bookTitle, asset.getTitle()))) {
+				asset.setTitle(PromoCaptionBuilder.title(bookTitle, promise, variantIndex));
 			}
-			if (asset.getCaption() == null || asset.getCaption().isBlank()) {
-				asset.setCaption(PromoCaptionBuilder.baseCaption(bookTitle, variantIndex));
+			if (asset.getCaption() == null || asset.getCaption().isBlank()
+					|| (promise != null && !promise.isBlank()
+							&& PromoCaptionBuilder.isAutoCaption(bookTitle, asset.getCaption()))) {
+				asset.setCaption(PromoCaptionBuilder.baseCaption(bookTitle, promise, variantIndex));
 			}
 			Instant scheduledFor = ZonedDateTime.of(startDate.plusDays(day), scheduleTime, zone).toInstant();
 			asset.setStatus(RelayPromoAssetStatus.SCHEDULED);
