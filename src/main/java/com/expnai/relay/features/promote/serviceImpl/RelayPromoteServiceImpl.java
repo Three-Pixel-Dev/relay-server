@@ -55,6 +55,7 @@ import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.auth.security.RelayUserPrincipal;
 import com.expnai.relay.features.distribute.catalog.DistributeChannelDef;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoPinDto;
 import com.expnai.relay.features.product.service.RelayDistributePromoteReader;
 import com.expnai.relay.features.product.service.RelayProductService;
 import com.expnai.relay.features.product.storage.FileStorageService;
@@ -65,6 +66,7 @@ import com.expnai.relay.features.promote.higgsfield.RelayHiggsfieldCredentialSer
 import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
 import com.expnai.relay.features.promote.render.PromoteRenderProperties;
 import com.expnai.relay.features.promote.service.PromoCaptionBuilder;
+import com.expnai.relay.features.promote.service.PromoPinMapper;
 import com.expnai.relay.features.promote.service.PromoPostResults;
 import com.expnai.relay.features.promote.service.PromoPromiseResolver;
 import com.expnai.relay.features.promote.service.PromoPostResults.PlatformPostResult;
@@ -513,16 +515,33 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 	@Override
 	@Transactional
 	public ApiResponse<RelayProductResponse> generatePins(Long productId) {
+		return generatePins(productId, false);
+	}
+
+	@Override
+	@Transactional
+	public ApiResponse<RelayProductResponse> generatePins(Long productId, boolean regenerate) {
 		RelayProduct product = requirePromoteUnlocked(productId);
-		if (!promotePinWorker.reserveGenerationSlot(product)) {
+		if (!promotePinWorker.reserveGenerationSlot(product, regenerate)) {
 			return productService.getProduct(productId);
 		}
 		RelayUser user = requireCurrentUser();
 		recordAudit(user, product, "PROMOTE_PINS_GENERATE", "Generate Pinterest pin graphics from product pages");
 		Long uid = user.getId();
 		Long pid = product.getId();
-		runAfterCommit(() -> promotePinWorker.generatePinsAsync(pid, uid));
+		runAfterCommit(() -> promotePinWorker.generatePinsAsync(pid, uid, regenerate));
 		return productService.getProduct(productId);
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public ApiResponse<List<PromoPinDto>> listPins(Long productId) {
+		productRepository.findByIdAndUserId(productId, currentUserId())
+				.orElseThrow(() -> new ResourceNotFoundException("Product not found"));
+		List<PromoPinDto> pins = PromoPinMapper.toReadyDtos(
+				productId,
+				promoAssetRepository.findByProductIdAndAssetTypeOrderByIdAsc(productId, RelayPromoAssetType.IMAGE));
+		return ApiResponse.ok("OK", pins);
 	}
 
 	@Override

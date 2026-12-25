@@ -44,6 +44,7 @@ import com.expnai.relay.features.product.dto.response.RelayProductResponse.Promo
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoteStateDto;
 import com.expnai.relay.features.promote.higgsfield.HiggsfieldClient;
 import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
+import com.expnai.relay.features.promote.service.PromoPinMapper;
 import com.expnai.relay.features.promote.service.PromoPostResults;
 import com.expnai.relay.features.promote.service.PromoPostResults.PlatformPostResult;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -467,7 +468,7 @@ public class RelayDistributePromoteReader {
 		int ready = 0;
 		int running = 0;
 		for (RelayPromoAsset pin : pins) {
-			if (pin.getStatus() == RelayPromoAssetStatus.DONE || pin.getStatus() == RelayPromoAssetStatus.SCHEDULED) {
+			if (PromoPinMapper.isReadyPin(pin)) {
 				ready++;
 			}
 			else if (pin.getStatus() == RelayPromoAssetStatus.RUNNING) {
@@ -475,17 +476,11 @@ public class RelayDistributePromoteReader {
 			}
 		}
 		String pinStatus = running > 0 ? "running" : (ready > 0 ? "ready" : "todo");
-		List<PromoPinDto> samples = pins.stream()
-				.filter(p -> p.getId() != null)
+		int total = ready > 0 ? pins.size() - running : pins.size();
+		List<PromoPinDto> samples = PromoPinMapper.toReadyDtos(productId, pins).stream()
 				.limit(MAX_PIN_SAMPLES)
-				.map(p -> new PromoPinDto(
-						String.valueOf(p.getId()),
-						p.getTitle() != null ? p.getTitle() : "Pin graphic",
-						"/api/products/" + productId + "/promote/pins/" + p.getId(),
-						p.getCaption(),
-						videoStatus(p.getStatus())))
 				.toList();
-		return new PromotePinsDto(pins.size(), ready, running, pinStatus, samples);
+		return new PromotePinsDto(total, ready, running, pinStatus, samples);
 	}
 
 	private String extractGroundingSummary(List<RelayPromoAsset> videos) {

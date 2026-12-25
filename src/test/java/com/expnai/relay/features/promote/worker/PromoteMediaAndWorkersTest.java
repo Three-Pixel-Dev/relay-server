@@ -609,7 +609,8 @@ class PromoteMediaAndWorkersTest {
 		ProductSseHub sseHub = mock(ProductSseHub.class);
 
 		PromotePinWorker worker = new PromotePinWorker(
-				products, brands, sections, promoAssets, threads, storage, sseHub, syncTx());
+				products, brands, sections, promoAssets, threads, storage, sseHub, syncTx(),
+				mock(RelayProductFileRepository.class), objectMapper);
 
 		RelayProduct product = mock(RelayProduct.class);
 		when(product.getId()).thenReturn(5L);
@@ -662,7 +663,8 @@ class PromoteMediaAndWorkersTest {
 		assertTrue(savedPins.stream().allMatch(p -> p.getAssetType() == RelayPromoAssetType.IMAGE));
 		assertTrue(savedPins.stream().allMatch(p -> p.getStatus() == RelayPromoAssetStatus.DONE));
 		assertTrue(savedPins.stream().allMatch(p -> p.getUrl() != null && Files.exists(storage.resolvePath(p.getUrl()))));
-		assertTrue(savedPins.stream().allMatch(p -> p.getCaption() != null && p.getCaption().contains("utm_medium=pinterest")));
+		assertTrue(savedPins.stream().allMatch(p -> p.getCaption() != null && !p.getCaption().contains("utm")));
+		assertTrue(savedPins.stream().allMatch(p -> p.getTitle() != null && !p.getTitle().contains("utm")));
 
 		// Second call and reservation are idempotent
 		assertFalse(worker.reserveGenerationSlot(product));

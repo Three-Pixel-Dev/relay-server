@@ -1,16 +1,13 @@
 package com.expnai.relay.features.promote.worker;
 
-import java.awt.Color;
-import java.awt.Font;
-import java.awt.FontMetrics;
-import java.awt.Graphics2D;
-import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -26,6 +23,7 @@ import com.expnai.relay.common.logging.RelayTrace;
 import com.expnai.relay.common.persistence.AuditUserContext;
 import com.expnai.relay.domain.entity.RelayBrand;
 import com.expnai.relay.domain.entity.RelayProduct;
+import com.expnai.relay.domain.entity.RelayProductFile;
 import com.expnai.relay.domain.entity.RelayPromoAsset;
 import com.expnai.relay.domain.entity.RelaySection;
 import com.expnai.relay.domain.entity.RelayThreadMessage;
@@ -33,46 +31,32 @@ import com.expnai.relay.domain.enums.RelayPromoAssetStatus;
 import com.expnai.relay.domain.enums.RelayPromoAssetType;
 import com.expnai.relay.domain.enums.RelayThreadWho;
 import com.expnai.relay.domain.repository.RelayBrandRepository;
+import com.expnai.relay.domain.repository.RelayProductFileRepository;
 import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
 import com.expnai.relay.domain.repository.RelaySectionRepository;
 import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
+import com.expnai.relay.features.ai.BrandingLlmService;
+import com.expnai.relay.features.ai.BrandingLlmService.BrandPalette;
 import com.expnai.relay.features.product.sse.ProductSseHub;
 import com.expnai.relay.features.product.storage.FileStorageService;
+import com.expnai.relay.features.promote.render.runtime.ProductPdfPageExtractor;
+import com.expnai.relay.features.promote.render.runtime.ProductPdfPageExtractor.ExtractedPage;
+import com.expnai.relay.features.promote.worker.PinDraftBuilder.Draft;
+import com.expnai.relay.features.promote.worker.PinDraftBuilder.Style;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import lombok.RequiredArgsConstructor;
 
-/**
- * Generates vertical 2:3 Pinterest pin graphics (1000x1500 PNG) grounded in real product sections
- * and persists them as {@link RelayPromoAssetType#IMAGE} promo assets.
- */
+/** Generates 40 vertical 1000x1500 Pinterest pins grounded in real sections, pages and covers. */
 @Service
 @RequiredArgsConstructor
 public class PromotePinWorker {
 
 	public static final int TARGET_PIN_COUNT = 40;
+	public static final int MAX_DISTINCT_PAGES = 12;
 	private static final Logger log = LoggerFactory.getLogger(PromotePinWorker.class);
-	private static final List<String> PIN_ANGLES = List.of(
-			"Inside the guide",
-			"Quick takeaway",
-			"Step-by-step checklist",
-			"What to do first",
-			"Common mistake to avoid",
-			"Save for later",
-			"Actionable framework",
-			"Page highlight");
-	private static final Color[] BACKGROUNDS = {
-			new Color(0xF7, 0xF4, 0xEE),
-			new Color(0xEE, 0xF3, 0xF0),
-			new Color(0xF3, 0xF1, 0xF7),
-			new Color(0xFA, 0xF2, 0xEC)
-	};
-	private static final Color[] ACCENTS = {
-			new Color(0x1E, 0x29, 0x3B),
-			new Color(0x1B, 0x43, 0x32),
-			new Color(0x3B, 0x28, 0x52),
-			new Color(0x7C, 0x2D, 0x12)
-	};
+	private static final Duration MARKER_TTL = Duration.ofMinutes(30);
 
 	private final RelayProductRepository productRepository;
 	private final RelayBrandRepository brandRepository;
@@ -82,18 +66,34 @@ public class PromotePinWorker {
 	private final FileStorageService fileStorageService;
 	private final ProductSseHub productSseHub;
 	private final TransactionTemplate transactionTemplate;
+	private final RelayProductFileRepository productFileRepository;
+	private final ObjectMapper objectMapper;
 	private final Set<Long> inFlightProducts = ConcurrentHashMap.newKeySet();
 
-	/**
-	 * Reserves an in-progress {@code RUNNING} IMAGE marker row inside the caller's locked product
-	 * transaction so concurrent triggers (Pinterest turn-on + explicit generatePins) cannot enqueue
-	 * duplicate workers. Returns true if this caller won the reservation and should enqueue the worker.
-	 */
 	public boolean reserveGenerationSlot(RelayProduct product) {
+		return reserveGenerationSlot(product, false);
+	}
+
+	public boolean reserveGenerationSlot(RelayProduct product, boolean regenerate) {
 		List<RelayPromoAsset> existing = promoAssetRepository
 				.findByProductIdAndAssetTypeOrderByIdAsc(product.getId(), RelayPromoAssetType.IMAGE);
-		if (!existing.isEmpty()) {
+		boolean hasDone = existing.stream().anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.DONE
+				|| a.getStatus() == RelayPromoAssetStatus.SCHEDULED);
+		if (!regenerate && hasDone) {
 			return false;
+		}
+		Instant now = Instant.now();
+		for (RelayPromoAsset a : existing) {
+			if (a.getStatus() == RelayPromoAssetStatus.RUNNING
+					&& (a.getCreatedAt() == null || a.getCreatedAt().isAfter(now.minus(MARKER_TTL)))) {
+				return false;
+			}
+		}
+		for (RelayPromoAsset a : existing) {
+			if (a.getStatus() == RelayPromoAssetStatus.RUNNING) {
+				a.delete();
+				promoAssetRepository.save(a);
+			}
 		}
 		RelayPromoAsset marker = new RelayPromoAsset();
 		marker.setProduct(product);
@@ -107,34 +107,51 @@ public class PromotePinWorker {
 
 	@Async("relayIngestionTaskExecutor")
 	public void generatePinsAsync(Long productId, Long userId) {
-		generatePinsSync(productId, userId);
+		generatePinsSync(productId, userId, false);
 	}
 
-	/** Synchronous entrypoint (also used in tests) — idempotent and concurrency-safe per product. */
+	@Async("relayIngestionTaskExecutor")
+	public void generatePinsAsync(Long productId, Long userId, boolean regenerate) {
+		generatePinsSync(productId, userId, regenerate);
+	}
+
 	public int generatePinsSync(Long productId, Long userId) {
+		return generatePinsSync(productId, userId, false);
+	}
+	public int generatePinsSync(Long productId, Long userId, boolean regenerate) {
 		if (productId == null || !inFlightProducts.add(productId)) {
 			return 0;
 		}
 		AuditUserContext.setCurrentUserId(userId);
-		RelayTrace.step("promote-pins start product={}", productId);
+		RelayTrace.step("promote-pins start product={} regenerate={}", productId, regenerate);
 		try {
 			PinContext ctx = loadContext(productId);
-			if (ctx == null || ctx.alreadyGenerated()) {
+			if (ctx == null) {
 				return 0;
 			}
-			List<PinDraft> drafts = buildPinDrafts(ctx.productTitle(), ctx.sections(), TARGET_PIN_COUNT);
-			List<RenderedPin> rendered = new ArrayList<>(drafts.size());
+			if (!regenerate && ctx.hasDone()) {
+				return 0;
+			}
+			int coverCount = ctx.covers() != null ? ctx.covers().size() : 0;
+			List<Draft> drafts = PinDraftBuilder.build(ctx.productTitle(), ctx.sections(),
+					ctx.pages(), coverCount, TARGET_PIN_COUNT, ctx.coverHeadline());
+			List<RenderedPin> rendered = new ArrayList<>();
 			for (int i = 0; i < drafts.size(); i++) {
-				PinDraft draft = drafts.get(i);
-				byte[] png = renderPinPng(ctx.productTitle(), draft, i);
+				Draft draft = drafts.get(i);
+				byte[] png = PinGraphicRenderer.render(draft, ctx.palette(), i,
+						pageFor(draft, ctx), coverFor(draft, ctx));
 				if (png == null || png.length == 0) {
+					log.warn("Pin render failed product={} index={} style={}", productId, i, draft.style());
 					continue;
 				}
-				String storageKey = fileStorageService.storeGraphicBytes(
-						productId, "pin-" + (i + 1) + ".png", png);
-				rendered.add(new RenderedPin(i + 1, draft, storageKey));
+				String key = fileStorageService.storeGraphicBytes(productId, "pin-" + (i + 1) + ".png", png);
+				rendered.add(new RenderedPin(i + 1, draft, key));
 			}
-
+			if (rendered.size() < TARGET_PIN_COUNT) {
+				removeMarkers(productId);
+				log.warn("Pin generation short product={} rendered={} (need {})", productId, rendered.size(), TARGET_PIN_COUNT);
+				return 0;
+			}
 			int created = transactionTemplate.execute(status -> {
 				RelayProduct product = productRepository.findById(productId).orElse(null);
 				if (product == null) {
@@ -142,16 +159,19 @@ public class PromotePinWorker {
 				}
 				List<RelayPromoAsset> existing = promoAssetRepository
 						.findByProductIdAndAssetTypeOrderByIdAsc(productId, RelayPromoAssetType.IMAGE);
-				boolean hasDone = existing.stream()
-						.anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.DONE
-								|| a.getStatus() == RelayPromoAssetStatus.SCHEDULED);
-				if (hasDone) {
-					return 0;
+				for (RelayPromoAsset a : existing) {
+					if (a.getStatus() == RelayPromoAssetStatus.RUNNING) {
+						a.delete();
+						promoAssetRepository.save(a);
+					}
 				}
-				for (RelayPromoAsset marker : existing) {
-					if (marker.getStatus() == RelayPromoAssetStatus.RUNNING) {
-						marker.delete();
-						promoAssetRepository.save(marker);
+				if (regenerate) {
+					for (RelayPromoAsset a : existing) {
+						if (a.getStatus() == RelayPromoAssetStatus.DONE
+								|| a.getStatus() == RelayPromoAssetStatus.SCHEDULED) {
+							a.delete();
+							promoAssetRepository.save(a);
+						}
 					}
 				}
 				int saved = 0;
@@ -160,11 +180,12 @@ public class PromotePinWorker {
 					asset.setProduct(product);
 					asset.setAssetType(RelayPromoAssetType.IMAGE);
 					asset.setStatus(RelayPromoAssetStatus.DONE);
-					asset.setTitle(item.draft().title());
+					asset.setTitle(PinDraftBuilder.clampTitle(item.draft().title(), 95));
 					asset.setCaption(item.draft().caption());
 					asset.setProviderStatus("completed");
-					asset.setSourceMediaJson("{\"pinIndex\":" + item.pinIndex() + ",\"sectionTitle\":\""
-							+ escapeJson(item.draft().sectionTitle()) + "\"}");
+					asset.setSourceMediaJson("{\"pinIndex\":" + item.pinIndex()
+							+ ",\"style\":\"" + item.draft().style().name()
+							+ "\",\"sectionTitle\":\"" + escapeJson(item.draft().sectionTitle()) + "\"}");
 					asset.setUrl(item.storageKey());
 					promoAssetRepository.save(asset);
 					saved++;
@@ -176,222 +197,170 @@ public class PromotePinWorker {
 				threadMessageRepository.save(msg);
 				return saved;
 			});
-
-			productSseHub.publish(productId, "promote", Map.of(
-					"pinsReady", String.valueOf(created),
-					"status", "pins_done"), false);
+			productSseHub.publish(productId, "promote", java.util.Map.of(
+					"pinsReady", String.valueOf(created), "status", "pins_done"), false);
 			RelayTrace.step("promote-pins done product={} count={}", productId, created);
 			return created;
-		}
-		catch (Exception ex) {
+		} catch (Exception ex) {
 			log.error("Pin graphics generation failed product={}: {}", productId, ex.getMessage(), ex);
-			transactionTemplate.executeWithoutResult(status -> {
-				List<RelayPromoAsset> existing = promoAssetRepository
-						.findByProductIdAndAssetTypeOrderByIdAsc(productId, RelayPromoAssetType.IMAGE);
-				for (RelayPromoAsset marker : existing) {
-					if (marker.getStatus() == RelayPromoAssetStatus.RUNNING) {
-						marker.delete();
-						promoAssetRepository.save(marker);
-					}
-				}
-				productRepository.findById(productId).ifPresent(p -> {
-					RelayThreadMessage msg = new RelayThreadMessage();
-					msg.setProduct(p);
-					msg.setWho(RelayThreadWho.RELAY);
-					msg.setText("Pin graphics generation failed: "
-							+ (ex.getMessage() != null ? ex.getMessage() : "unexpected error"));
-					threadMessageRepository.save(msg);
-				});
-			});
+			removeMarkers(productId);
+			transactionTemplate.executeWithoutResult(status -> productRepository.findById(productId).ifPresent(p -> {
+				RelayThreadMessage msg = new RelayThreadMessage();
+				msg.setProduct(p);
+				msg.setWho(RelayThreadWho.RELAY);
+				msg.setText("Pin graphics generation failed: " + (ex.getMessage() != null ? ex.getMessage() : "unexpected error"));
+				threadMessageRepository.save(msg);
+			}));
 			return 0;
-		}
-		finally {
+		} finally {
 			inFlightProducts.remove(productId);
 			AuditUserContext.clear();
 		}
 	}
 
+	private void removeMarkers(Long productId) {
+		transactionTemplate.executeWithoutResult(status -> {
+			for (RelayPromoAsset a : promoAssetRepository
+					.findByProductIdAndAssetTypeOrderByIdAsc(productId, RelayPromoAssetType.IMAGE)) {
+				if (a.getStatus() == RelayPromoAssetStatus.RUNNING) {
+					a.delete();
+					promoAssetRepository.save(a);
+				}
+			}
+		});
+	}
+
+	private BufferedImage pageFor(Draft draft, PinContext ctx) {
+		if (draft.style() == Style.PAGE && draft.pageIndex() >= 0
+				&& ctx.pages() != null && draft.pageIndex() < ctx.pages().size()) {
+			return ctx.pages().get(draft.pageIndex()).page();
+		}
+		if (draft.style() == Style.COVER && ctx.pages() != null && !ctx.pages().isEmpty()) {
+			return ctx.pages().get(0).page();
+		}
+		return null;
+	}
+
+	private BufferedImage coverFor(Draft draft, PinContext ctx) {
+		if (draft.style() != Style.COVER || ctx.covers() == null || ctx.covers().isEmpty()) {
+			return null;
+		}
+		if (draft.coverIndex() >= 0 && draft.coverIndex() < ctx.covers().size()) {
+			return ctx.covers().get(draft.coverIndex());
+		}
+		return ctx.covers().get(0);
+	}
+
 	private PinContext loadContext(Long productId) {
-		return transactionTemplate.execute(status -> {
+		RawContext raw = transactionTemplate.execute(status -> {
 			RelayProduct product = productRepository.findById(productId).orElse(null);
 			if (product == null) {
 				return null;
 			}
 			List<RelayPromoAsset> existing = promoAssetRepository
 					.findByProductIdAndAssetTypeOrderByIdAsc(productId, RelayPromoAssetType.IMAGE);
-			boolean alreadyDone = existing.stream()
-					.anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.DONE
-							|| a.getStatus() == RelayPromoAssetStatus.SCHEDULED);
-			if (alreadyDone) {
-				return new PinContext(true, "", List.of());
-			}
+			boolean hasDone = existing.stream().anyMatch(a -> a.getStatus() == RelayPromoAssetStatus.DONE
+					|| a.getStatus() == RelayPromoAssetStatus.SCHEDULED);
 			RelayBrand brand = brandRepository.findByProductId(productId).orElse(null);
 			String title = (brand != null && brand.getTitle() != null && !brand.getTitle().isBlank())
 					? brand.getTitle().trim()
-					: (product.getName() != null && !product.getName().isBlank()
-							? product.getName().trim()
-							: "Digital Guide");
+					: (product.getName() != null && !product.getName().isBlank() ? product.getName().trim() : "Digital Guide");
 			List<RelaySection> sections = sectionRepository.findByProductIdOrderBySortOrderAscIdAsc(productId);
-			return new PinContext(false, title, sections != null ? sections : List.of());
+			List<RelayProductFile> files = productFileRepository.findByProductIdOrderByIdAsc(productId);
+			String coverHeadline = null;
+			if (product.getChosenPocket() != null && product.getChosenPocket().getHeadline() != null
+					&& !product.getChosenPocket().getHeadline().isBlank()) {
+				coverHeadline = product.getChosenPocket().getHeadline().trim();
+			}
+			return new RawContext(hasDone, title, sections != null ? sections : List.of(), brand, files, coverHeadline);
 		});
-	}
-
-	static List<PinDraft> buildPinDrafts(String productTitle, List<RelaySection> sections, int count) {
-		List<SectionSnippet> snippets = new ArrayList<>();
-		if (sections != null) {
-			for (RelaySection s : sections) {
-				if (s == null) {
-					continue;
-				}
-				String t = s.getTitle() != null ? s.getTitle().replaceAll("\\s+", " ").trim() : "";
-				String body = cleanExcerpt(s.getText(), 180);
-				if (!t.isEmpty() || !body.isEmpty()) {
-					snippets.add(new SectionSnippet(t.isEmpty() ? productTitle : t, body));
-				}
-			}
-		}
-		if (snippets.isEmpty()) {
-			snippets.add(new SectionSnippet(productTitle, "Practical step-by-step guide ready to download."));
-		}
-
-		List<PinDraft> drafts = new ArrayList<>(count);
-		for (int i = 0; i < count; i++) {
-			SectionSnippet snippet = snippets.get(i % snippets.size());
-			String angle = PIN_ANGLES.get((i / Math.max(1, snippets.size())) % PIN_ANGLES.size());
-			String pinTitle = clamp(angle + ": " + snippet.title(), 95);
-			String caption = clamp(snippet.title() + " — from " + productTitle
-					+ (snippet.excerpt().isBlank() ? "" : ". " + snippet.excerpt()), 360)
-					+ " #utm_source=relay&utm_medium=pinterest";
-			drafts.add(new PinDraft(pinTitle, angle, snippet.title(), snippet.excerpt(), caption));
-		}
-		return drafts;
-	}
-
-	public static byte[] renderPinPng(String productTitle, PinDraft draft, int variantIndex) {
-		int width = 1000;
-		int height = 1500;
-		BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-		Graphics2D g = image.createGraphics();
-		try {
-			g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-			g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-
-			Color bg = BACKGROUNDS[variantIndex % BACKGROUNDS.length];
-			Color accent = ACCENTS[variantIndex % ACCENTS.length];
-			g.setColor(bg);
-			g.fillRect(0, 0, width, height);
-
-			g.setColor(Color.WHITE);
-			g.fillRoundRect(70, 90, width - 140, height - 180, 36, 36);
-			g.setColor(accent);
-			g.fillRoundRect(70, 90, width - 140, 18, 12, 12);
-
-			int x = 130;
-			int maxWidth = width - 260;
-			int y = 210;
-
-			g.setColor(accent);
-			g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 28));
-			g.drawString(draft.angle().toUpperCase(), x, y);
-			y += 74;
-
-			g.setColor(new Color(0x18, 0x18, 0x1B));
-			g.setFont(new Font(Font.SERIF, Font.BOLD, 56));
-			y = drawWrapped(g, clamp(draft.sectionTitle(), 90), x, y, maxWidth, 70, 4);
-			y += 40;
-
-			if (!draft.excerpt().isBlank()) {
-				g.setColor(new Color(0x3F, 0x3F, 0x46));
-				g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 32));
-				drawWrapped(g, draft.excerpt(), x, y, maxWidth, 48, 8);
-			}
-
-			g.setColor(new Color(0xE4, 0xE4, 0xE7));
-			g.fillRect(x, height - 250, maxWidth, 2);
-
-			g.setColor(accent);
-			g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 28));
-			drawWrapped(g, clamp(productTitle, 64), x, height - 190, maxWidth, 38, 2);
-		}
-		finally {
-			g.dispose();
-		}
-
-		try (ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-			ImageIO.write(image, "png", baos);
-			return baos.toByteArray();
-		}
-		catch (IOException ex) {
+		if (raw == null) {
 			return null;
 		}
+		BrandPalette palette = resolvePalette(raw.brand());
+		List<ExtractedPage> pages = loadPages(raw.files(), raw.sections());
+		List<BufferedImage> covers = loadCovers(raw.brand());
+		return new PinContext(raw.hasDone(), raw.title(), raw.sections(), palette, pages, covers, raw.coverHeadline());
 	}
 
-	private static int drawWrapped(
-			Graphics2D g, String text, int x, int startY, int maxWidth, int lineHeight, int maxLines) {
-		if (text == null || text.isBlank()) {
-			return startY;
-		}
-		FontMetrics fm = g.getFontMetrics();
-		String[] words = text.split("\\s+");
-		StringBuilder line = new StringBuilder();
-		int y = startY;
-		int lines = 0;
-		for (String word : words) {
-			String candidate = line.isEmpty() ? word : line + " " + word;
-			if (fm.stringWidth(candidate) <= maxWidth) {
-				line = new StringBuilder(candidate);
-			}
-			else {
-				if (lines + 1 >= maxLines) {
-					String out = line.toString();
-					g.drawString(out.endsWith("…") ? out : out + "…", x, y);
-					return y + lineHeight;
+	private BrandPalette resolvePalette(RelayBrand brand) {
+		if (brand != null && brand.getPaletteJson() != null && !brand.getPaletteJson().isBlank()) {
+			try {
+				BrandPalette parsed = objectMapper.readValue(brand.getPaletteJson(), BrandPalette.class);
+				if (parsed != null && parsed.cols() != null && parsed.cols().size() >= 5) {
+					return parsed;
 				}
-				g.drawString(line.toString(), x, y);
-				y += lineHeight;
-				lines++;
-				line = new StringBuilder(word);
+			} catch (Exception ex) {
+				log.warn("Pin palette parse failed: {}", ex.getMessage());
 			}
 		}
-		if (!line.isEmpty() && lines < maxLines) {
-			g.drawString(line.toString(), x, y);
-			y += lineHeight;
-		}
-		return y;
+		return BrandingLlmService.housePalette(brand != null ? brand.getPaletteIndex() : null);
 	}
 
-	private static String cleanExcerpt(String raw, int max) {
-		if (raw == null || raw.isBlank()) {
-			return "";
+	private List<ExtractedPage> loadPages(List<RelayProductFile> files, List<RelaySection> sections) {
+		try {
+			String key = ProductPdfPageExtractor.findLatestLetterPdfKey(files);
+			if (key == null) {
+				return List.of();
+			}
+			Path path = fileStorageService.resolvePath(key);
+			if (!Files.exists(path)) {
+				log.warn("Pin PDF missing key={}", key);
+				return List.of();
+			}
+			List<String> titles = sections.stream().map(RelaySection::getTitle)
+					.filter(t -> t != null && !t.isBlank()).toList();
+			return ProductPdfPageExtractor.extractPages(path, titles, ProductPdfPageExtractor.DEFAULT_MAX_PAGES);
+		} catch (Exception ex) {
+			log.warn("Pin PDF pages failed: {}", ex.getMessage(), ex);
+			return List.of();
 		}
-		String clean = raw.replaceAll("(?m)^#{1,6}\\s+", "")
-				.replaceAll("[*_`~>]", "")
-				.replaceAll("\\s+", " ")
-				.trim();
-		return clamp(clean, max);
 	}
 
-	private static String clamp(String raw, int max) {
-		if (raw == null) {
-			return "";
+	private List<BufferedImage> loadCovers(RelayBrand brand) {
+		if (brand == null || brand.getCoverImageKeysJson() == null || brand.getCoverImageKeysJson().isBlank()) {
+			return List.of();
 		}
-		String trimmed = raw.trim();
-		return trimmed.length() <= max ? trimmed : trimmed.substring(0, Math.max(1, max - 1)).trim() + "…";
+		try {
+			Object parsed = objectMapper.readValue(brand.getCoverImageKeysJson(), Object.class);
+			Iterable<?> values = parsed instanceof java.util.Map<?, ?> map ? map.values()
+					: parsed instanceof List<?> list ? list : List.of();
+			List<BufferedImage> covers = new ArrayList<>();
+			for (Object v : values) {
+				if (!(v instanceof String key) || !key.startsWith("products/")) {
+					continue;
+				}
+				try {
+					Path p = fileStorageService.resolvePath(key);
+					if (Files.exists(p)) {
+						BufferedImage img = ImageIO.read(p.toFile());
+						if (img != null) {
+							covers.add(img);
+						}
+					}
+				} catch (Exception ex) {
+					log.warn("Pin cover read failed key={}: {}", key, ex.getMessage());
+				}
+			}
+			return covers;
+		} catch (Exception ex) {
+			log.warn("Pin cover keys parse failed: {}", ex.getMessage());
+			return List.of();
+		}
 	}
 
 	private static String escapeJson(String raw) {
 		return raw == null ? "" : raw.replace("\\", "\\\\").replace("\"", "\\\"");
 	}
 
-	private record PinContext(boolean alreadyGenerated, String productTitle, List<RelaySection> sections) {
+	private record PinContext(boolean hasDone, String productTitle, List<RelaySection> sections,
+			BrandPalette palette, List<ExtractedPage> pages, List<BufferedImage> covers, String coverHeadline) {
 	}
 
-	private record RenderedPin(int pinIndex, PinDraft draft, String storageKey) {
+	private record RawContext(boolean hasDone, String title, List<RelaySection> sections,
+			RelayBrand brand, List<RelayProductFile> files, String coverHeadline) {
 	}
 
-	private record SectionSnippet(String title, String excerpt) {
-	}
-
-	public record PinDraft(String title, String angle, String sectionTitle, String excerpt, String caption) {
+	private record RenderedPin(int pinIndex, Draft draft, String storageKey) {
 	}
 }

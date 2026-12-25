@@ -1,5 +1,7 @@
 package com.expnai.relay.features.promote.controller;
 
+import java.util.List;
+
 import org.springframework.core.io.Resource;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -8,10 +10,12 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.expnai.relay.common.web.ApiResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoPinDto;
 import com.expnai.relay.features.promote.dto.SchedulePromoteRequest;
 import com.expnai.relay.features.promote.dto.UpdatePromoVideoRequest;
 import com.expnai.relay.features.promote.service.RelayPromoteService;
@@ -85,8 +89,16 @@ public class RelayPromoteController {
 
 	@PostMapping("/pins/generate")
 	@Operation(summary = "Generate Pinterest pin graphics from product pages (idempotent when already generated)")
-	public ApiResponse<RelayProductResponse> generatePins(@PathVariable Long productId) {
-		return promoteService.generatePins(productId);
+	public ApiResponse<RelayProductResponse> generatePins(
+			@PathVariable Long productId,
+			@RequestParam(name = "regenerate", required = false, defaultValue = "false") boolean regenerate) {
+		return promoteService.generatePins(productId, regenerate);
+	}
+
+	@GetMapping("/pins")
+	@Operation(summary = "List generated pin graphics for an owned product")
+	public ApiResponse<List<PromoPinDto>> listPins(@PathVariable Long productId) {
+		return promoteService.listPins(productId);
 	}
 
 	@GetMapping("/pins/{assetId}")

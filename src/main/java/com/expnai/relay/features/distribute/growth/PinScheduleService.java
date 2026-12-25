@@ -9,6 +9,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import org.slf4j.Logger;
@@ -35,6 +36,7 @@ import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.features.pinterest.PinterestApiClient;
 import com.expnai.relay.features.pinterest.PinterestTokenService;
 import com.expnai.relay.features.product.storage.FileStorageService;
+import com.expnai.relay.features.promote.service.PromoPinMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -125,22 +127,125 @@ public class PinScheduleService implements DistributeJobHandler {
 		String board = boards.get((index + number / images.size()) % boards.size());
 		byte[] bytes = read(image.storageKey());
 		String title = reader.title(product);
-		return pinterest.createImagePin(
+		String description = buildDescription(image, product);
+		String pinId = pinterest.createImagePin(
 				token(product),
 				board,
 				image.title() != null ? image.title() : title,
-				(image.caption() != null ? image.caption() + " " : "") + keywords(product),
+				description,
 				links.tracked(channel.getId(), product.getId(), "pinterest"),
 				bytes,
 				image.storageKey().toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg").id();
+		savePinTitle(channel, pinId, image.title() != null ? image.title() : title);
+		return pinId;
+	}
+
+	/** Caption with old utm junk stripped, then keywords appended; <=500 chars, keywords intact. */
+	static String buildDescription(Image image, RelayProduct product) {
+		String caption = PromoPinMapper.stripOldUtm(image != null ? image.caption() : null);
+		String kw = keywordsText(product);
+		if (kw.isBlank()) {
+			return trimToWord(caption, 500);
+		}
+		if (caption.isEmpty()) {
+			return trimToWord(kw, 500);
+		}
+		String suffix = " " + kw;
+		if (caption.length() + suffix.length() <= 500) {
+			return caption + suffix;
+		}
+		int budget = 500 - suffix.length();
+		String trimmed = trimToWord(caption, budget);
+		return trimmed.isEmpty() ? kw : trimmed + suffix;
+	}
+
+	private static String trimToWord(String text, int maxLen) {
+		if (maxLen <= 0 || text == null || text.isEmpty()) {
+			return "";
+		}
+		if (text.length() <= maxLen) {
+			return text;
+		}
+		if (Character.isWhitespace(text.charAt(maxLen))) {
+			return text.substring(0, maxLen).trim();
+		}
+		int lastSpace = text.lastIndexOf(' ', maxLen);
+		if (lastSpace > 0) {
+			return text.substring(0, lastSpace).trim();
+		}
+		return text.substring(0, maxLen);
+	}
+
+	private void savePinTitle(RelayChannel channel, String pinId, String title) {
+		try {
+			Map<String, Object> settings = settings(channel);
+			Object existing = settings.get("pinTitles");
+			Map<String, Object> titles = new LinkedHashMap<>();
+			if (existing instanceof Map<?, ?> map) {
+				map.forEach((k, v) -> titles.put(String.valueOf(k), v));
+			}
+			titles.put(pinId, title);
+			settings.put("pinTitles", titles);
+			channel.setSettingsJson(objectMapper.writeValueAsString(settings));
+			channels.save(channel);
+		} catch (Exception ex) {
+			log.warn("Saving pin title failed channelId={}: {}", channel.getId(), ex.getMessage());
+		}
+	}
+
+	/** Keywords: marketResearchJson "keywords" + pocket niche, deduped ignoring case, max 6. */
+	static List<String> buyerKeywords(RelayProduct product) {
+		LinkedHashMap<String, String> seen = new LinkedHashMap<>();
+		if (product != null && product.getMarketResearchJson() != null && !product.getMarketResearchJson().isBlank()) {
+			try {
+				Object parsed = new ObjectMapper().readValue(product.getMarketResearchJson(), Object.class);
+				if (parsed instanceof Map<?, ?> map && map.get("keywords") instanceof List<?> list) {
+					for (Object v : list) {
+						if (v instanceof String s && !s.isBlank()) addKeyword(seen, s);
+					}
+				}
+			} catch (Exception ignored) {
+				// Bad JSON -> niche only
+			}
+		}
+		if (product != null && product.getChosenPocket() != null && product.getChosenPocket().getNiche() != null) {
+			addKeyword(seen, product.getChosenPocket().getNiche());
+		}
+		return new ArrayList<>(seen.values()).subList(0, Math.min(6, seen.size()));
+	}
+
+	private static void addKeyword(LinkedHashMap<String, String> seen, String raw) {
+		String k = raw.replaceAll("\\s+", " ").trim();
+		if (k.isBlank() || seen.size() >= 6) return;
+		seen.putIfAbsent(k.toLowerCase(java.util.Locale.ROOT), k);
+	}
+
+	static String keywordsText(RelayProduct product) {
+		List<String> kw = buyerKeywords(product);
+		if (kw.isEmpty()) {
+			return "";
+		}
+		List<String> kept = new ArrayList<>();
+		int length = "Topics: ".length() + ".".length();
+		for (String item : kw) {
+			int added = (kept.isEmpty() ? 0 : 2) + item.length();
+			if (length + added <= 140) {
+				kept.add(item);
+				length += added;
+			}
+		}
+		return kept.isEmpty() ? "" : "Topics: " + String.join(", ", kept) + ".";
 	}
 
 	/** Cover mockups first, then the page graphics made in Promote. */
 	List<Image> images(RelayProduct product) {
 		List<Image> images = new ArrayList<>();
 		String title = reader.title(product);
+		String headline = product.getChosenPocket() != null && product.getChosenPocket().getHeadline() != null
+				&& !product.getChosenPocket().getHeadline().isBlank()
+				? product.getChosenPocket().getHeadline().trim() : null;
 		for (String key : coverKeys(product.getId())) {
-			images.add(new Image(key, title, title));
+			images.add(new Image(key, title, headline != null ? headline : title));
 		}
 		for (RelayPromoAsset asset : assets.findByProductIdAndAssetTypeOrderByIdAsc(
 				product.getId(), RelayPromoAssetType.IMAGE)) {
@@ -171,12 +276,6 @@ public class PinScheduleService implements DistributeJobHandler {
 		catch (Exception ex) {
 			return List.of();
 		}
-	}
-
-	/** Words buyers search for: the niche the product was built for. */
-	private static String keywords(RelayProduct product) {
-		var pocket = product.getChosenPocket();
-		return pocket != null && pocket.getNiche() != null ? pocket.getNiche() : "";
 	}
 
 	List<String> boardIds(RelayChannel channel) {
@@ -238,14 +337,29 @@ public class PinScheduleService implements DistributeJobHandler {
 		long impressions = 0;
 		long clicks = 0;
 		long saves = 0;
+		String bestPinId = null;
+		long bestImpressions = 0;
 		for (RelayDistributeJob job : posted) {
 			var stats = pinterest.getPinStats(access, job.getResult(), today.minusDays(89), today);
 			impressions += stats.impressions();
 			clicks += stats.clicks();
 			saves += stats.saves();
+			if (stats.impressions() > bestImpressions) {
+				bestImpressions = stats.impressions();
+				bestPinId = job.getResult();
+			}
 		}
 		Map<String, Object> settings = settings(channel);
 		settings.put("stats", Map.of("impressions", impressions, "clicks", clicks, "saves", saves));
+		String note = "Pinned " + posted.size() + " of " + TOTAL + ".";
+		if (bestPinId != null && bestImpressions > 0 && settings.get("pinTitles") instanceof Map<?, ?> titles) {
+			Object rawTitle = titles.get(bestPinId);
+			if (rawTitle instanceof String title && !title.isBlank()) {
+				note += " Best pin: '" + title.trim() + "' ("
+						+ String.format(Locale.US, "%,d", bestImpressions) + " impressions).";
+			}
+		}
+		settings.put("note", note);
 		channel.setSettingsJson(objectMapper.writeValueAsString(settings));
 		channels.save(channel);
 	}

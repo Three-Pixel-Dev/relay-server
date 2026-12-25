@@ -34,7 +34,9 @@ import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectServic
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ChannelStateDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.MetricsDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoPinDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoVideoDto;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromotePinsDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoteStateDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PublishStateDto;
 import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
@@ -283,6 +285,68 @@ class RelayDistributePromoteReaderTest {
 		assertEquals("https://youtube.com/shorts/yt_old", dto2.posts().get(0).url());
 		assertEquals("failed", dto2.posts().get(1).status());
 		assertEquals("Old failure", dto2.posts().get(1).error());
+	}
+
+	@Test
+	void enrichPinsExcludesBlankUrlsAndRunningMarkerFromSamplesAndTotalWhileKeepingRunningStatus() {
+		RelayPromoAsset marker = new RelayPromoAsset();
+		marker.setId(1L);
+		marker.setAssetType(RelayPromoAssetType.IMAGE);
+		marker.setStatus(RelayPromoAssetStatus.RUNNING);
+		marker.setTitle("Generating pin graphics…");
+		marker.setUrl(null);
+
+		RelayPromoAsset blankUrl = new RelayPromoAsset();
+		blankUrl.setId(2L);
+		blankUrl.setAssetType(RelayPromoAssetType.IMAGE);
+		blankUrl.setStatus(RelayPromoAssetStatus.DONE);
+		blankUrl.setTitle("Broken pin");
+		blankUrl.setUrl("   ");
+
+		List<RelayPromoAsset> allPins = new java.util.ArrayList<>();
+		allPins.add(marker);
+		allPins.add(blankUrl);
+		for (int i = 0; i < 8; i++) {
+			RelayPromoAsset pin = new RelayPromoAsset();
+			pin.setId(10L + i);
+			pin.setAssetType(RelayPromoAssetType.IMAGE);
+			pin.setStatus(i == 0 ? RelayPromoAssetStatus.SCHEDULED : RelayPromoAssetStatus.DONE);
+			pin.setTitle("Pin " + i);
+			pin.setUrl("products/9/pins/pin-" + i + ".png");
+			pin.setCaption("Tip " + i + " #utm_source=relay&utm_medium=pinterest");
+			allPins.add(pin);
+		}
+
+		when(channels.findByProductIdOrderByIdAsc(9L)).thenReturn(List.of());
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(9L, RelayPromoAssetType.VIDEO)).thenReturn(List.of());
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(9L, RelayPromoAssetType.IMAGE)).thenReturn(allPins);
+		when(metrics.findByProductId(9L)).thenReturn(List.of());
+
+		PromotePinsDto pins = reader.enrich(baseResponse(0, 0), 9L).promote().pins();
+
+		assertEquals("running", pins.status());
+		assertEquals(9, pins.total()); // 10 rows minus 1 RUNNING marker
+		assertEquals(8, pins.ready());
+		assertEquals(1, pins.running());
+		assertEquals(6, pins.samples().size());
+		for (PromoPinDto sample : pins.samples()) {
+			assertFalse(sample.caption().contains("utm_source"));
+			assertFalse(sample.caption().contains("utm_medium"));
+			assertTrue(sample.url().startsWith("/api/products/9/promote/pins/"));
+		}
+		assertEquals("10", pins.samples().get(0).id());
+		assertEquals("Tip 0", pins.samples().get(0).caption());
+		assertEquals("scheduled", pins.samples().get(0).status());
+
+		// Only a RUNNING marker (no finished pins yet): status is running, total is 1, samples empty.
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(9L, RelayPromoAssetType.IMAGE))
+				.thenReturn(List.of(marker));
+		PromotePinsDto onlyRunning = reader.enrich(baseResponse(0, 0), 9L).promote().pins();
+		assertEquals("running", onlyRunning.status());
+		assertEquals(1, onlyRunning.total());
+		assertEquals(0, onlyRunning.ready());
+		assertEquals(1, onlyRunning.running());
+		assertTrue(onlyRunning.samples().isEmpty());
 	}
 
 	private static RelayProductResponse baseResponse(int sales, double revenue) {

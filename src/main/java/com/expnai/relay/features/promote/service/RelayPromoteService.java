@@ -1,10 +1,13 @@
 package com.expnai.relay.features.promote.service;
 
+import java.util.List;
+
 import org.springframework.core.io.Resource;
 import org.springframework.http.ResponseEntity;
 
 import com.expnai.relay.common.web.ApiResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoPinDto;
 import com.expnai.relay.features.promote.dto.SchedulePromoteRequest;
 import com.expnai.relay.features.promote.dto.UpdatePromoVideoRequest;
 
@@ -29,6 +32,10 @@ public interface RelayPromoteService {
 	ApiResponse<RelayProductResponse> cancelSchedule(Long productId);
 
 	ApiResponse<RelayProductResponse> generatePins(Long productId);
+
+	ApiResponse<RelayProductResponse> generatePins(Long productId, boolean regenerate);
+
+	ApiResponse<List<PromoPinDto>> listPins(Long productId);
 
 	ResponseEntity<Resource> getPinImage(Long productId, Long assetId);
 }

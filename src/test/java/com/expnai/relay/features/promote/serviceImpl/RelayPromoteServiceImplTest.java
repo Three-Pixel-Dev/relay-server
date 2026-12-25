@@ -37,6 +37,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.context.SecurityContextHolder;
 
 import com.expnai.relay.common.exception.BusinessRuleException;
+import com.expnai.relay.common.exception.ResourceNotFoundException;
 import com.expnai.relay.common.web.ApiResponse;
 import com.expnai.relay.domain.entity.RelayBrand;
 import com.expnai.relay.domain.entity.RelayProduct;
@@ -55,6 +56,7 @@ import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayUserRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.auth.security.RelayUserPrincipal;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoPinDto;
 import com.expnai.relay.features.product.service.RelayProductService;
 import com.expnai.relay.features.product.storage.FileStorageService;
 import com.expnai.relay.features.promote.dto.SchedulePromoteRequest;
@@ -135,7 +137,7 @@ class RelayPromoteServiceImplTest {
 		when(productService.getProduct(5L)).thenReturn(ApiResponse.ok("OK", null));
 		when(audits.save(any())).thenAnswer(inv -> inv.getArgument(0));
 		doNothing().when(worker).generateAsync(anyLong(), anyLong(), anyLong(), anyBoolean());
-		doNothing().when(pinWorker).generatePinsAsync(anyLong(), anyLong());
+		doNothing().when(pinWorker).generatePinsAsync(anyLong(), anyLong(), anyBoolean());
 
 		when(mediaSelector.selectForProduct(5L)).thenReturn(new GroundedMedia(
 				"Calm Walk Guide",
@@ -374,12 +376,12 @@ class RelayPromoteServiceImplTest {
 
 	@Test
 	void generatePinsTriggersPinWorkerOnceIdempotently() {
-		when(pinWorker.reserveGenerationSlot(product)).thenReturn(true, false);
+		when(pinWorker.reserveGenerationSlot(product, false)).thenReturn(true, false);
 
 		service.generatePins(5L);
 		service.generatePins(5L);
 
-		verify(pinWorker, org.mockito.Mockito.times(1)).generatePinsAsync(5L, 7L);
+		verify(pinWorker, org.mockito.Mockito.times(1)).generatePinsAsync(5L, 7L, false);
 	}
 
 	@Test
@@ -617,6 +619,69 @@ class RelayPromoteServiceImplTest {
 		// Already posted -> rejected
 		assertThrows(BusinessRuleException.class,
 				() -> service.updateVideo(5L, posted.getId(), new UpdatePromoVideoRequest("Too late", "Too late")));
+	}
+
+	@Test
+	void listPinsReturnsAll40InOrderStrippingOldUtmAndExcludingMarkerAndBlankUrl() {
+		when(products.findByIdAndUserId(5L, 7L)).thenReturn(Optional.of(product));
+
+		RelayPromoAsset runningMarker = new RelayPromoAsset();
+		runningMarker.setId(1L);
+		runningMarker.setProduct(product);
+		runningMarker.setAssetType(RelayPromoAssetType.IMAGE);
+		runningMarker.setStatus(RelayPromoAssetStatus.RUNNING);
+		runningMarker.setTitle("Generating pin graphics…");
+		runningMarker.setUrl(null);
+		storedPins.add(runningMarker);
+
+		RelayPromoAsset blankUrl = new RelayPromoAsset();
+		blankUrl.setId(2L);
+		blankUrl.setProduct(product);
+		blankUrl.setAssetType(RelayPromoAssetType.IMAGE);
+		blankUrl.setStatus(RelayPromoAssetStatus.DONE);
+		blankUrl.setTitle("Blank URL pin");
+		blankUrl.setUrl("   ");
+		storedPins.add(blankUrl);
+
+		for (int i = 1; i <= 40; i++) {
+			RelayPromoAsset pin = new RelayPromoAsset();
+			pin.setId(100L + i);
+			pin.setProduct(product);
+			pin.setAssetType(RelayPromoAssetType.IMAGE);
+			pin.setStatus(i % 5 == 0 ? RelayPromoAssetStatus.SCHEDULED : RelayPromoAssetStatus.DONE);
+			pin.setTitle("Pin #" + i);
+			pin.setUrl("products/5/pins/pin-" + i + ".png");
+			pin.setCaption("Step " + i + " #utm_source=relay&utm_medium=pinterest");
+			storedPins.add(pin);
+		}
+
+		ApiResponse<List<PromoPinDto>> response = service.listPins(5L);
+		List<PromoPinDto> list = response.getData();
+
+		assertEquals(40, list.size());
+		for (int i = 0; i < 40; i++) {
+			PromoPinDto dto = list.get(i);
+			long expectedId = 101L + i;
+			assertEquals(String.valueOf(expectedId), dto.id());
+			assertEquals("Pin #" + (i + 1), dto.title());
+			assertEquals("/api/products/5/promote/pins/" + expectedId, dto.url());
+			assertEquals("Step " + (i + 1), dto.caption());
+			assertFalse(dto.caption().contains("utm_source"));
+			assertEquals((i + 1) % 5 == 0 ? "scheduled" : "done", dto.status());
+		}
+
+		// Empty list when none ready
+		storedPins.clear();
+		storedPins.add(runningMarker);
+		assertTrue(service.listPins(5L).getData().isEmpty());
+	}
+
+	@Test
+	void listPinsRefusesAnotherUsersProduct() {
+		when(products.findByIdAndUserId(99L, 7L)).thenReturn(Optional.empty());
+
+		ResourceNotFoundException ex = assertThrows(ResourceNotFoundException.class, () -> service.listPins(99L));
+		assertEquals("Product not found", ex.getMessage());
 	}
 
 	private RelayPromoAsset gateVideo() {
