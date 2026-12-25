@@ -89,7 +89,7 @@ class RelayDistributePromoteReaderTest {
 		seo.setWeekNumber(2);
 		seo.setClicks(38);
 		seo.setSettingsJson("""
-				{"note":"Title A won (A 2 vs B 1 clicks). Applied to your listing.","abTest":{"phase":"done"},"titleVariants":[{"id":"A","title":"One","active":true},{"id":"B","title":"Two","active":false}],"titleInterest":{"A":{"title":"One","score":64,"direction":"rising"},"B":{"title":"An earlier title","score":9}}}
+				{"note":"Title A won (A 2 vs B 1 clicks). Applied to your listing.","abTest":{"phase":"done"},"titleVariants":[{"id":"A","title":"One","active":true},{"id":"B","title":"Two","active":false}]}
 				""");
 
 		RelayChannel pins = new RelayChannel();
@@ -124,14 +124,11 @@ class RelayDistributePromoteReaderTest {
 		assertEquals(true, distribute.get("seo").on());
 		assertEquals(2, distribute.get("seo").week());
 		assertEquals(38, distribute.get("seo").clicks());
-		assertEquals(64, distribute.get("seo").titleAInterest().score());
-		assertEquals("rising", distribute.get("seo").titleAInterest().direction());
-		// Title B was looked up under an earlier title, so it is checked again.
-		assertEquals("PENDING", distribute.get("seo").titleBInterest().status());
+		assertEquals("One", distribute.get("seo").titleA());
+		assertEquals("Two", distribute.get("seo").titleB());
 		assertEquals("Title A won. Applied to your listing.", distribute.get("seo").note());
 		assertEquals(false, distribute.get("pinterest").on());
 		assertEquals(true, distribute.get("pinterest").setting());
-		assertEquals(null, distribute.get("pinterest").titleAInterest());
 
 		PromoteStateDto promote = out.promote();
 		assertEquals("gate", promote.status());
@@ -145,24 +142,6 @@ class RelayDistributePromoteReaderTest {
 		assertEquals(9.0, out.metrics().revenue());
 		assertEquals(15, out.metrics().leads());
 		assertEquals(100, out.metrics().visits());
-	}
-
-	@Test
-	void enrichShowsNothingForATitleThatHasNotBeenLive() {
-		RelayChannel seo = new RelayChannel();
-		seo.setChannelType("seo");
-		seo.setEnabled(true);
-		seo.setSettingsJson("""
-				{"abTest":{"phase":"A"},"titleVariants":[{"id":"A","title":"One","active":true},{"id":"B","title":"Two","active":false}],"titleInterest":{"A":{"title":"One","error":"Apify Google Trends request timed out"}}}
-				""");
-		when(channels.findByProductIdOrderByIdAsc(9L)).thenReturn(List.of(seo));
-		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(9L, RelayPromoAssetType.VIDEO)).thenReturn(List.of());
-		when(metrics.findByProductId(9L)).thenReturn(List.of());
-
-		RelayProductResponse out = reader.enrich(baseResponse(0, 0), 9L);
-
-		assertEquals("UNAVAILABLE", out.distribute().get("seo").titleAInterest().status());
-		assertEquals(null, out.distribute().get("seo").titleBInterest());
 	}
 
 	@Test

@@ -48,7 +48,6 @@ import com.expnai.relay.features.distribute.remote.DistributeRemoteStopService;
 import com.expnai.relay.features.distribute.growth.DistributeJobService;
 import com.expnai.relay.features.distribute.growth.LeadSequenceService;
 import com.expnai.relay.features.distribute.setup.DistributeChannelSetupStub;
-import com.expnai.relay.features.distribute.seo.SeoSearchInterestWorker;
 import com.expnai.relay.features.distribute.seo.SeoTitleAbTestService;
 import com.expnai.relay.features.distribute.worker.DistributeOutboundWorker;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
@@ -92,9 +91,6 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 
 	@Autowired(required = false)
 	private DistributeJobService jobService;
-
-	@Autowired(required = false)
-	private SeoSearchInterestWorker seoSearchInterestWorker;
 
 	@Override
 	@Transactional
@@ -141,10 +137,6 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		if ("seo".equalsIgnoreCase(def.id())) {
 			seoTitleAbTestService.startIfNeeded(channel);
 			seoTitleAbTestService.syncStorefrontPixel(product, true);
-			if (seoSearchInterestWorker != null) {
-				Long pid = product.getId();
-				runAfterCommit(() -> seoSearchInterestWorker.refreshIfStale(pid));
-			}
 		}
 		if ("pinterest".equalsIgnoreCase(def.id()) && promotePinWorker != null
 				&& promotePinWorker.reserveGenerationSlot(product)) {

@@ -31,11 +31,9 @@ import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.features.distribute.catalog.DistributeChannelDef;
-import com.expnai.relay.features.distribute.seo.SeoTitleInterest;
 import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ChannelStateDto;
-import com.expnai.relay.features.product.dto.response.RelayProductResponse.TitleInterestDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoPinDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoPostDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoReachDto;
@@ -152,18 +150,12 @@ public class RelayDistributePromoteReader {
 					clickUrl = String.valueOf(settings.get("clickUrl"));
 				}
 			}
-			TitleInterestDto titleAInterest = null;
-			TitleInterestDto titleBInterest = null;
 			String titleA = null;
 			String titleB = null;
 			String titlePhase = null;
 			String titleSwitchAt = null;
 			String titleEndsAt = null;
 			if ("seo".equals(key)) {
-				if (channel.isEnabled()) {
-					titleAInterest = titleInterest(settings, "A");
-					titleBInterest = titleInterest(settings, "B");
-				}
 				note = withoutClickCounts(note);
 				titleA = variantTitle(settings.get("titleVariants"), "A");
 				titleB = variantTitle(settings.get("titleVariants"), "B");
@@ -179,8 +171,6 @@ public class RelayDistributePromoteReader {
 					channel.getClicks() != null ? channel.getClicks() : (channel.isEnabled() ? 0 : null),
 					note,
 					clickUrl,
-					titleAInterest,
-					titleBInterest,
 					titleA,
 					titleB,
 					titlePhase,
@@ -219,45 +209,9 @@ public class RelayDistributePromoteReader {
 		}
 	}
 
-	/** Null until the title has been live, so nothing shows for a title still waiting its turn. */
-	private static TitleInterestDto titleInterest(Map<String, Object> settings, String id) {
-		String title = SeoTitleInterest.liveTitle(settings, id);
-		if (title == null) {
-			return null;
-		}
-		Map<?, ?> entry = SeoTitleInterest.stored(settings, id, title);
-		Integer score = interestScore(entry.get("score"));
-		if (score != null) {
-			return new TitleInterestDto(score, direction(entry.get("direction")), null);
-		}
-		return new TitleInterestDto(null, null, entry.get("error") == null ? "PENDING" : "UNAVAILABLE");
-	}
-
 	/** Notes saved before click counts were hidden still carry "(A 2 vs B 1 clicks)". */
 	private static String withoutClickCounts(String note) {
 		return note == null ? null : note.replaceFirst(" \\(A \\d+ vs B \\d+ clicks\\)", "");
-	}
-
-	private static Integer interestScore(Object value) {
-		if (!(value instanceof Number number)) {
-			return null;
-		}
-		int score = number.intValue();
-		if (score < 0 || score > 100) {
-			return null;
-		}
-		return score;
-	}
-
-	private static String direction(Object value) {
-		if (!(value instanceof String text)) {
-			return null;
-		}
-		String trimmed = text.trim().toLowerCase(Locale.ROOT);
-		return switch (trimmed) {
-			case "rising", "steady", "declining" -> trimmed;
-			default -> null;
-		};
 	}
 
 	@SuppressWarnings("unchecked")

@@ -7,7 +7,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -134,7 +133,7 @@ public class SeoTitleAbTestService {
 	}
 
 	@Transactional
-	public int processDue(Set<Long> changedProductIds) {
+	public int processDue() {
 		List<RelayChannel> channels = channelRepository.findByChannelTypeIgnoreCaseAndEnabledTrue("seo");
 		int progressed = 0;
 		Instant now = Instant.now();
@@ -142,9 +141,6 @@ public class SeoTitleAbTestService {
 			try {
 				if (tickOne(channel, now)) {
 					progressed++;
-					if (channel.getProduct() != null) {
-						changedProductIds.add(channel.getProduct().getId());
-					}
 				}
 			}
 			catch (Exception ex) {
