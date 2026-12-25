@@ -59,6 +59,9 @@ public class RelayPaddleCheckoutService {
 	@Value("${paddle.env:sandbox}")
 	private String paddleEnv;
 
+	/** Test-only override; null in production so apiBase() uses sandbox/live. */
+	private String apiBaseOverride;
+
 	@Value("${paddle.price-six-months:}")
 	private String priceSixMonths;
 
@@ -254,6 +257,29 @@ public class RelayPaddleCheckoutService {
 		}
 		post("/subscriptions/" + id + "/cancel", java.util.Map.of(
 				"effective_from", "next_billing_period"));
+	}
+
+	/**
+	 * Withdraws a scheduled cancellation so the subscription keeps renewing. A subscription
+	 * Paddle has already canceled cannot be revived, so the caller must pick a plan again.
+	 */
+	public void resumeScheduledCancellation(String subscriptionId) {
+		if (!StringUtils.hasText(subscriptionId)) {
+			throw new BusinessRuleException("Paddle subscription id is required.");
+		}
+		String id = subscriptionId.trim();
+		JsonNode subscription = get("/subscriptions/" + id);
+		if ("canceled".equalsIgnoreCase(text(subscription, "status"))) {
+			throw new BusinessRuleException(
+					"This plan has already ended at Paddle. Choose a plan again to continue.");
+		}
+		if (!"cancel".equalsIgnoreCase(text(subscription.path("scheduled_change"), "action"))) {
+			return;
+		}
+		// ObjectNode + putNull: Map.of rejects null and the ObjectMapper may drop nulls.
+		com.fasterxml.jackson.databind.node.ObjectNode body = objectMapper.createObjectNode();
+		body.putNull("scheduled_change");
+		patch("/subscriptions/" + id, body);
 	}
 
 	/** Moves the next Paddle bill to {@code nextBilledAt} without a proration charge. */
@@ -472,6 +498,9 @@ public class RelayPaddleCheckoutService {
 	}
 
 	private String apiBase() {
+		if (apiBaseOverride != null && !apiBaseOverride.isBlank()) {
+			return apiBaseOverride.trim();
+		}
 		String env = paddleEnv == null ? "sandbox" : paddleEnv.trim().toLowerCase(Locale.ROOT);
 		return "production".equals(env) || "live".equals(env) ? LIVE_BASE : SANDBOX_BASE;
 	}

@@ -46,6 +46,7 @@ import com.expnai.relay.features.subscription.payment.RelayPaymentProvider;
 import com.expnai.relay.features.subscription.payment.RelayPaymentProviderFactory;
 import com.expnai.relay.features.subscription.payment.RelayPaddleCheckoutService;
 import com.expnai.relay.features.subscription.payment.RelayPaddleCheckoutService.PaddleAdjustment;
+import com.expnai.relay.features.subscription.payment.RelayPaddleSubscriptionResolver;
 import com.expnai.relay.features.subscription.service.RelayStripeCardCheckoutService;
 import com.expnai.relay.features.subscription.service.RelayStripeCardCheckoutService.PaidCheckoutPayload;
 import com.expnai.relay.features.subscription.service.RelaySubscriptionService;
@@ -337,6 +338,12 @@ public class RelaySubscriptionServiceImpl
 	@Transactional
 	public ApiResponse<RelaySubscriptionResponse> cancelAtPeriodEnd() {
 		RelaySubscription subscription = requireCurrentSubscription(currentUserId());
+		// Paddle first: if it throws, the DB flag stays untouched and the user sees the error.
+		for (String subscriptionId : RelayPaddleSubscriptionResolver.paddleSubscriptionIds(
+				paddleCheckoutService,
+				subscriptionRepository.findByUserIdOrderByCreatedAtDesc(currentUserId()))) {
+			paddleCheckoutService.cancelSubscriptionAtPeriodEnd(subscriptionId);
+		}
 		subscription.setCancelAtPeriodEnd(true);
 		RelaySubscription saved = subscriptionRepository.save(subscription);
 		return ApiResponse.ok("Subscription will cancel at period end", subscriptionMapper.toDto(saved));
@@ -348,6 +355,15 @@ public class RelaySubscriptionServiceImpl
 		RelaySubscription subscription = requireCurrentSubscription(currentUserId());
 		if (!subscription.isCancelAtPeriodEnd()) {
 			throw new BusinessRuleException("Subscription is not scheduled to cancel");
+		}
+		// Only the current plan is revived; older Paddle subscriptions stay as they are.
+		String reference = RelayPaddleSubscriptionResolver.paymentReference(subscription);
+		if ("PADDLE".equals(RelayPaddleSubscriptionResolver.paymentProvider(subscription, reference))) {
+			String subscriptionId = RelayPaddleSubscriptionResolver.paddleSubscriptionId(
+					paddleCheckoutService, reference);
+			if (subscriptionId != null) {
+				paddleCheckoutService.resumeScheduledCancellation(subscriptionId);
+			}
 		}
 		subscription.setCancelAtPeriodEnd(false);
 		RelaySubscription saved = subscriptionRepository.save(subscription);
