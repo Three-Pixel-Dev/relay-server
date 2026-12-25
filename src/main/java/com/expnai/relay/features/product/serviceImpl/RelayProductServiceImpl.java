@@ -6,10 +6,13 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
@@ -183,6 +186,13 @@ public class RelayProductServiceImpl implements RelayProductService {
 		boolean autoNamed = rawName.isEmpty();
 		String name = autoNamed ? "Untitled product" : rawName;
 
+		// Resolve the copy source before creating anything, so a foreign or missing
+		// product fails with the usual not-found error and nothing is persisted.
+		RelayProduct copyFrom = null;
+		if (request != null && request.getCopySourcesFromProductId() != null) {
+			copyFrom = requireOwnedProduct(request.getCopySourcesFromProductId());
+		}
+
 		RelayProduct product = new RelayProduct();
 		product.setUser(user);
 		product.setName(name);
@@ -206,6 +216,9 @@ public class RelayProductServiceImpl implements RelayProductService {
 					createdSources.add(savedSource);
 				}
 			}
+		}
+		if (copyFrom != null) {
+			createdSources.addAll(copySources(product, copyFrom, request.getCopySourceIds()));
 		}
 
 		int totalSources = createdSources.size() + pendingFiles;
@@ -1495,6 +1508,67 @@ public class RelayProductServiceImpl implements RelayProductService {
 		catch (Exception ex) {
 			throw new BusinessRuleException("We couldn't read this link");
 		}
+	}
+
+	private List<RelaySource> copySources(RelayProduct target, RelayProduct sourceProduct, List<String> copySourceIds) {
+		List<RelaySource> all = sourceRepository.findByProductIdOrderByCreatedAtAsc(sourceProduct.getId());
+		List<RelaySource> selected = new ArrayList<>();
+		if (copySourceIds == null) {
+			selected.addAll(all);
+		}
+		else {
+			Set<Long> wanted = new LinkedHashSet<>();
+			for (String rawId : copySourceIds) {
+				if (rawId == null || rawId.isBlank()) {
+					continue;
+				}
+				try {
+					wanted.add(Long.parseLong(rawId.trim()));
+				}
+				catch (NumberFormatException ex) {
+					throw new BusinessRuleException("Unknown source id: " + rawId);
+				}
+			}
+			for (RelaySource source : all) {
+				if (wanted.contains(source.getId())) {
+					selected.add(source);
+				}
+			}
+			Set<Long> found = selected.stream().map(RelaySource::getId).collect(Collectors.toSet());
+			for (Long id : wanted) {
+				if (!found.contains(id)) {
+					throw new BusinessRuleException("Unknown source id: " + id);
+				}
+			}
+		}
+		List<RelaySource> copied = new ArrayList<>();
+		List<String> copiedKeys = new ArrayList<>();
+		try {
+			for (RelaySource source : selected) {
+				RelaySource copy = new RelaySource();
+				copy.setProduct(target);
+				copy.setKind(source.getKind());
+				copy.setName(source.getName());
+				copy.setUrl(source.getUrl());
+				copy.setFileSize(source.getFileSize());
+				copy.setStatus(RelaySourceStatus.PENDING);
+				if (source.getKind() == RelaySourceKind.FILE) {
+					String key = fileStorageService.copyFile(target.getId(), source.getStorageKey(), source.getName());
+					copy.setStorageKey(key);
+					copiedKeys.add(key);
+				}
+				copied.add(sourceRepository.save(copy));
+			}
+		}
+		catch (RuntimeException ex) {
+			// The transaction rolls back the rows; remove the files already copied
+			// so a failed create leaves no orphans behind.
+			for (String key : copiedKeys) {
+				fileStorageService.deleteFile(key);
+			}
+			throw ex;
+		}
+		return copied;
 	}
 
 	private RelaySource createSourceEntity(RelayProduct product, RelaySourceInputDto dto) {

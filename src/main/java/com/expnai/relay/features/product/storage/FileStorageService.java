@@ -95,6 +95,45 @@ public class FileStorageService {
 		}
 	}
 
+	public String copyFile(Long productId, String sourceStorageKey, String filename) {
+		if (sourceStorageKey == null || sourceStorageKey.isBlank()) {
+			throw new BusinessRuleException("Source file \"" + displayName(sourceStorageKey, filename)
+					+ "\" is missing. Please upload it again.");
+		}
+		Path source = resolvePath(sourceStorageKey);
+		if (!Files.isRegularFile(source)) {
+			throw new BusinessRuleException("Source file \"" + displayName(sourceStorageKey, filename)
+					+ "\" is missing. Please upload it again.");
+		}
+		String safeName = sanitizeFilename(filename != null ? filename : "file");
+		String relativeKey = "products/" + productId + "/" + UUID.randomUUID() + "_" + safeName;
+		Path target = resolvePath(relativeKey);
+		try {
+			Files.createDirectories(target.getParent());
+			Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+			return relativeKey;
+		}
+		catch (IOException ex) {
+			try {
+				Files.deleteIfExists(target);
+			}
+			catch (IOException ignored) {
+			}
+			throw new BusinessRuleException("Failed to copy source file: " + safeName);
+		}
+	}
+
+	private String displayName(String storageKey, String filename) {
+		if (filename != null && !filename.isBlank()) {
+			return filename;
+		}
+		if (storageKey == null || storageKey.isBlank()) {
+			return "file";
+		}
+		int slash = storageKey.lastIndexOf('/');
+		return slash >= 0 ? storageKey.substring(slash + 1) : storageKey;
+	}
+
 	public String storeBytes(Long productId, String filename, byte[] bytes) {
 		if (bytes == null || bytes.length == 0) {
 			throw new BusinessRuleException("Export file content is empty.");
