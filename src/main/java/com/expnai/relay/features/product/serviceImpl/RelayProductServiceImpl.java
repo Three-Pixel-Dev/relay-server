@@ -11,7 +11,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
@@ -67,7 +66,6 @@ import com.expnai.relay.features.ai.BrandingLlmService;
 import com.expnai.relay.features.ai.ListingLlmService;
 import com.expnai.relay.features.ai.RelayAiCredentialService;
 import com.expnai.relay.features.auth.security.RelayUserPrincipal;
-import com.expnai.relay.features.distribute.seo.SeoSearchInterestWorker;
 import com.expnai.relay.features.product.dto.request.RelayAddSectionRequest;
 import com.expnai.relay.features.product.dto.request.RelayAddSourcesRequest;
 import com.expnai.relay.features.product.dto.request.RelayCreateProductRequest;
@@ -143,9 +141,6 @@ public class RelayProductServiceImpl implements RelayProductService {
 	private final ProductSseHub productSseHub;
 	private final ObjectMapper objectMapper;
 
-	@Autowired(required = false)
-	private SeoSearchInterestWorker seoSearchInterestWorker;
-
 	@Override
 	@Transactional(readOnly = true)
 	public ApiResponse<List<RelayProductResponse>> listProducts() {
@@ -161,9 +156,7 @@ public class RelayProductServiceImpl implements RelayProductService {
 	@Transactional(readOnly = true)
 	public ApiResponse<RelayProductResponse> getProduct(Long productId) {
 		RelayProduct product = requireOwnedProduct(productId);
-		RelayProductResponse body = toResponse(product);
-		scheduleSeoTrendsRefresh(product.getId());
-		return ApiResponse.ok("OK", body);
+		return ApiResponse.ok("OK", toResponse(product));
 	}
 
 	@Override
@@ -1555,24 +1548,6 @@ public class RelayProductServiceImpl implements RelayProductService {
 		}
 		catch (BusinessRuleException ignored) {
 			return "";
-		}
-	}
-
-	private void scheduleSeoTrendsRefresh(Long productId) {
-		if (seoSearchInterestWorker == null || productId == null) {
-			return;
-		}
-		Runnable action = () -> seoSearchInterestWorker.refreshIfStale(productId);
-		if (TransactionSynchronizationManager.isSynchronizationActive()) {
-			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-				@Override
-				public void afterCommit() {
-					action.run();
-				}
-			});
-		}
-		else {
-			action.run();
 		}
 	}
 

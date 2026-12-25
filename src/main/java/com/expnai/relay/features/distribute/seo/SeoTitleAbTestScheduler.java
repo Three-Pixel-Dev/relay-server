@@ -1,8 +1,5 @@
 package com.expnai.relay.features.distribute.seo;
 
-import java.util.HashSet;
-import java.util.Set;
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -26,17 +23,13 @@ public class SeoTitleAbTestScheduler {
 
 	private final SeoTitleAbTestService titleAbTestService;
 	private final DistributeSeoProperties properties;
-	private final SeoSearchInterestWorker searchInterestWorker;
 
 	@Scheduled(fixedDelayString = "${relay.distribute.seo.title-test-poll-ms:30000}")
 	public void tick() {
 		if (!properties.isSchedulingEnabled()) {
 			return;
 		}
-		Set<Long> changed = new HashSet<>();
-		int progressed = titleAbTestService.processDue(changed);
-		// Title B just went live: look its interest up now, not on the next page view.
-		changed.forEach(searchInterestWorker::refreshIfStale);
+		int progressed = titleAbTestService.processDue();
 		if (progressed > 0) {
 			log.info("SEO title A/B progressed {} channel(s)", progressed);
 		}
