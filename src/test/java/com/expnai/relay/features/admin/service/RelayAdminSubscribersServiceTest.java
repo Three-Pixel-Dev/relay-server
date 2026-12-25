@@ -198,6 +198,44 @@ class RelayAdminSubscribersServiceTest {
 	}
 
 	@Test
+	void extendMessageShowsNewEndDateForPaddlePlan() {
+		RelaySubscription paid = givenBuyerWith("txn_01h");
+		paid.setCurrentPeriodEnd(Instant.parse("2099-01-01T00:00:00.123456Z"));
+		when(paddle.subscriptionIdFor("txn_01h")).thenReturn("sub_01abc");
+
+		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("extend", 30, null));
+
+		verify(paddle).postponeNextBill("sub_01abc", Instant.parse("2099-01-31T00:00:00Z"));
+		assertTrue(outcome.message().contains("Access extended by 30 days. New end date: 31 Jan 2099."));
+		assertTrue(outcome.message().contains("Paddle next bill moved to 31 Jan 2099."));
+	}
+
+	@Test
+	void extendMessageShowsNewEndDateForNonPaddlePlan() {
+		RelaySubscription free = givenBuyerWith(null);
+		free.setPaymentProvider("FREE");
+		free.setCurrentPeriodEnd(Instant.parse("2099-01-01T00:00:00Z"));
+
+		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("extend", 30, null));
+
+		verify(paddle, never()).postponeNextBill(any(), any());
+		assertTrue(outcome.message().contains("Access extended by 30 days. New end date: 31 Jan 2099."));
+	}
+
+	@Test
+	void extendMessageUsesBangkokDateWhenInstantCrossesMidnight() {
+		// 2099-01-31T17:30:00Z is 2099-02-01 00:30 in Asia/Bangkok, so the
+		// formatted date must be 1 Feb 2099, not 31 Jan 2099.
+		RelaySubscription free = givenBuyerWith(null);
+		free.setPaymentProvider("FREE");
+		free.setCurrentPeriodEnd(Instant.parse("2099-01-01T17:30:00Z"));
+
+		var outcome = service.apply(1L, new RelayAdminSubscriberActionRequest("extend", 30, null));
+
+		assertTrue(outcome.message().contains("New end date: 1 Feb 2099."));
+	}
+
+	@Test
 	void refundTakesTheLatestChargeAndStopsRenewal() {
 		givenBuyerWith("txn_01h");
 		when(paddle.subscriptionIdFor("txn_01h")).thenReturn("sub_01abc");

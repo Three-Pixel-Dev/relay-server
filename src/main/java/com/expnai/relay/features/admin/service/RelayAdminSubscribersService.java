@@ -4,10 +4,11 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -39,6 +40,7 @@ import com.expnai.relay.features.admin.dto.RelayAdminSubscribersResponse.Summary
 import com.expnai.relay.features.admin.dto.RelayAdminSubscriptionHistoryItem;
 import com.expnai.relay.features.subscription.payment.RelayPaddleCheckoutService;
 import com.expnai.relay.features.subscription.payment.RelayPaddleCheckoutService.PaddleAdjustment;
+import com.expnai.relay.features.subscription.payment.RelayPaddleSubscriptionResolver;
 
 @Service
 public class RelayAdminSubscribersService {
@@ -46,6 +48,10 @@ public class RelayAdminSubscribersService {
 	private static final Logger log = LoggerFactory.getLogger(RelayAdminSubscribersService.class);
 	private static final int MAX_PAGE_SIZE = 100;
 	private static final int MAX_EXTEND_DAYS = 3650;
+	/** Billing dates are shown in Bangkok time, matching the web app. */
+	private static final DateTimeFormatter EXTEND_DATE_FORMAT = DateTimeFormatter.ofPattern("d MMM uuuu")
+			.withLocale(Locale.ENGLISH)
+			.withZone(ZoneId.of("Asia/Bangkok"));
 
 	private final RelaySubscriptionRepository subscriptionRepository;
 	private final RelayUserRepository userRepository;
@@ -109,10 +115,10 @@ public class RelayAdminSubscribersService {
 	@Transactional
 	public void fillMissingPaddleAmounts() {
 		for (RelaySubscription sub : subscriptionRepository.findTop50ByAmountUsdIsNullOrderByCreatedAtDesc()) {
-			String reference = paymentReference(sub);
+			String reference = RelayPaddleSubscriptionResolver.paymentReference(sub);
 			// Only transaction ids can be saved without counting a payment twice.
 			if (reference != null && reference.startsWith("txn_")) {
-				actualPaid(sub, paymentProvider(sub, reference), reference);
+				actualPaid(sub, RelayPaddleSubscriptionResolver.paymentProvider(sub, reference), reference);
 			}
 		}
 	}
@@ -166,7 +172,7 @@ public class RelayAdminSubscribersService {
 	 */
 	private int scheduleCancelAtPeriodEndOnPaddle(List<RelaySubscription> history) {
 		int scheduled = 0;
-		for (String subscriptionId : paddleSubscriptionIds(history)) {
+		for (String subscriptionId : RelayPaddleSubscriptionResolver.paddleSubscriptionIds(paddleCheckoutService, history)) {
 			if (!paddleCheckoutService.isSubscriptionCanceled(subscriptionId)) {
 				paddleCheckoutService.cancelSubscriptionAtPeriodEnd(subscriptionId);
 				scheduled++;
@@ -207,27 +213,13 @@ public class RelayAdminSubscribersService {
 	 */
 	private int cancelAllOnPaddle(List<RelaySubscription> history) {
 		int stopped = 0;
-		for (String subscriptionId : paddleSubscriptionIds(history)) {
+		for (String subscriptionId : RelayPaddleSubscriptionResolver.paddleSubscriptionIds(paddleCheckoutService, history)) {
 			if (!paddleCheckoutService.isSubscriptionCanceled(subscriptionId)) {
 				paddleCheckoutService.cancelSubscription(subscriptionId);
 				stopped++;
 			}
 		}
 		return stopped;
-	}
-
-	private Set<String> paddleSubscriptionIds(List<RelaySubscription> history) {
-		Set<String> subscriptionIds = new LinkedHashSet<>();
-		for (RelaySubscription sub : history) {
-			String reference = paymentReference(sub);
-			if ("PADDLE".equals(paymentProvider(sub, reference))) {
-				String subscriptionId = paddleSubscriptionId(reference);
-				if (subscriptionId != null) {
-					subscriptionIds.add(subscriptionId);
-				}
-			}
-		}
-		return subscriptionIds;
 	}
 
 	/** Ends any plan that still gives access in RelayGuy and returns how many. */
@@ -272,7 +264,11 @@ public class RelayAdminSubscribersService {
 		latest.setCancelAtPeriodEnd(false);
 		latest.setCanceledAt(null);
 		subscriptionRepository.save(latest);
-		return "Access extended by " + days + " days." + paddleNote;
+		return "Access extended by " + days + " days. New end date: " + formatExtendDate(nextEnd) + "." + paddleNote;
+	}
+
+	private static String formatExtendDate(Instant instant) {
+		return EXTEND_DATE_FORMAT.format(instant);
 	}
 
 	private String refund(RelayUser user) {
@@ -290,14 +286,14 @@ public class RelayAdminSubscribersService {
 		if (latest.getRefundRequestedAt() != null) {
 			return "A refund is already requested. It stays Refund requested until Paddle approves it.";
 		}
-		String reference = paymentReference(latest);
-		String provider = paymentProvider(latest, reference);
+		String reference = RelayPaddleSubscriptionResolver.paymentReference(latest);
+		String provider = RelayPaddleSubscriptionResolver.paymentProvider(latest, reference);
 		Instant now = Instant.now();
 		String message = "Refund recorded in RelayGuy.";
 		if ("PADDLE".equals(provider)) {
-			String subscriptionId = paddleSubscriptionId(reference);
+			String subscriptionId = RelayPaddleSubscriptionResolver.paddleSubscriptionId(paddleCheckoutService, reference);
 			// A renewed subscription's latest charge is newer than the stored reference.
-			String transactionId = paddleTransactionId(subscriptionId != null ? subscriptionId : reference);
+			String transactionId = RelayPaddleSubscriptionResolver.paddleTransactionId(paddleCheckoutService, subscriptionId != null ? subscriptionId : reference);
 			if (!StringUtils.hasText(transactionId)) {
 				throw new BusinessRuleException(
 						"Paddle has no completed transaction to refund for " + reference + ".");
@@ -344,7 +340,7 @@ public class RelayAdminSubscribersService {
 	}
 
 	private static boolean needsPaddleRefundSync(RelaySubscription sub) {
-		if (sub == null || !"PADDLE".equals(paymentProvider(sub, paymentReference(sub)))) {
+		if (sub == null || !"PADDLE".equals(RelayPaddleSubscriptionResolver.paymentProvider(sub, RelayPaddleSubscriptionResolver.paymentReference(sub)))) {
 			return false;
 		}
 		boolean waiting = sub.getRefundRequestedAt() != null && sub.getRefundedAt() == null
@@ -400,7 +396,7 @@ public class RelayAdminSubscribersService {
 		if (StringUtils.hasText(sub.getRefundAdjustmentId())) {
 			return paddleCheckoutService.getAdjustment(sub.getRefundAdjustmentId());
 		}
-		String transactionId = paddleTransactionId(paymentReference(sub));
+		String transactionId = RelayPaddleSubscriptionResolver.paddleTransactionId(paddleCheckoutService, RelayPaddleSubscriptionResolver.paymentReference(sub));
 		if (!StringUtils.hasText(transactionId)) {
 			return null;
 		}
@@ -465,7 +461,7 @@ public class RelayAdminSubscribersService {
 		if (StringUtils.hasText(adjustment.id()) && adjustment.id().equals(sub.getRefundAdjustmentId())) {
 			return true;
 		}
-		String reference = paymentReference(sub);
+		String reference = RelayPaddleSubscriptionResolver.paymentReference(sub);
 		if (!StringUtils.hasText(reference)) {
 			return false;
 		}
@@ -489,11 +485,11 @@ public class RelayAdminSubscribersService {
 	}
 
 	private String cancelOnPaddle(RelaySubscription sub) {
-		String reference = paymentReference(sub);
-		if (!"PADDLE".equals(paymentProvider(sub, reference))) {
+		String reference = RelayPaddleSubscriptionResolver.paymentReference(sub);
+		if (!"PADDLE".equals(RelayPaddleSubscriptionResolver.paymentProvider(sub, reference))) {
 			return "";
 		}
-		String subscriptionId = paddleSubscriptionId(reference);
+		String subscriptionId = RelayPaddleSubscriptionResolver.paddleSubscriptionId(paddleCheckoutService, reference);
 		if (subscriptionId == null || paddleCheckoutService.isSubscriptionCanceled(subscriptionId)) {
 			return "";
 		}
@@ -502,11 +498,11 @@ public class RelayAdminSubscribersService {
 	}
 
 	private String extendOnPaddle(RelaySubscription sub, Instant nextEnd) {
-		String reference = paymentReference(sub);
-		if (!"PADDLE".equals(paymentProvider(sub, reference))) {
+		String reference = RelayPaddleSubscriptionResolver.paymentReference(sub);
+		if (!"PADDLE".equals(RelayPaddleSubscriptionResolver.paymentProvider(sub, reference))) {
 			return "";
 		}
-		String subscriptionId = paddleSubscriptionId(reference);
+		String subscriptionId = RelayPaddleSubscriptionResolver.paddleSubscriptionId(paddleCheckoutService, reference);
 		if (subscriptionId == null) {
 			return " RelayGuy access is longer. Paddle has no subscription for this payment, so there is no renewal date to move.";
 		}
@@ -515,35 +511,7 @@ public class RelayAdminSubscribersService {
 		}
 		Instant nextBill = nextEnd.truncatedTo(ChronoUnit.SECONDS);
 		paddleCheckoutService.postponeNextBill(subscriptionId, nextBill);
-		return " Paddle next bill moved to " + nextBill + ".";
-	}
-
-	/** Checkouts are stored by transaction id, so the subscription id comes from Paddle. */
-	private String paddleSubscriptionId(String reference) {
-		if (isPaddleSubscription(reference)) {
-			return reference;
-		}
-		if (reference != null && reference.startsWith("txn_")) {
-			return paddleCheckoutService.subscriptionIdFor(reference);
-		}
-		return null;
-	}
-
-	private String paddleTransactionId(String reference) {
-		if (!StringUtils.hasText(reference)) {
-			return null;
-		}
-		if (reference.startsWith("txn_")) {
-			return reference;
-		}
-		if (isPaddleSubscription(reference)) {
-			return paddleCheckoutService.latestTransactionId(reference);
-		}
-		return null;
-	}
-
-	private static boolean isPaddleSubscription(String reference) {
-		return reference != null && reference.startsWith("sub_01");
+		return " Paddle next bill moved to " + formatExtendDate(nextBill) + ".";
 	}
 
 	private String freeAccess(RelayUser user, String planRaw) {
@@ -685,8 +653,8 @@ public class RelayAdminSubscribersService {
 		if (sub == null) {
 			return new Money(null, "none", null, null);
 		}
-		String reference = paymentReference(sub);
-		String provider = paymentProvider(sub, reference);
+		String reference = RelayPaddleSubscriptionResolver.paymentReference(sub);
+		String provider = RelayPaddleSubscriptionResolver.paymentProvider(sub, reference);
 		if ("FREE".equals(provider)) {
 			return new Money(formatMoney(sub.getAmountUsd() != null ? sub.getAmountUsd() : BigDecimal.ZERO), "free", provider, reference);
 		}
@@ -704,7 +672,7 @@ public class RelayAdminSubscribersService {
 		if (!"PADDLE".equals(provider)) {
 			return null;
 		}
-		String transactionId = paddleTransactionId(reference);
+		String transactionId = RelayPaddleSubscriptionResolver.paddleTransactionId(paddleCheckoutService, reference);
 		if (!StringUtils.hasText(transactionId)) {
 			return null;
 		}
@@ -718,41 +686,10 @@ public class RelayAdminSubscribersService {
 
 	/** Older purchases were stored twice: once by transaction id, once by subscription id. */
 	private RelaySubscription twin(RelaySubscription sub, String transactionId) {
-		if (transactionId.equals(paymentReference(sub))) {
+		if (transactionId.equals(RelayPaddleSubscriptionResolver.paymentReference(sub))) {
 			return null;
 		}
 		return subscriptionRepository.findFirstByStripeSubscriptionId(transactionId).orElse(null);
-	}
-
-	private static String paymentReference(RelaySubscription sub) {
-		if (StringUtils.hasText(sub.getPaymentReference())) {
-			return sub.getPaymentReference().trim();
-		}
-		return StringUtils.hasText(sub.getStripeSubscriptionId()) ? sub.getStripeSubscriptionId().trim() : null;
-	}
-
-	private static String paymentProvider(RelaySubscription sub, String reference) {
-		String stored = StringUtils.hasText(sub.getPaymentProvider())
-				? sub.getPaymentProvider().trim().toUpperCase(Locale.ROOT)
-				: null;
-		String inferred = providerFromReference(reference);
-		if ("PADDLE".equals(inferred) && (stored == null || "STRIPE".equals(stored))) {
-			return "PADDLE";
-		}
-		return stored != null ? stored : inferred;
-	}
-
-	private static String providerFromReference(String reference) {
-		if (reference == null) {
-			return null;
-		}
-		if (reference.startsWith("txn_") || reference.startsWith("ctm_") || reference.startsWith("sub_01")) {
-			return "PADDLE";
-		}
-		if (reference.startsWith("cs_") || reference.startsWith("sub_")) {
-			return "STRIPE";
-		}
-		return null;
 	}
 
 	private static String formatMoney(BigDecimal amount) {
