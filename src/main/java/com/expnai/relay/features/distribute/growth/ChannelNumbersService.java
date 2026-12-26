@@ -41,8 +41,7 @@ public class ChannelNumbersService {
 		return switch (type) {
 			case "seo" -> seo(productId, settings);
 			case "pinterest" -> of("Impressions", count(stats.get("impressions")),
-					"Clicks", count(stats.get("clicks")), "Saves", count(stats.get("saves")),
-					"Sales", sales(productId, type));
+					"Clicks", count(stats.get("clicks")), "Saves", count(stats.get("saves")));
 			case "leads" -> of("Visitors", views(productId, type),
 					"Subscribers", String.valueOf(
 							subscribers.countByProductIdAndConfirmedAtIsNotNullAndUnsubscribedAtIsNull(productId)),
@@ -167,8 +166,7 @@ public class ChannelNumbersService {
 		double spend = micros / 1_000_000d;
 		return of("Spend", String.format(Locale.ROOT, "$%.2f", spend),
 				"Leads", String.valueOf(leads),
-				"Cost / lead", leads > 0 ? String.format(Locale.ROOT, "$%.2f", spend / leads) : UNKNOWN,
-				"Sales", sales(productId, "paid"));
+				"Cost / lead", leads > 0 ? String.format(Locale.ROOT, "$%.2f", spend / leads) : UNKNOWN);
 	}
 
 	private String views(Long productId, String type) {
