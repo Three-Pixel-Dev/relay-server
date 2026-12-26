@@ -48,7 +48,7 @@ Schema is managed with `spring.jpa.hibernate.ddl-auto=update`.
 
 ## Gmail integration
 
-Multi-account Gmail via Google OAuth 2.0 and the Gmail API. No Google Cloud Pub/Sub or Cloud KMS is used; mailboxes are synced by a Spring `@Scheduled` job using the Gmail History API, and tokens are encrypted in-app with AES-256-GCM.
+Multi-account Gmail via Google OAuth 2.0 and the Gmail API. No Google Cloud Pub/Sub or Cloud KMS is used; mailboxes are synced by a Quartz job using the Gmail History API, and tokens are encrypted in-app with AES-256-GCM.
 
 | Variable | Purpose |
 |----------|---------|
@@ -58,8 +58,8 @@ Multi-account Gmail via Google OAuth 2.0 and the Gmail API. No Google Cloud Pub/
 | `GMAIL_OAUTH_CLIENT_ID` / `GMAIL_OAUTH_CLIENT_SECRET` / `GMAIL_OAUTH_REDIRECT_URI` | Google OAuth web client |
 | `GMAIL_FRONTEND_REDIRECT_BASE` | Where the OAuth callback redirects the browser |
 | `GMAIL_SCHEDULING_ENABLED` | Enable History sync + follow-up schedulers (default `true`) |
-| `GMAIL_SYNC_INTERVAL_MS` | History sync interval (default `60000`) |
-| `GMAIL_FOLLOWUP_INTERVAL_MS` | Follow-up send poll interval (default `60000`) |
+| `RELAY_JOBS_ENABLED` | `false` stops every background job on this server (default `true`). Times are in `relay_scheduled_job` and change through `/api/admin/jobs` |
+| `RELAY_JOBS_TIMEZONE` | Timezone the job times are read in (default `Asia/Bangkok`) |
 | `GMAIL_SYNC_LEASE_SECONDS` | Per-mailbox DB lease so instances never sync the same mailbox concurrently |
 
 Endpoints: `GET /api/gmail/mailboxes`, `GET /api/gmail/mailboxes/{id}`, `POST /api/gmail/oauth/start`, `GET /api/gmail/oauth/callback`, `POST /api/gmail/oauth/complete`, `DELETE /api/gmail/mailboxes/{id}`.

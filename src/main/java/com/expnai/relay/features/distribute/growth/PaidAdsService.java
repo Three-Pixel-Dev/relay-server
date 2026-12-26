@@ -11,7 +11,6 @@ import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -131,8 +130,6 @@ public class PaidAdsService {
 	}
 
 	/** Reads spend every half hour and pauses at the cap, or when the channel is off. */
-	@Scheduled(fixedDelayString = "${relay.distribute.paid-poll-ms:1800000}",
-			initialDelayString = "${relay.distribute.paid-delay-ms:300000}")
 	@Transactional
 	public void checkSpend() {
 		for (RelayChannel channel : channels.findByChannelTypeIgnoreCaseAndEnabledTrue("paid")) {

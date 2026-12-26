@@ -18,9 +18,6 @@ public class DistributeSeoProperties {
 	/** How long the two titles compete before a winner is chosen. */
 	private Duration titleTestWindow = Duration.ofDays(14);
 
-	/** How often the scheduler checks for mid-window switch / end. */
-	private long titleTestPollMs = 30_000L;
-
 	private boolean schedulingEnabled = true;
 
 	public Duration getTitleTestWindow() {
@@ -31,14 +28,6 @@ public class DistributeSeoProperties {
 		this.titleTestWindow = titleTestWindow != null && !titleTestWindow.isNegative() && !titleTestWindow.isZero()
 				? titleTestWindow
 				: Duration.ofDays(14);
-	}
-
-	public long getTitleTestPollMs() {
-		return titleTestPollMs;
-	}
-
-	public void setTitleTestPollMs(long titleTestPollMs) {
-		this.titleTestPollMs = Math.max(5_000L, titleTestPollMs);
 	}
 
 	public boolean isSchedulingEnabled() {

@@ -30,7 +30,6 @@ import javax.imageio.ImageIO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import com.expnai.relay.common.exception.BusinessRuleException;
@@ -169,7 +168,6 @@ public class LocalCinematicRenderer implements CinematicRenderer {
 	}
 
 	/** Periodic sweeper removing any orphaned render work directories older than 2 hours. */
-	@Scheduled(fixedDelay = 3_600_000L)
 	public void cleanupStaleWorkDirs() {
 		Path root = resolveWorkRoot();
 		if (!Files.exists(root) || !Files.isDirectory(root)) {

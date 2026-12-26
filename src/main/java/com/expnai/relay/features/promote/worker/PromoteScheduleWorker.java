@@ -10,7 +10,6 @@ import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -111,7 +110,6 @@ public class PromoteScheduleWorker {
 				threadMessageRepository, tokenStore, publishClient, objectMapper, transactionTemplate, null);
 	}
 
-	@Scheduled(fixedDelayString = "${relay.reach.schedule-poll-ms:60000}")
 	public void tick() {
 		List<RelayPromoAsset> due = promoAssetRepository.findDueScheduledPosts(
 				RelayPromoAssetStatus.SCHEDULED, Instant.now());

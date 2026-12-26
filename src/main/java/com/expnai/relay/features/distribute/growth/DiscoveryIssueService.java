@@ -5,7 +5,6 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.List;
 
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -58,7 +57,6 @@ public class DiscoveryIssueService implements DistributeJobHandler {
 						links.tracked(channel.getId(), product.getId(), "relay"));
 	}
 
-	@Scheduled(fixedDelayString = "${relay.distribute.discovery-poll-ms:3600000}")
 	@Transactional
 	public void queueIssue() {
 		ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);

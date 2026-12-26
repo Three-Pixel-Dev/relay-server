@@ -14,7 +14,6 @@ import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -310,8 +309,6 @@ public class PinScheduleService implements DistributeJobHandler {
 	}
 
 	/** Reads impressions, clicks and saves for posted pins into the channel. */
-	@Scheduled(fixedDelayString = "${relay.distribute.pin-stats-poll-ms:21600000}",
-			initialDelayString = "${relay.distribute.pin-stats-delay-ms:600000}")
 	@Transactional
 	public void refreshStats() {
 		for (RelayChannel channel : channels.findByChannelTypeIgnoreCaseAndEnabledTrue("pinterest")) {

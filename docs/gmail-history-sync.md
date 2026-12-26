@@ -4,7 +4,7 @@ Relay does **not** use Gmail Watch or Google Cloud Pub/Sub.
 
 ## Design
 
-- Spring `@Scheduled` job every `relay.gmail.sync-interval-ms` (default **60_000** ms).
+- Quartz job `gmail-sync`, every minute. Change it with `PUT /api/admin/jobs/gmail-sync`.
 - Toggle with `relay.gmail.scheduling-enabled` / `GMAIL_SCHEDULING_ENABLED` (default **true**).
 - Each connected `relay_gmail_mailbox` syncs independently.
 - Per-mailbox lease (`sync_lease_owner` / `sync_lease_until`) prevents overlapping jobs across instances.

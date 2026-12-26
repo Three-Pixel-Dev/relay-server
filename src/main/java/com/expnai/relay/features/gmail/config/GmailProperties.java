@@ -22,14 +22,8 @@ public class GmailProperties {
 	/** Frontend base URL for OAuth browser redirect after callback. */
 	private String frontendRedirectBase = "http://localhost:5173";
 
-	/** When false, History sync and follow-up schedulers are not registered. */
+	/** When false, the History sync and follow-up jobs are not registered. */
 	private boolean schedulingEnabled = true;
-
-	/** Default sync interval in milliseconds (scheduler fixedDelay). */
-	private long syncIntervalMs = 60_000L;
-
-	/** Follow-up send poll interval in milliseconds. */
-	private long followupIntervalMs = 60_000L;
 
 	/** Sync lease duration so another instance can take over if a worker dies. */
 	private long syncLeaseSeconds = 90L;
