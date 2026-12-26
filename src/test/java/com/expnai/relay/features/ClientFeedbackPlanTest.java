@@ -14,7 +14,7 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 
-import com.expnai.relay.common.security.TokenEncryptionService;
+import com.expnai.relay.common.security.CredentialEncryptionService;
 import com.expnai.relay.domain.entity.RelayListing;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayServiceConnection;
@@ -317,7 +317,7 @@ class ClientFeedbackPlanTest {
 	void whopRouteBackfillFallsBackToRedirectUrlWhenProductIdLookupFails() throws Exception {
 		RelayWhopProductRepository whopRepo = mock(RelayWhopProductRepository.class);
 		RelayServiceConnectionRepository connRepo = mock(RelayServiceConnectionRepository.class);
-		TokenEncryptionService crypto = mock(TokenEncryptionService.class);
+		CredentialEncryptionService crypto = mock(CredentialEncryptionService.class);
 		WhopApiClient api = mock(WhopApiClient.class);
 		PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
 
@@ -343,7 +343,7 @@ class ClientFeedbackPlanTest {
 		RelayWhopCommerceReader reader = new RelayWhopCommerceReader(
 				whopRepo, mock(RelayListingRepository.class), mock(RelayOrderRepository.class));
 		ReflectionTestUtils.setField(reader, "connectionRepository", connRepo);
-		ReflectionTestUtils.setField(reader, "tokenEncryptionService", crypto);
+		ReflectionTestUtils.setField(reader, "credentialEncryptionService", crypto);
 		ReflectionTestUtils.setField(reader, "whopApiClient", api);
 		ReflectionTestUtils.setField(reader, "transactionTemplate", new TransactionTemplate(txManager));
 		ReflectionTestUtils.setField(reader, "publicApiUrl", "https://api.example.com/");
@@ -403,7 +403,7 @@ class ClientFeedbackPlanTest {
 		RelayListingRepository listingRepo = mock(RelayListingRepository.class);
 		RelayOrderRepository orderRepo = mock(RelayOrderRepository.class);
 		RelayServiceConnectionRepository connRepo = mock(RelayServiceConnectionRepository.class);
-		TokenEncryptionService crypto = mock(TokenEncryptionService.class);
+		CredentialEncryptionService crypto = mock(CredentialEncryptionService.class);
 		WhopApiClient api = mock(WhopApiClient.class);
 		PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
 
@@ -446,7 +446,7 @@ class ClientFeedbackPlanTest {
 
 		RelayWhopCommerceReader reader = new RelayWhopCommerceReader(whopRepo, listingRepo, orderRepo);
 		ReflectionTestUtils.setField(reader, "connectionRepository", connRepo);
-		ReflectionTestUtils.setField(reader, "tokenEncryptionService", crypto);
+		ReflectionTestUtils.setField(reader, "credentialEncryptionService", crypto);
 		ReflectionTestUtils.setField(reader, "whopApiClient", api);
 		ReflectionTestUtils.setField(reader, "transactionTemplate", new TransactionTemplate(txManager));
 		ReflectionTestUtils.setField(reader, "backgroundExecutor", (java.util.concurrent.Executor) r -> r.run());
@@ -464,7 +464,7 @@ class ClientFeedbackPlanTest {
 		RelayListingRepository listingRepo = mock(RelayListingRepository.class);
 		RelayOrderRepository orderRepo = mock(RelayOrderRepository.class);
 		RelayServiceConnectionRepository connRepo = mock(RelayServiceConnectionRepository.class);
-		TokenEncryptionService crypto = mock(TokenEncryptionService.class);
+		CredentialEncryptionService crypto = mock(CredentialEncryptionService.class);
 		WhopApiClient api = mock(WhopApiClient.class);
 		PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
 
@@ -499,7 +499,7 @@ class ClientFeedbackPlanTest {
 
 		RelayWhopCommerceReader reader = new RelayWhopCommerceReader(whopRepo, listingRepo, orderRepo);
 		ReflectionTestUtils.setField(reader, "connectionRepository", connRepo);
-		ReflectionTestUtils.setField(reader, "tokenEncryptionService", crypto);
+		ReflectionTestUtils.setField(reader, "credentialEncryptionService", crypto);
 		ReflectionTestUtils.setField(reader, "whopApiClient", api);
 		ReflectionTestUtils.setField(reader, "transactionTemplate", new TransactionTemplate(txManager));
 		ReflectionTestUtils.setField(reader, "backgroundExecutor", (java.util.concurrent.Executor) r -> r.run());

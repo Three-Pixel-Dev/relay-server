@@ -22,7 +22,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import com.expnai.relay.common.security.TokenEncryptionService;
+import com.expnai.relay.common.security.CredentialEncryptionService;
 import com.expnai.relay.domain.entity.RelayListing;
 import com.expnai.relay.domain.entity.RelayOrder;
 import com.expnai.relay.domain.entity.RelayServiceConnection;
@@ -62,7 +62,7 @@ public class RelayWhopCommerceReader {
 	private RelayServiceConnectionRepository connectionRepository;
 
 	@Autowired(required = false)
-	private TokenEncryptionService tokenEncryptionService;
+	private CredentialEncryptionService credentialEncryptionService;
 
 	@Autowired(required = false)
 	private WhopApiClient whopApiClient;
@@ -220,7 +220,7 @@ public class RelayWhopCommerceReader {
 	}
 
 	private void scheduleRouteBackfill(Long whopId) {
-		if (whopId == null || whopApiClient == null || connectionRepository == null || tokenEncryptionService == null
+		if (whopId == null || whopApiClient == null || connectionRepository == null || credentialEncryptionService == null
 				|| transactionTemplate == null || backgroundExecutor == null) {
 			return;
 		}
@@ -288,7 +288,7 @@ public class RelayWhopCommerceReader {
 			return;
 		}
 		try {
-			String apiKey = tokenEncryptionService.decrypt(input.encryptedCredential());
+			String apiKey = credentialEncryptionService.decrypt(input.encryptedCredential());
 			Optional<WhopProduct> found = Optional.empty();
 			if (input.externalProductId() != null && !input.externalProductId().isBlank()) {
 				try {

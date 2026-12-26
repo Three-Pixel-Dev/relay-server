@@ -16,7 +16,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import com.expnai.relay.common.security.TokenEncryptionService;
+import com.expnai.relay.common.security.CredentialEncryptionService;
 import com.expnai.relay.domain.entity.RelayOrder;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayServiceConnection;
@@ -45,7 +45,7 @@ public class RelayWhopNetBackfill {
 
 	private final RelayOrderRepository orderRepository;
 	private final RelayServiceConnectionRepository connectionRepository;
-	private final TokenEncryptionService tokenEncryptionService;
+	private final CredentialEncryptionService credentialEncryptionService;
 	private final WhopApiClient whopApiClient;
 	private final PlatformTransactionManager transactionManager;
 
@@ -155,7 +155,7 @@ public class RelayWhopNetBackfill {
 			cache.put(userId, "");
 			return null;
 		}
-		String apiKey = tokenEncryptionService.decrypt(connection.getEncryptedCredential());
+		String apiKey = credentialEncryptionService.decrypt(connection.getEncryptedCredential());
 		cache.put(userId, apiKey == null ? "" : apiKey);
 		return apiKey == null || apiKey.isBlank() ? null : apiKey;
 	}
