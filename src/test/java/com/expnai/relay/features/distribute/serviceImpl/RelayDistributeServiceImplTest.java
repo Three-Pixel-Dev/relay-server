@@ -26,6 +26,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.context.SecurityContextHolder;
 
 import com.expnai.relay.common.exception.BusinessRuleException;
+import com.expnai.relay.common.exception.ResourceNotFoundException;
 import com.expnai.relay.common.security.CredentialEncryptionService;
 import com.expnai.relay.common.web.ApiResponse;
 import com.expnai.relay.domain.entity.RelayBatch;
@@ -105,7 +106,8 @@ class RelayDistributeServiceImplTest {
 				mock(com.expnai.relay.features.distribute.remote.DistributeRemoteStopService.class),
 				new ObjectMapper(),
 				subscriptions,
-				mock(com.expnai.relay.features.distribute.growth.WeekPlanService.class));
+				mock(com.expnai.relay.features.distribute.growth.WeekPlanService.class),
+				mock(com.expnai.relay.features.distribute.growth.PinScheduleService.class));
 		when(subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(eq(7L), any()))
 				.thenReturn(Optional.of(new com.expnai.relay.domain.entity.RelaySubscription()));
 
@@ -288,5 +290,15 @@ class RelayDistributeServiceImplTest {
 		assertTrue(ex.getMessage().toLowerCase().contains("pinterest")
 				|| ex.getMessage().toLowerCase().contains("connect"));
 	}
+
+	@Test
+	void pinsRefusesAnotherUsersProduct() {
+		when(products.findByIdAndUserId(5L, 7L)).thenReturn(Optional.empty());
+
+		ResourceNotFoundException ex = assertThrows(ResourceNotFoundException.class, () -> service.pins(5L));
+
+		assertEquals("Product not found", ex.getMessage());
+	}
+
 
 }

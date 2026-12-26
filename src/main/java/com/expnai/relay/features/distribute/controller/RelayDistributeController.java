@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.expnai.relay.common.web.ApiResponse;
 import com.expnai.relay.features.distribute.dto.ApproveWeekRequest;
 import com.expnai.relay.features.distribute.dto.DistributeChannelOnRequest;
+import com.expnai.relay.features.distribute.dto.PostedPinResponse;
 import com.expnai.relay.features.distribute.dto.WeekPlanResponse;
 import com.expnai.relay.features.distribute.service.RelayDistributeService;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
@@ -49,6 +50,12 @@ public class RelayDistributeController {
 	@Operation(summary = "What approving each enabled channel would start this week")
 	public ApiResponse<List<WeekPlanResponse>> weekPlan(@PathVariable Long productId) {
 		return distributeService.weekPlan(productId);
+	}
+
+	@GetMapping("/pins")
+	@Operation(summary = "Pins already posted to Pinterest for this product, newest first")
+	public ApiResponse<List<PostedPinResponse>> pins(@PathVariable Long productId) {
+		return distributeService.pins(productId);
 	}
 
 	@PostMapping("/week")

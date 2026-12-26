@@ -45,7 +45,9 @@ import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.auth.security.RelayUserPrincipal;
 import com.expnai.relay.features.distribute.catalog.DistributeChannelDef;
 import com.expnai.relay.features.distribute.dto.DistributeChannelOnRequest;
+import com.expnai.relay.features.distribute.dto.PostedPinResponse;
 import com.expnai.relay.features.distribute.dto.WeekPlanResponse;
+import com.expnai.relay.features.distribute.growth.PinScheduleService;
 import com.expnai.relay.features.distribute.service.RelayDistributeService;
 import com.expnai.relay.features.distribute.remote.DistributeRemoteStopService;
 import com.expnai.relay.features.distribute.growth.DistributeJobService;
@@ -85,6 +87,7 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 	private final ObjectMapper objectMapper;
 	private final RelaySubscriptionRepository subscriptionRepository;
 	private final WeekPlanService weekPlanService;
+	private final PinScheduleService pinScheduleService;
 
 	/** One approval covers one week of work. */
 	/** How long one approval lasts. Shorten only to test a week's work. */
@@ -199,6 +202,14 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 				.stream()
 				.map(channel -> weekPlanService.plan(channel, nextApproval(channel, now)))
 				.toList());
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public ApiResponse<List<PostedPinResponse>> pins(Long productId) {
+		productRepository.findByIdAndUserId(productId, currentUserId())
+				.orElseThrow(() -> new ResourceNotFoundException("Product not found"));
+		return ApiResponse.ok("Pins", pinScheduleService.postedPins(productId));
 	}
 
 	/** When the channel can be approved again; null when it can be approved now. */

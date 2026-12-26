@@ -32,6 +32,7 @@ import com.expnai.relay.domain.repository.RelayDistributeJobRepository;
 import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayPromoAssetRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
+import com.expnai.relay.features.distribute.dto.PostedPinResponse;
 import com.expnai.relay.features.pinterest.PinterestApiClient;
 import com.expnai.relay.features.pinterest.PinterestTokenService;
 import com.expnai.relay.features.product.storage.FileStorageService;
@@ -71,6 +72,64 @@ public class PinScheduleService implements DistributeJobHandler {
 	private final ObjectMapper objectMapper;
 
 	record Image(String storageKey, String title, String caption) {
+	}
+
+	/** Pins already posted for a product, newest first. Read-only: no Pinterest call. */
+	@Transactional(readOnly = true)
+	public List<PostedPinResponse> postedPins(Long productId) {
+		RelayProduct product = products.findById(productId).orElse(null);
+		if (product == null) {
+			return List.of();
+		}
+		// The enabled-only reader hides a turned-off channel, so look the row up directly.
+		RelayChannel channel = channels.findByProductIdAndChannelTypeIgnoreCase(productId, "pinterest").orElse(null);
+		Map<String, String> titles = pinTitles(channel);
+		String fallback = reader.title(product);
+		LinkedHashMap<String, PostedPinResponse> byId = new LinkedHashMap<>();
+		jobRepository.findByProductIdAndJobTypeAndStatus(productId, JOB, "DONE").stream()
+				.filter(job -> job.getResult() != null && job.getResult().matches("\\d+"))
+				.sorted((a, b) -> {
+					Instant aAt = a.getUpdatedAt();
+					Instant bAt = b.getUpdatedAt();
+					if (aAt == null && bAt == null) {
+						return 0;
+					}
+					if (aAt == null) {
+						return 1;
+					}
+					if (bAt == null) {
+						return -1;
+					}
+					return bAt.compareTo(aAt);
+				})
+				.forEach(job -> byId.putIfAbsent(job.getResult(), new PostedPinResponse(
+						job.getResult(),
+						titles.getOrDefault(job.getResult(), fallback),
+						"https://www.pinterest.com/pin/" + job.getResult() + "/",
+						job.getUpdatedAt())));
+		return List.copyOf(byId.values());
+	}
+
+	/** The pin titles kept in the Pinterest channel's settings; empty when unreadable. */
+	private Map<String, String> pinTitles(RelayChannel channel) {
+		if (channel == null) {
+			return Map.of();
+		}
+		try {
+			Object parsed = objectMapper.readValue(channel.getSettingsJson(), Object.class);
+			if (parsed instanceof Map<?, ?> settings && settings.get("pinTitles") instanceof Map<?, ?> titles) {
+				Map<String, String> result = new LinkedHashMap<>();
+				titles.forEach((key, value) -> {
+					if (key != null && value instanceof String title && !title.isBlank()) {
+						result.put(String.valueOf(key), title);
+					}
+				});
+				return result;
+			}
+		} catch (Exception ignored) {
+			// Bad settings JSON: fall back to the product title for every pin.
+		}
+		return Map.of();
 	}
 
 	/** Queues this week's pins; returns how many are waiting. */
