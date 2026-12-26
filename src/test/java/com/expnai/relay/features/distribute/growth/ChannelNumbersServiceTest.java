@@ -109,12 +109,12 @@ class ChannelNumbersServiceTest {
 	@Test
 	void eachChannelShowsOnlyItsOwnSales() {
 		when(orders.countByProductIdAndSaleChannel(5L, "relay")).thenReturn(2L);
-		when(orders.countByProductIdAndSaleChannel(5L, "pinterest")).thenReturn(1L);
+		when(orders.countByProductIdAndSaleChannel(5L, "leads")).thenReturn(1L);
 
 		channel.setChannelType("relay");
 		assertEquals("Issue readers 0, Clicks 0, Sales 2", text(service.numbers(channel, Map.of())));
-		channel.setChannelType("pinterest");
-		assertEquals("Impressions 0, Clicks 0, Saves 0, Sales 1", text(service.numbers(channel, Map.of())));
+		channel.setChannelType("leads");
+		assertEquals("Visitors 0, Subscribers 0, Sales from email 1", text(service.numbers(channel, Map.of())));
 	}
 
 	@Test
