@@ -128,8 +128,11 @@ public class RelayDistributePromoteReader {
 		int[] leadVisit = sumLeadsVisits(metricRepository.findByProductId(productId));
 		if (events != null && subscribers != null) {
 			leadVisit[0] = (int) subscribers.countByProductIdAndConfirmedAtIsNotNullAndUnsubscribedAtIsNull(productId);
-			leadVisit[1] = (int) events.countByProductIdAndEventTypeAndCreatedAtAfter(
-					productId, "view", Instant.now().minus(Duration.ofDays(30)));
+			Instant monthAgo = Instant.now().minus(Duration.ofDays(30));
+			// Other channels' links open a page that reports its own view; the checkout link does not.
+			leadVisit[1] = (int) (events.countByProductIdAndEventTypeAndCreatedAtAfter(productId, "view", monthAgo)
+					+ events.countByProductIdAndChannelTypeAndEventTypeAndCreatedAtAfter(
+							productId, "seo", "click", monthAgo));
 		}
 		return response.withDistributePromote(distribute, promote, leadVisit[0], leadVisit[1]);
 	}

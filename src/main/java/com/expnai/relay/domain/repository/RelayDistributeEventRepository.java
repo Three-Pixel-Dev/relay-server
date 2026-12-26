@@ -21,6 +21,12 @@ public interface RelayDistributeEventRepository extends BaseRepository<RelayDist
 
 	long countByProductIdAndChannelTypeAndEventType(Long productId, String channelType, String eventType);
 
-	long countByProductIdAndChannelTypeAndEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
-			Long productId, String channelType, String eventType, Instant from, Instant to);
+	long countByProductIdAndChannelTypeAndEventTypeIn(
+			Long productId, String channelType, Collection<String> eventTypes);
+
+	long countByProductIdAndChannelTypeAndEventTypeInAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+			Long productId, String channelType, Collection<String> eventTypes, Instant from, Instant to);
+
+	long countByProductIdAndChannelTypeAndEventTypeAndCreatedAtAfter(
+			Long productId, String channelType, String eventType, Instant after);
 }

@@ -33,7 +33,7 @@ class ChannelNumbersServiceTest {
 	private static final Instant SWITCH = START.plusSeconds(100);
 	private static final Instant END = START.plusSeconds(200);
 
-	/** Before the test, three during A, two during B, one after the end. */
+	/** Listing opens and link clicks. Before the test, three during A, two during B, one after the end. */
 	private static final List<Instant> VIEWS = List.of(
 			START.minusSeconds(5), START.plusSeconds(1), START.plusSeconds(2), START.plusSeconds(99),
 			SWITCH, SWITCH.plusSeconds(5), END.plusSeconds(5));
@@ -48,9 +48,10 @@ class ChannelNumbersServiceTest {
 	void setUp() {
 		RelayDistributeEventRepository events = mock(RelayDistributeEventRepository.class);
 		RelayOrderRepository orders = mock(RelayOrderRepository.class);
-		when(events.countByProductIdAndChannelTypeAndEventType(5L, "seo", "view")).thenReturn((long) VIEWS.size());
-		when(events.countByProductIdAndChannelTypeAndEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
-				eq(5L), eq("seo"), eq("view"), any(), any()))
+		when(events.countByProductIdAndChannelTypeAndEventTypeIn(5L, "seo", List.of("view", "click")))
+				.thenReturn((long) VIEWS.size());
+		when(events.countByProductIdAndChannelTypeAndEventTypeInAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+				eq(5L), eq("seo"), eq(List.of("view", "click")), any(), any()))
 				.thenAnswer(call -> between(VIEWS, call.getArgument(3), call.getArgument(4)));
 		when(orders.countByProductIdAndOrderedAtGreaterThanEqualAndOrderedAtLessThan(eq(5L), any(), any()))
 				.thenAnswer(call -> between(SALES, call.getArgument(1), call.getArgument(2)));

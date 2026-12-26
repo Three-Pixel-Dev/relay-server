@@ -24,6 +24,12 @@ public class ChannelNumbersService {
 
 	private static final String UNKNOWN = "—";
 
+	/**
+	 * Opening the listing on Whop, or the tracked link. The link goes straight to Whop's checkout,
+	 * which reports no view of its own, so its click is the visit.
+	 */
+	private static final List<String> LISTING_VISITS = List.of("view", "click");
+
 	private final RelayDistributeEventRepository events;
 	private final RelaySubscriberRepository subscribers;
 	private final RelayOrderRepository orders;
@@ -54,7 +60,8 @@ public class ChannelNumbersService {
 	private List<ChannelNumberDto> seo(Long productId, Map<String, Object> settings) {
 		TitleTest test = TitleTest.of(settings);
 		if (test == null) {
-			return of("Listing views", views(productId, "seo"), "Sales", UNKNOWN);
+			return of("Listing views", String.valueOf(events.countByProductIdAndChannelTypeAndEventTypeIn(
+					productId, "seo", LISTING_VISITS)), "Sales", UNKNOWN);
 		}
 		Instant now = Instant.now();
 		if (test.endedAt() != null) {
@@ -85,8 +92,8 @@ public class ChannelNumbersService {
 	}
 
 	private long titleViews(Long productId, Instant from, Instant to) {
-		return events.countByProductIdAndChannelTypeAndEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
-				productId, "seo", "view", from, to);
+		return events.countByProductIdAndChannelTypeAndEventTypeInAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+				productId, "seo", LISTING_VISITS, from, to);
 	}
 
 	/** Every sale of the product: the title is on the listing whichever link the buyer came from. */
