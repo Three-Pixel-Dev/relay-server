@@ -30,7 +30,7 @@ public class ChannelNumbersService {
 		String type = channel.getChannelType().toLowerCase(Locale.ROOT);
 		Map<?, ?> stats = settings.get("stats") instanceof Map<?, ?> map ? map : Map.of();
 		return switch (type) {
-			case "seo" -> of("Listing views", views(productId, type), "Favourites", UNKNOWN, "Sales", UNKNOWN);
+			case "seo" -> of("Listing views", views(productId, type), "Sales", UNKNOWN);
 			case "pinterest" -> of("Impressions", count(stats.get("impressions")),
 					"Clicks", count(stats.get("clicks")), "Saves", count(stats.get("saves")));
 			case "leads" -> of("Visitors", views(productId, type),
