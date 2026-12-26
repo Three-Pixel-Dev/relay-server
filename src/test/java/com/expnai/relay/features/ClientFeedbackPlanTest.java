@@ -358,6 +358,162 @@ class ClientFeedbackPlanTest {
 	}
 
 	@Test
+	void whopCommerceReaderFullRouteBuildsFullStoreUrlAndSchedulesNoLookup() {
+		RelayWhopProductRepository whopRepo = mock(RelayWhopProductRepository.class);
+		RelayListingRepository listingRepo = mock(RelayListingRepository.class);
+		RelayOrderRepository orderRepo = mock(RelayOrderRepository.class);
+		WhopApiClient api = mock(WhopApiClient.class);
+
+		RelayWhopProduct whop = new RelayWhopProduct();
+		whop.setId(11L);
+		whop.setCheckoutUrl("https://whop.com/checkout/plan_123");
+		whop.setProductRoute("vinn-s-shop/the-borderless-wedding-gift-guide");
+		when(whopRepo.findByProductId(10L)).thenReturn(Optional.of(whop));
+		when(listingRepo.findFirstByProductIdAndPlatformIgnoreCase(10L, "whop"))
+				.thenReturn(Optional.of(new RelayListing()));
+		when(orderRepo.findByProductIdOrderByOrderedAtDesc(10L)).thenReturn(List.of());
+
+		RelayProductResponse base = mock(RelayProductResponse.class);
+		when(base.publish()).thenReturn(new PublishStateDto(List.of(), Map.of(), Map.of(), null, "todo", null));
+		when(base.withCommerce(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+				org.mockito.ArgumentMatchers.any())).thenAnswer(inv -> {
+			PublishStateDto pub = inv.getArgument(1);
+			@SuppressWarnings("unchecked")
+			Map<String, Object> whopListing = (Map<String, Object>) pub.listings().get("whop");
+			assertEquals("https://whop.com/vinn-s-shop/the-borderless-wedding-gift-guide",
+					whopListing.get("storeUrl"));
+			return base;
+		});
+
+		RelayWhopCommerceReader reader = new RelayWhopCommerceReader(whopRepo, listingRepo, orderRepo);
+		ReflectionTestUtils.setField(reader, "whopApiClient", api);
+		ReflectionTestUtils.setField(reader, "backgroundExecutor", (java.util.concurrent.Executor) r -> r.run());
+
+		reader.enrich(base, 10L);
+
+		org.mockito.Mockito.verify(api, org.mockito.Mockito.never()).findProductById(
+				org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+		org.mockito.Mockito.verify(api, org.mockito.Mockito.never()).findExistingProductByRedirectUrl(
+				org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+	}
+
+	@Test
+	void whopCommerceReaderLegacyRouteKeepsOldLinkAndUpgradesRowInBackground() throws Exception {
+		RelayWhopProductRepository whopRepo = mock(RelayWhopProductRepository.class);
+		RelayListingRepository listingRepo = mock(RelayListingRepository.class);
+		RelayOrderRepository orderRepo = mock(RelayOrderRepository.class);
+		RelayServiceConnectionRepository connRepo = mock(RelayServiceConnectionRepository.class);
+		TokenEncryptionService crypto = mock(TokenEncryptionService.class);
+		WhopApiClient api = mock(WhopApiClient.class);
+		PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
+
+		RelayUser user = new RelayUser();
+		user.setId(7L);
+		RelayProduct product = new RelayProduct();
+		product.setUser(user);
+		RelayWhopProduct whop = new RelayWhopProduct();
+		whop.setId(12L);
+		whop.setProduct(product);
+		whop.setExternalProductId("prod_legacy");
+		whop.setDeliveryToken("tok_legacy");
+		whop.setCheckoutUrl("https://whop.com/checkout/plan_legacy");
+		whop.setProductRoute("the-borderless-wedding-gift-guide");
+		when(whopRepo.findByProductId(10L)).thenReturn(Optional.of(whop));
+		when(whopRepo.findById(12L)).thenReturn(Optional.of(whop));
+		when(listingRepo.findFirstByProductIdAndPlatformIgnoreCase(10L, "whop"))
+				.thenReturn(Optional.of(new RelayListing()));
+		when(orderRepo.findByProductIdOrderByOrderedAtDesc(10L)).thenReturn(List.of());
+		RelayServiceConnection conn = new RelayServiceConnection();
+		conn.setEncryptedCredential("enc");
+		when(connRepo.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				7L, "whop", RelayServiceStatus.CONNECTED)).thenReturn(Optional.of(conn));
+		when(crypto.decrypt("enc")).thenReturn("key");
+		when(api.findProductById("key", "prod_legacy")).thenReturn(
+				Optional.of(new WhopApiClient.WhopProduct("prod_legacy",
+						"vinn-s-shop/the-borderless-wedding-gift-guide")));
+
+		RelayProductResponse base = mock(RelayProductResponse.class);
+		when(base.publish()).thenReturn(new PublishStateDto(List.of(), Map.of(), Map.of(), null, "todo", null));
+		when(base.withCommerce(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+				org.mockito.ArgumentMatchers.any())).thenAnswer(inv -> {
+			PublishStateDto pub = inv.getArgument(1);
+			@SuppressWarnings("unchecked")
+			Map<String, Object> whopListing = (Map<String, Object>) pub.listings().get("whop");
+			// This response still shows the old link; the row is upgraded for the next load.
+			assertEquals("https://whop.com/the-borderless-wedding-gift-guide", whopListing.get("storeUrl"));
+			return base;
+		});
+
+		RelayWhopCommerceReader reader = new RelayWhopCommerceReader(whopRepo, listingRepo, orderRepo);
+		ReflectionTestUtils.setField(reader, "connectionRepository", connRepo);
+		ReflectionTestUtils.setField(reader, "tokenEncryptionService", crypto);
+		ReflectionTestUtils.setField(reader, "whopApiClient", api);
+		ReflectionTestUtils.setField(reader, "transactionTemplate", new TransactionTemplate(txManager));
+		ReflectionTestUtils.setField(reader, "backgroundExecutor", (java.util.concurrent.Executor) r -> r.run());
+		ReflectionTestUtils.setField(reader, "publicApiUrl", "https://api.example.com/");
+
+		reader.enrich(base, 10L);
+
+		assertEquals("vinn-s-shop/the-borderless-wedding-gift-guide", whop.getProductRoute());
+		org.mockito.Mockito.verify(whopRepo).save(whop);
+	}
+
+	@Test
+	void whopCommerceReaderLookupWithoutShopKeepsRowAndBacksOff() throws Exception {
+		RelayWhopProductRepository whopRepo = mock(RelayWhopProductRepository.class);
+		RelayListingRepository listingRepo = mock(RelayListingRepository.class);
+		RelayOrderRepository orderRepo = mock(RelayOrderRepository.class);
+		RelayServiceConnectionRepository connRepo = mock(RelayServiceConnectionRepository.class);
+		TokenEncryptionService crypto = mock(TokenEncryptionService.class);
+		WhopApiClient api = mock(WhopApiClient.class);
+		PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
+
+		RelayUser user = new RelayUser();
+		user.setId(7L);
+		RelayProduct product = new RelayProduct();
+		product.setUser(user);
+		RelayWhopProduct whop = new RelayWhopProduct();
+		whop.setId(13L);
+		whop.setProduct(product);
+		whop.setExternalProductId("prod_bare");
+		whop.setDeliveryToken("tok_bare");
+		whop.setCheckoutUrl("https://whop.com/checkout/plan_bare");
+		whop.setProductRoute("old-slug");
+		when(whopRepo.findByProductId(10L)).thenReturn(Optional.of(whop));
+		when(whopRepo.findById(13L)).thenReturn(Optional.of(whop));
+		when(listingRepo.findFirstByProductIdAndPlatformIgnoreCase(10L, "whop"))
+				.thenReturn(Optional.of(new RelayListing()));
+		when(orderRepo.findByProductIdOrderByOrderedAtDesc(10L)).thenReturn(List.of());
+		RelayServiceConnection conn = new RelayServiceConnection();
+		conn.setEncryptedCredential("enc");
+		when(connRepo.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				7L, "whop", RelayServiceStatus.CONNECTED)).thenReturn(Optional.of(conn));
+		when(crypto.decrypt("enc")).thenReturn("key");
+		when(api.findProductById("key", "prod_bare"))
+				.thenReturn(Optional.of(new WhopApiClient.WhopProduct("prod_bare", "still-bare")));
+
+		RelayProductResponse base = mock(RelayProductResponse.class);
+		when(base.publish()).thenReturn(new PublishStateDto(List.of(), Map.of(), Map.of(), null, "todo", null));
+		when(base.withCommerce(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+				org.mockito.ArgumentMatchers.any())).thenAnswer(inv -> base);
+
+		RelayWhopCommerceReader reader = new RelayWhopCommerceReader(whopRepo, listingRepo, orderRepo);
+		ReflectionTestUtils.setField(reader, "connectionRepository", connRepo);
+		ReflectionTestUtils.setField(reader, "tokenEncryptionService", crypto);
+		ReflectionTestUtils.setField(reader, "whopApiClient", api);
+		ReflectionTestUtils.setField(reader, "transactionTemplate", new TransactionTemplate(txManager));
+		ReflectionTestUtils.setField(reader, "backgroundExecutor", (java.util.concurrent.Executor) r -> r.run());
+		ReflectionTestUtils.setField(reader, "publicApiUrl", "https://api.example.com/");
+
+		reader.enrich(base, 10L);
+		reader.enrich(base, 10L);
+
+		assertEquals("old-slug", whop.getProductRoute());
+		org.mockito.Mockito.verify(whopRepo, org.mockito.Mockito.never()).save(whop);
+		org.mockito.Mockito.verify(api, org.mockito.Mockito.times(1)).findProductById("key", "prod_bare");
+	}
+
+	@Test
 	void oneClickUnsubscribeTokenRoundTripsAndRejectsTampering() {
 		var tokens = new com.expnai.relay.features.partners.mail.OutreachUnsubscribeTokenService(
 				"secret", "https://api.example.com/");

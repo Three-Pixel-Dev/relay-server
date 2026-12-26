@@ -286,7 +286,7 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 				transactionTemplate.executeWithoutResult(status -> {
 					RelayWhopProduct row = whopProductRepository.findById(rowId).orElseThrow();
 					row.setExternalProductId(savedProductId);
-					if (savedRoute != null) {
+					if (shouldReplaceRoute(row.getProductRoute(), savedRoute)) {
 						row.setProductRoute(savedRoute);
 					}
 					row.setAffiliateVerified(savedVerified);
@@ -303,7 +303,7 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 				Long rowId = plan.whopRowId();
 				transactionTemplate.executeWithoutResult(status -> {
 					RelayWhopProduct row = whopProductRepository.findById(rowId).orElseThrow();
-					if (savedRoute != null) {
+					if (shouldReplaceRoute(row.getProductRoute(), savedRoute)) {
 						row.setProductRoute(savedRoute);
 					}
 					row.setAffiliateVerified(savedVerified);
@@ -700,6 +700,8 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 		}
 	}
 
+	private static final int PRODUCT_ROUTE_MAX_LENGTH = 255;
+
 	private static String normalizeRoute(String route) {
 		if (route == null || route.isBlank()) {
 			return null;
@@ -708,7 +710,33 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 		while (trimmed.startsWith("/")) {
 			trimmed = trimmed.substring(1);
 		}
-		return trimmed.isEmpty() ? null : trimmed;
+		while (trimmed.endsWith("/")) {
+			trimmed = trimmed.substring(0, trimmed.length() - 1);
+		}
+		if (trimmed.isEmpty() || trimmed.length() > PRODUCT_ROUTE_MAX_LENGTH) {
+			return null;
+		}
+		return trimmed;
+	}
+
+	/** True when the stored route is a full "<shop>/<product>" route (or an absolute URL). */
+	private static boolean isCompleteRoute(String route) {
+		return route != null && !route.isBlank()
+				&& (route.contains("/") || route.startsWith("http://") || route.startsWith("https://"));
+	}
+
+	/** A stored full route is never overwritten by a bare product slug; a longer incoming route wins. */
+	private static boolean shouldReplaceRoute(String stored, String incoming) {
+		if (incoming == null) {
+			return false;
+		}
+		if (stored == null || stored.isBlank()) {
+			return true;
+		}
+		if (isCompleteRoute(stored) && !isCompleteRoute(incoming)) {
+			return false;
+		}
+		return true;
 	}
 
 	private boolean ensureDistributeStage(Long productId) {

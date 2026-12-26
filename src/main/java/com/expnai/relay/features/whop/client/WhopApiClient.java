@@ -176,7 +176,7 @@ public class WhopApiClient {
 		if (id == null) {
 			throw new BadGatewayException("Whop did not return a product id.");
 		}
-		return new WhopProduct(id, text(node, "route"), verifyAffiliateReadback(node, request.affiliatePercent()));
+		return new WhopProduct(id, publicRoute(node), verifyAffiliateReadback(node, request.affiliatePercent()));
 	}
 
 	public WhopProduct updateProduct(String apiKey, String productId, WhopProductRequest request) {
@@ -185,7 +185,7 @@ public class WhopApiClient {
 		String id = text(node, "id");
 		return new WhopProduct(
 				id != null ? id : productId,
-				text(node, "route"),
+				publicRoute(node),
 				verifyAffiliateReadback(node, request.affiliatePercent()));
 	}
 
@@ -219,7 +219,7 @@ public class WhopApiClient {
 		if (id == null) {
 			return java.util.Optional.empty();
 		}
-		return java.util.Optional.of(new WhopProduct(id, text(node, "route"), null));
+		return java.util.Optional.of(new WhopProduct(id, publicRoute(node), null));
 	}
 
 	/**
@@ -249,7 +249,7 @@ public class WhopApiClient {
 				String id = text(item, "id");
 				String redirect = text(item, "redirect_purchase_url");
 				if (id != null && target.equals(redirect)) {
-					return java.util.Optional.of(new WhopProduct(id, text(item, "route"), null));
+					return java.util.Optional.of(new WhopProduct(id, publicRoute(item), null));
 				}
 			}
 			JsonNode pageInfo = node.path("page_info");
@@ -482,6 +482,45 @@ public class WhopApiClient {
 			body.put("member_affiliate_status", "disabled");
 		}
 		return body;
+	}
+
+	/**
+	 * Public page route for a Whop product: {@code <shop>/<product>}. Whop's {@code route} is only the
+	 * product slug; the shop slug lives in the embedded {@code account.route} (falling back to
+	 * {@code company.route} when {@code account} is absent). Never guess the shop slug from a title.
+	 * Returns only the product slug when no shop slug is present, and null when {@code route} is missing.
+	 * A route that already contains "/" is kept as-is (after trimming/slash stripping).
+	 */
+	private static String publicRoute(JsonNode node) {
+		if (node == null || !node.isObject()) {
+			return null;
+		}
+		String route = stripSlashes(text(node, "route"));
+		if (route == null) {
+			return null;
+		}
+		if (route.contains("/")) {
+			return route;
+		}
+		String shop = stripSlashes(text(node.path("account"), "route"));
+		if (shop == null) {
+			shop = stripSlashes(text(node.path("company"), "route"));
+		}
+		return shop == null ? route : shop + "/" + route;
+	}
+
+	private static String stripSlashes(String value) {
+		if (value == null) {
+			return null;
+		}
+		String cleaned = value.trim();
+		while (cleaned.startsWith("/")) {
+			cleaned = cleaned.substring(1);
+		}
+		while (cleaned.endsWith("/")) {
+			cleaned = cleaned.substring(0, cleaned.length() - 1);
+		}
+		return cleaned.isEmpty() ? null : cleaned;
 	}
 
 	private static Boolean verifyAffiliateReadback(JsonNode node, BigDecimal requestedRate) {

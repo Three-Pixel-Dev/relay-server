@@ -191,15 +191,32 @@ public class RelayWhopCommerceReader {
 	}
 
 	/**
-	 * Returns the stored Whop route. If it is missing, schedules a background lookup to run after the caller's
-	 * transaction completes, so no Whop HTTP call ever holds a DB connection; the link shows on the next load.
+	 * Returns the stored Whop route. A stored route without "/" (a legacy bare product slug) is
+	 * incomplete: it is still returned so the old link stays until fixed, and a background lookup is
+	 * scheduled to upgrade it. A stored route with "/" (or an absolute http(s) URL) needs no lookup.
+	 * If the route is missing, schedules a background lookup to run after the caller's transaction
+	 * completes, so no Whop HTTP call ever holds a DB connection; the link shows on the next load.
 	 */
 	private String resolveProductRoute(RelayWhopProduct whop) {
-		if (whop.getProductRoute() != null && !whop.getProductRoute().isBlank()) {
-			return whop.getProductRoute();
+		String stored = whop.getProductRoute();
+		if (stored != null && !stored.isBlank()) {
+			if (isCompleteRoute(stored)) {
+				return stored;
+			}
+			scheduleRouteBackfill(whop.getId());
+			return stored;
 		}
 		scheduleRouteBackfill(whop.getId());
 		return null;
+	}
+
+	/** A route is complete when it already carries the shop segment (or is an absolute URL). */
+	static boolean isCompleteRoute(String route) {
+		if (route == null || route.isBlank()) {
+			return false;
+		}
+		String trimmed = route.trim();
+		return trimmed.contains("/") || trimmed.startsWith("http://") || trimmed.startsWith("https://");
 	}
 
 	private void scheduleRouteBackfill(Long whopId) {
@@ -249,7 +266,7 @@ public class RelayWhopCommerceReader {
 	void backfillProductRoute(Long whopId) {
 		RouteLookupInput input = transactionTemplate.execute(status -> whopProductRepository.findById(whopId)
 				.map(row -> {
-					if (row.getProductRoute() != null && !row.getProductRoute().isBlank()) {
+					if (isCompleteRoute(row.getProductRoute())) {
 						return null;
 					}
 					if (row.getProduct() == null || row.getProduct().getUser() == null) {
@@ -299,6 +316,9 @@ public class RelayWhopCommerceReader {
 				while (route.startsWith("/")) {
 					route = route.substring(1);
 				}
+				while (route.endsWith("/")) {
+					route = route.substring(0, route.length() - 1);
+				}
 			}
 			if (route == null || route.isEmpty()) {
 				markRouteLookupFailed(whopId);
@@ -306,12 +326,28 @@ public class RelayWhopCommerceReader {
 			}
 			String finalRoute = route;
 			transactionTemplate.executeWithoutResult(status -> whopProductRepository.findById(whopId).ifPresent(row -> {
-				if (row.getProductRoute() == null || row.getProductRoute().isBlank()) {
+				String stored = row.getProductRoute();
+				if (isCompleteRoute(stored)) {
+					// Already upgraded (e.g. by a concurrent publish); never downgrade it.
+					return;
+				}
+				if (isCompleteRoute(finalRoute)) {
+					row.setProductRoute(finalRoute);
+					whopProductRepository.save(row);
+				}
+				else if (stored == null || stored.isBlank()) {
+					// Lookup still gave only a bare product slug: keep the stored value (save only
+					// when nothing was stored) and back off so page loads do not call Whop repeatedly.
 					row.setProductRoute(finalRoute);
 					whopProductRepository.save(row);
 				}
 			}));
-			failedRouteLookupUntil.remove(whopId);
+			if (isCompleteRoute(finalRoute)) {
+				failedRouteLookupUntil.remove(whopId);
+			}
+			else {
+				markRouteLookupFailed(whopId);
+			}
 		}
 		catch (Exception ex) {
 			markRouteLookupFailed(whopId);

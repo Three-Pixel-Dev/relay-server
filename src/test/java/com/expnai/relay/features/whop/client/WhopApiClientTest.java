@@ -258,6 +258,81 @@ class WhopApiClientTest {
 	}
 
 	@Test
+	void createProductUsesAccountRouteAsShopSegment() {
+		responder = req -> new MockReply(200,
+				"{\"id\":\"prod_shop\",\"route\":\"the-borderless-wedding-gift-guide\",\"account\":{\"id\":\"biz_1\",\"route\":\"vinn-s-shop\",\"title\":\"Vinn's Shop\"}}");
+		WhopApiClient.WhopProduct product = client.createProduct("key-123456", "T", null, null, BigDecimal.ZERO);
+		assertEquals("vinn-s-shop/the-borderless-wedding-gift-guide", product.route());
+	}
+
+	@Test
+	void createProductFallsBackToCompanyRouteWhenAccountAbsent() {
+		responder = req -> new MockReply(200,
+				"{\"id\":\"prod_co\",\"route\":\"wifi\",\"company\":{\"id\":\"biz_1\",\"route\":\"acme-shop\"}}");
+		WhopApiClient.WhopProduct product = client.createProduct("key-123456", "T", null, null, BigDecimal.ZERO);
+		assertEquals("acme-shop/wifi", product.route());
+	}
+
+	@Test
+	void createProductKeepsBareRouteWhenAccountMissingOrNull() {
+		responder = req -> new MockReply(200, "{\"id\":\"prod_bare\",\"route\":\"wifi\"}");
+		assertEquals("wifi", client.createProduct("key-123456", "T", null, null, BigDecimal.ZERO).route());
+
+		responder = req -> new MockReply(200, "{\"id\":\"prod_null\",\"route\":\"wifi\",\"account\":null}");
+		assertEquals("wifi", client.createProduct("key-123456", "T", null, null, BigDecimal.ZERO).route());
+	}
+
+	@Test
+	void createProductTrimsAndStripsSlashesFromRouteAndShop() {
+		responder = req -> new MockReply(200,
+				"{\"id\":\"prod_slash\",\"route\":\" /wifi/ \",\"account\":{\"route\":\"/acme-shop/\"}}");
+		assertEquals("acme-shop/wifi", client.createProduct("key-123456", "T", null, null, BigDecimal.ZERO).route());
+	}
+
+	@Test
+	void createProductReturnsNullRouteWhenRouteMissing() {
+		responder = req -> new MockReply(200, "{\"id\":\"prod_noroute\",\"account\":{\"route\":\"acme-shop\"}}");
+		assertNull(client.createProduct("key-123456", "T", null, null, BigDecimal.ZERO).route());
+	}
+
+	@Test
+	void createProductKeepsRouteThatAlreadyContainsSlash() {
+		responder = req -> new MockReply(200,
+				"{\"id\":\"prod_full\",\"route\":\"/acme-shop/wifi/\",\"account\":{\"route\":\"other-shop\"}}");
+		assertEquals("acme-shop/wifi", client.createProduct("key-123456", "T", null, null, BigDecimal.ZERO).route());
+	}
+
+	@Test
+	void updateProductUsesAccountRoute() {
+		responder = req -> new MockReply(200,
+				"{\"id\":\"prod_upd\",\"route\":\"wifi\",\"account\":{\"route\":\"acme-shop\"}}");
+		WhopApiClient.WhopProduct product = client.updateProduct("key-123456", "prod_upd",
+				new WhopProductRequest("T", null, null, null, BigDecimal.ZERO, List.of()));
+		assertEquals("acme-shop/wifi", product.route());
+		assertEquals("PATCH", seen.get(0).method());
+		assertEquals("/api/v1/products/prod_upd", seen.get(0).path());
+	}
+
+	@Test
+	void findProductByIdUsesAccountRoute() {
+		responder = req -> new MockReply(200,
+				"{\"id\":\"prod_1\",\"route\":\"wifi\",\"account\":{\"route\":\"acme-shop\"}}");
+		var found = client.findProductById("key-123456", "prod_1");
+		assertTrue(found.isPresent());
+		assertEquals("acme-shop/wifi", found.get().route());
+	}
+
+	@Test
+	void findExistingProductByRedirectUrlUsesAccountRoute() {
+		responder = req -> new MockReply(200,
+				"{\"data\":[{\"id\":\"prod_rec\",\"route\":\"wifi\",\"redirect_purchase_url\":\"https://api.example.com/api/public/deliveries/tok_1\",\"account\":{\"route\":\"acme-shop\"}}]}");
+		var found = client.findExistingProductByRedirectUrl(
+				"key-123456", "https://api.example.com/api/public/deliveries/tok_1");
+		assertTrue(found.isPresent());
+		assertEquals("acme-shop/wifi", found.get().route());
+	}
+
+	@Test
 	void retrievesPaymentById() {
 		responder = req -> new MockReply(200, "{\"id\":\"pay_1\",\"amount_after_fees\":{\"amount\":\"0.57\",\"currency\":\"usd\"}}");
 		JsonNode payment = client.retrievePayment("key-123456", "pay_1");

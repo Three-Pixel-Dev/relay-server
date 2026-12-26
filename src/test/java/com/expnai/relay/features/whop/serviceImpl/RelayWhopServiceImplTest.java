@@ -301,6 +301,51 @@ class RelayWhopServiceImplTest {
 	}
 
 	@Test
+	void publishSavesFullShopProductRoute() {
+		when(client.createProduct(eq("whop-key-123"), any(WhopProductRequest.class)))
+				.thenReturn(new WhopApiClient.WhopProduct("prod_1", "vinn-s-shop/wifi", Boolean.TRUE));
+		when(client.createPlan(eq("whop-key-123"), any(), eq("prod_1"), anyString(), any(), eq("USD")))
+				.thenReturn(new WhopApiClient.WhopPlan("plan_1", "https://whop.com/checkout/plan_1"));
+
+		service.publish(5L, request("29"));
+
+		assertEquals("vinn-s-shop/wifi", currentRow.getProductRoute());
+	}
+
+	@Test
+	void publishDoesNotDowngradeStoredFullRouteWithBareSlug() {
+		RelayWhopProduct partial = new RelayWhopProduct();
+		partial.setProduct(product);
+		partial.setExternalProductId("prod_existing");
+		partial.setExternalCompanyId("biz_1");
+		partial.setDeliveryToken("tok_existing");
+		partial.setProductRoute("vinn-s-shop/wifi");
+		currentRow = partial;
+		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(partial));
+		when(client.updateProduct(eq("whop-key-123"), eq("prod_existing"), any(WhopProductRequest.class)))
+				.thenReturn(new WhopApiClient.WhopProduct("prod_existing", "wifi", Boolean.TRUE));
+		when(client.createPlan(eq("whop-key-123"), any(), eq("prod_existing"), anyString(), any(), eq("USD")))
+				.thenReturn(new WhopApiClient.WhopPlan("plan_retry", "https://whop.com/checkout/plan_retry"));
+
+		service.publish(5L, request("29"));
+
+		assertEquals("vinn-s-shop/wifi", currentRow.getProductRoute());
+	}
+
+	@Test
+	void publishSkipsOverlongRouteInsteadOfFailing() {
+		when(client.createProduct(eq("whop-key-123"), any(WhopProductRequest.class)))
+				.thenReturn(new WhopApiClient.WhopProduct("prod_1", "shop/" + "a".repeat(300), Boolean.TRUE));
+		when(client.createPlan(eq("whop-key-123"), any(), eq("prod_1"), anyString(), any(), eq("USD")))
+				.thenReturn(new WhopApiClient.WhopPlan("plan_1", "https://whop.com/checkout/plan_1"));
+
+		service.publish(5L, request("29"));
+
+		assertNull(currentRow.getProductRoute());
+		assertEquals("https://whop.com/checkout/plan_1", currentRow.getCheckoutUrl());
+	}
+
+	@Test
 	void retryAfterIncompleteSetupUpdatesExistingProductWithoutCreatingDuplicate() {
 		RelayWhopProduct partial = new RelayWhopProduct();
 		partial.setProduct(product);
