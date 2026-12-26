@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -106,5 +108,19 @@ class StorefrontCoverTest {
 		when(channels.findByProductIdAndEnabledTrueOrderByIdAsc(1L)).thenReturn(List.of(new RelayChannel()));
 		when(products.findById(any())).thenReturn(Optional.of(new RelayProduct()));
 		assertEquals(200, controller.cover(1L).getStatusCode().value());
+	}
+
+	@Test
+	void theProductPageCarriesItsCoverAndCountsEachView() throws Exception {
+		when(channels.findByProductIdAndEnabledTrueOrderByIdAsc(1L)).thenReturn(List.of(new RelayChannel()));
+		RelayProduct product = new RelayProduct();
+		product.setId(1L);
+		when(products.findById(1L)).thenReturn(Optional.of(product));
+		assertNull(controller.product(1L, "relay").getData().coverUrl());
+
+		Files.writeString(root.resolve("a.png"), "a");
+		assertEquals("https://api.test/api/public/distribute/products/1/cover",
+				controller.product(1L, "relay").getData().coverUrl());
+		verify(events, times(2)).record(1L, "relay", "view");
 	}
 }

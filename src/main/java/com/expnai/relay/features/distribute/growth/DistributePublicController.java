@@ -46,7 +46,7 @@ public class DistributePublicController {
 	private final DistributeLinks links;
 
 	public record ProductPage(String title, String author, String preview, List<String> contents,
-			String checkoutUrl, boolean sample, String sampleUrl) {
+			String checkoutUrl, boolean sample, String sampleUrl, String coverUrl) {
 	}
 
 	/** A featured product as the storefront shows it; coverUrl is null when there is no cover image. */
@@ -72,7 +72,8 @@ public class DistributePublicController {
 				sections.stream().map(RelaySection::getTitle).limit(12).toList(),
 				reader.checkoutUrl(productId),
 				sample,
-				sample ? links.sample(productId) : null));
+				sample ? links.sample(productId) : null,
+				coverUrl(productId)));
 	}
 
 	@Transactional
@@ -123,8 +124,12 @@ public class DistributePublicController {
 		Long id = item.productId();
 		List<RelaySection> sections = reader.writtenSections(id);
 		return new StorefrontItem(id, item.title(), item.author(), item.link(),
-				reader.cover(id) != null ? links.cover(id) : null,
+				coverUrl(id),
 				sections.isEmpty() ? "" : DistributeProductReader.excerpt(sections.get(0).getText(), 220));
+	}
+
+	private String coverUrl(Long productId) {
+		return reader.cover(productId) != null ? links.cover(productId) : null;
 	}
 
 	@PostMapping("/storefront/subscribe")
