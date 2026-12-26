@@ -38,6 +38,10 @@ public class RelayOrder extends MasterEntity {
 	@Column(name = "external_id", length = 255)
 	private String externalId;
 
+	/** Distribute channel that brought the buyer. Null until Whop has been asked. */
+	@Column(name = "sale_channel", length = 30)
+	private String saleChannel;
+
 	@Column(name = "ordered_at", nullable = false)
 	private Instant orderedAt;
 }

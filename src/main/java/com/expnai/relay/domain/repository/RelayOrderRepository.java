@@ -19,8 +19,23 @@ public interface RelayOrderRepository extends BaseRepository<RelayOrder> {
 	@EntityGraph(attributePaths = { "product", "product.user" })
 	List<RelayOrder> findAllByOrderByOrderedAtDesc(Pageable pageable);
 
-	long countByProductIdAndOrderedAtGreaterThanEqualAndOrderedAtLessThan(
-			Long productId, java.time.Instant from, java.time.Instant to);
+	long countByProductIdAndSaleChannel(Long productId, String saleChannel);
+
+	long countByProductIdAndSaleChannelIsNull(Long productId);
+
+	/** Sales no other channel brought: found on Whop, or bought through the Marketplace search link. */
+	@Query("""
+			select count(o) from RelayOrder o
+			where o.product.id = :productId
+			  and (o.saleChannel is null or o.saleChannel = 'seo')
+			  and o.orderedAt >= :from and o.orderedAt < :to
+			""")
+	long countMarketplaceSales(@Param("productId") Long productId,
+			@Param("from") java.time.Instant from, @Param("to") java.time.Instant to);
+
+	@org.springframework.data.jpa.repository.Modifying(clearAutomatically = true, flushAutomatically = true)
+	@Query("update RelayOrder o set o.saleChannel = :channel where o.id = :id and o.saleChannel is null")
+	int saveSaleChannel(@Param("id") Long id, @Param("channel") String channel);
 
 	boolean existsBySourceAndExternalId(String source, String externalId);
 

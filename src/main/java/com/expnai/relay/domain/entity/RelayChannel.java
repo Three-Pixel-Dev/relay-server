@@ -39,4 +39,15 @@ public class RelayChannel extends MasterEntity {
 
 	@Column(name = "clicks")
 	private Integer clicks;
+
+	/** This channel's own Whop checkout link, so its sales can be told apart. */
+	@Column(name = "whop_checkout_url", length = 2000)
+	private String whopCheckoutUrl;
+
+	@Column(name = "whop_checkout_id", length = 255)
+	private String whopCheckoutId;
+
+	/** The price plan the link sells. A product published again gets a new plan and needs a new link. */
+	@Column(name = "whop_checkout_plan_id", length = 255)
+	private String whopCheckoutPlanId;
 }

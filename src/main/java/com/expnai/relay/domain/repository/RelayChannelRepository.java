@@ -30,4 +30,14 @@ public interface RelayChannelRepository extends BaseRepository<RelayChannel> {
 			WHERE c.id = :id AND c.enabled = true
 			""")
 	int incrementClicks(@Param("id") Long id);
+
+	/** Writes only the link, so settings saved by a worker at the same moment are kept. */
+	@Modifying(clearAutomatically = true, flushAutomatically = true)
+	@Query("""
+			UPDATE RelayChannel c
+			SET c.whopCheckoutUrl = :url, c.whopCheckoutId = :checkoutId, c.whopCheckoutPlanId = :planId
+			WHERE c.id = :id
+			""")
+	int saveWhopCheckout(@Param("id") Long id, @Param("url") String url,
+			@Param("checkoutId") String checkoutId, @Param("planId") String planId);
 }

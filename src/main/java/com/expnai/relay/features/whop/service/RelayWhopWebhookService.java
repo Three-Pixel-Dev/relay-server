@@ -8,6 +8,7 @@ import java.time.format.DateTimeParseException;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -40,6 +41,9 @@ public class RelayWhopWebhookService {
 	private final CredentialEncryptionService credentialEncryptionService;
 	private final WhopWebhookVerifier verifier;
 	private final ObjectMapper objectMapper;
+
+	@Autowired(required = false)
+	private WhopSaleChannelService saleChannels;
 
 	@Transactional
 	public void handle(String token, String webhookId, String timestamp, String signature, String body) {
@@ -99,6 +103,9 @@ public class RelayWhopWebhookService {
 		order.setNetAmount(net);
 		order.setSource(ORDER_SOURCE);
 		order.setExternalId(paymentId);
+		if (saleChannels != null) {
+			order.setSaleChannel(saleChannels.linkChannel(whop.getProduct().getId(), payment));
+		}
 		order.setOrderedAt(instant(text(payment, "paid_at"), text(payment, "created_at")));
 		orderRepository.save(order);
 	}

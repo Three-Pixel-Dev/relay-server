@@ -23,10 +23,12 @@ import org.springframework.web.bind.annotation.RestController;
 import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.common.exception.ResourceNotFoundException;
 import com.expnai.relay.common.web.ApiResponse;
+import com.expnai.relay.domain.entity.RelayChannel;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelaySection;
 import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.features.distribute.discovery.RelayDiscoveryService;
+import com.expnai.relay.features.whop.service.WhopChannelCheckoutService;
 
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
@@ -70,7 +72,7 @@ public class DistributePublicController {
 				reader.author(product),
 				sections.isEmpty() ? "" : DistributeProductReader.excerpt(sections.get(0).getText(), 280),
 				sections.stream().map(RelaySection::getTitle).limit(12).toList(),
-				reader.checkoutUrl(productId),
+				links.buy(linkedChannel(productId, src), reader.checkoutUrl(productId)),
 				sample,
 				sample ? links.sample(productId) : null,
 				coverUrl(productId)));
@@ -157,6 +159,11 @@ public class DistributePublicController {
 			throw new BusinessRuleException("Tick the box to agree to receive the emails.");
 		}
 		subscribers.signup(productId, request.email(), request.source());
+	}
+
+	/** The channel named in the page address, when it has its own checkout link. */
+	private RelayChannel linkedChannel(Long productId, String src) {
+		return src != null && WhopChannelCheckoutService.CHANNELS.contains(src) ? reader.channel(productId, src) : null;
 	}
 
 	private RelayProduct publicProduct(Long productId) {

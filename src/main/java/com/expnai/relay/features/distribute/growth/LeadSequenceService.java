@@ -86,7 +86,7 @@ public class LeadSequenceService implements DistributeJobHandler {
 	Email compose(RelayProduct product, int step, boolean next) {
 		String title = reader.title(product);
 		String author = reader.author(product);
-		String checkout = reader.checkoutUrl(product.getId());
+		String checkout = links.buy(reader.channel(product.getId(), "leads"), reader.checkoutUrl(product.getId()));
 		List<RelaySection> sections = reader.writtenSections(product.getId());
 		String buy = checkout != null
 				? "\n\nGet the full " + title + ":\n" + checkout

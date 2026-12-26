@@ -77,6 +77,9 @@ public class RelayWhopCommerceReader {
 	@Autowired(required = false)
 	private RelayWhopNetBackfill netBackfill;
 
+	@Autowired(required = false)
+	private WhopSaleChannelService saleChannels;
+
 	@Value("${relay.public-api-url:}")
 	private String publicApiUrl = "";
 
@@ -85,6 +88,9 @@ public class RelayWhopCommerceReader {
 		List<RelayOrder> orders = orderRepository.findByProductIdOrderByOrderedAtDesc(productId);
 		if (netBackfill != null) {
 			netBackfill.fill(orders);
+		}
+		if (saleChannels != null) {
+			saleChannels.resolveLater(productId, orders);
 		}
 		boolean live = whop != null && whop.getCheckoutUrl() != null;
 		if (!live && orders.isEmpty()) {

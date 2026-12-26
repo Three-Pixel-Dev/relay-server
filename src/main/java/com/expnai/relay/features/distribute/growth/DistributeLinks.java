@@ -4,6 +4,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import com.expnai.relay.domain.entity.RelayChannel;
+
 /** Public addresses used in emails, pins and ads. */
 @Component
 public class DistributeLinks {
@@ -42,6 +44,13 @@ public class DistributeLinks {
 	/** Counted link to a product page; falls back to the page itself without a public API address. */
 	public String tracked(Long channelId, Long productId, String channel) {
 		return api.startsWith("http") ? api + "/api/go/" + channelId : productPage(productId, channel);
+	}
+
+	/** The channel's own way to the Whop checkout, so a sale is counted for that channel. */
+	public String buy(RelayChannel channel, String checkoutUrl) {
+		return channel != null && checkoutUrl != null && api.startsWith("http")
+				? api + "/api/go/" + channel.getId() + "/buy"
+				: checkoutUrl;
 	}
 
 	public String sample(Long productId) {

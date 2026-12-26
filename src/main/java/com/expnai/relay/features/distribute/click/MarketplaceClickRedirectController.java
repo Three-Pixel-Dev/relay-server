@@ -28,6 +28,12 @@ public class MarketplaceClickRedirectController {
 		return redirectService.redirect(channelId);
 	}
 
+	@GetMapping("/api/go/{channelId}/buy")
+	@Operation(summary = "Go to the channel's own Whop checkout, so the sale is counted for that channel")
+	public ResponseEntity<Void> buy(@PathVariable Long channelId) {
+		return redirectService.buy(channelId);
+	}
+
 	@GetMapping("/api/go/{channelId}/view")
 	@Operation(summary = "Count one Marketplace SEO page view for the title that is live")
 	public ResponseEntity<Void> view(@PathVariable Long channelId) {

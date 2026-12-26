@@ -14,12 +14,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import com.expnai.relay.domain.entity.RelayChannel;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayWhopProduct;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
+import com.expnai.relay.features.whop.service.WhopChannelCheckoutService;
 
 class MarketplaceClickRedirectServiceTest {
 
@@ -80,6 +82,27 @@ class MarketplaceClickRedirectServiceTest {
 		assertEquals("https://whop.com/checkout/plan_abc",
 				response.getHeaders().getFirst(HttpHeaders.LOCATION));
 		verify(channels).incrementClicks(42L);
+	}
+
+	@Test
+	void buyGoesToTheChannelsCheckoutWithoutCountingAListingView() {
+		RelayProduct product = new RelayProduct();
+		product.setId(9L);
+		RelayChannel channel = new RelayChannel();
+		channel.setId(43L);
+		channel.setChannelType("relay");
+		channel.setEnabled(true);
+		channel.setProduct(product);
+		WhopChannelCheckoutService checkouts = mock(WhopChannelCheckoutService.class);
+		when(channels.findById(43L)).thenReturn(Optional.of(channel));
+		when(checkouts.checkoutUrl(channel)).thenReturn("https://whop.com/checkout/ch_1");
+		ReflectionTestUtils.setField(service, "channelCheckouts", checkouts);
+
+		ResponseEntity<Void> response = service.buy(43L);
+
+		assertEquals(HttpStatus.FOUND, response.getStatusCode());
+		assertEquals("https://whop.com/checkout/ch_1", response.getHeaders().getFirst(HttpHeaders.LOCATION));
+		verify(channels, never()).incrementClicks(43L);
 	}
 
 	@Test

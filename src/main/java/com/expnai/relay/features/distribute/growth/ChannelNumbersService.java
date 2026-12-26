@@ -41,16 +41,17 @@ public class ChannelNumbersService {
 		return switch (type) {
 			case "seo" -> seo(productId, settings);
 			case "pinterest" -> of("Impressions", count(stats.get("impressions")),
-					"Clicks", count(stats.get("clicks")), "Saves", count(stats.get("saves")));
+					"Clicks", count(stats.get("clicks")), "Saves", count(stats.get("saves")),
+					"Sales", sales(productId, type));
 			case "leads" -> of("Visitors", views(productId, type),
 					"Subscribers", String.valueOf(
 							subscribers.countByProductIdAndConfirmedAtIsNotNullAndUnsubscribedAtIsNull(productId)),
-					"Sales from email", UNKNOWN);
+					"Sales from email", sales(productId, type));
 			case "relay" -> of("Issue readers", String.valueOf(subscribers
 					.countByProductIdAndConfirmedAtIsNotNullAndUnsubscribedAtIsNull(SubscriberService.DISCOVERY)),
 					"Clicks", String.valueOf(channel.getClicks() != null ? channel.getClicks() : 0),
-					"Sales", UNKNOWN);
-			case "affiliates" -> of("Affiliates", UNKNOWN, "Clicks", UNKNOWN, "Sales", UNKNOWN);
+					"Sales", sales(productId, type));
+			case "affiliates" -> of("Affiliates", UNKNOWN, "Clicks", UNKNOWN, "Sales", affiliateSales(productId));
 			case "paid" -> paid(productId, settings);
 			default -> List.of();
 		};
@@ -61,7 +62,7 @@ public class ChannelNumbersService {
 		TitleTest test = TitleTest.of(settings);
 		if (test == null) {
 			return of("Listing views", String.valueOf(events.countByProductIdAndChannelTypeAndEventTypeIn(
-					productId, "seo", LISTING_VISITS)), "Sales", UNKNOWN);
+					productId, "seo", LISTING_VISITS)), "Sales", String.valueOf(titleSales(productId, Instant.EPOCH, Instant.now())));
 		}
 		Instant now = Instant.now();
 		if (test.endedAt() != null) {
@@ -96,9 +97,21 @@ public class ChannelNumbersService {
 				productId, "seo", LISTING_VISITS, from, to);
 	}
 
-	/** Every sale of the product: the title is on the listing whichever link the buyer came from. */
+	/** Sales brought by the listing itself. Those from another channel's link are on that channel's card. */
 	private long titleSales(Long productId, Instant from, Instant to) {
-		return orders.countByProductIdAndOrderedAtGreaterThanEqualAndOrderedAtLessThan(productId, from, to);
+		return orders.countMarketplaceSales(productId, from, to);
+	}
+
+	private String sales(Long productId, String type) {
+		return String.valueOf(orders.countByProductIdAndSaleChannel(productId, type));
+	}
+
+	/** Unknown rather than 0 while a sale is waiting for Whop to say if an affiliate brought it. */
+	private String affiliateSales(Long productId) {
+		long found = orders.countByProductIdAndSaleChannel(productId, "affiliates");
+		return found == 0 && orders.countByProductIdAndSaleChannelIsNull(productId) > 0
+				? UNKNOWN
+				: String.valueOf(found);
 	}
 
 	private static List<ChannelNumberDto> title(long views, long sales) {
@@ -154,7 +167,8 @@ public class ChannelNumbersService {
 		double spend = micros / 1_000_000d;
 		return of("Spend", String.format(Locale.ROOT, "$%.2f", spend),
 				"Leads", String.valueOf(leads),
-				"Cost / lead", leads > 0 ? String.format(Locale.ROOT, "$%.2f", spend / leads) : UNKNOWN);
+				"Cost / lead", leads > 0 ? String.format(Locale.ROOT, "$%.2f", spend / leads) : UNKNOWN,
+				"Sales", sales(productId, "paid"));
 	}
 
 	private String views(Long productId, String type) {

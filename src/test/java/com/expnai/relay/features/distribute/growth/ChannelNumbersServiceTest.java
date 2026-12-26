@@ -43,17 +43,18 @@ class ChannelNumbersServiceTest {
 
 	private ChannelNumbersService service;
 	private RelayChannel channel;
+	private RelayOrderRepository orders;
 
 	@BeforeEach
 	void setUp() {
 		RelayDistributeEventRepository events = mock(RelayDistributeEventRepository.class);
-		RelayOrderRepository orders = mock(RelayOrderRepository.class);
+		orders = mock(RelayOrderRepository.class);
 		when(events.countByProductIdAndChannelTypeAndEventTypeIn(5L, "seo", List.of("view", "click")))
 				.thenReturn((long) VIEWS.size());
 		when(events.countByProductIdAndChannelTypeAndEventTypeInAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
 				eq(5L), eq("seo"), eq(List.of("view", "click")), any(), any()))
 				.thenAnswer(call -> between(VIEWS, call.getArgument(3), call.getArgument(4)));
-		when(orders.countByProductIdAndOrderedAtGreaterThanEqualAndOrderedAtLessThan(eq(5L), any(), any()))
+		when(orders.countMarketplaceSales(eq(5L), any(), any()))
 				.thenAnswer(call -> between(SALES, call.getArgument(1), call.getArgument(2)));
 		service = new ChannelNumbersService(events, mock(RelaySubscriberRepository.class), orders);
 
@@ -102,7 +103,30 @@ class ChannelNumbersServiceTest {
 
 	@Test
 	void withoutATestTheCardShowsAllViews() {
-		assertEquals("Listing views 7, Sales —", text(service.numbers(channel, Map.of())));
+		assertEquals("Listing views 7, Sales 3", text(service.numbers(channel, Map.of())));
+	}
+
+	@Test
+	void eachChannelShowsOnlyItsOwnSales() {
+		when(orders.countByProductIdAndSaleChannel(5L, "relay")).thenReturn(2L);
+		when(orders.countByProductIdAndSaleChannel(5L, "pinterest")).thenReturn(1L);
+
+		channel.setChannelType("relay");
+		assertEquals("Issue readers 0, Clicks 0, Sales 2", text(service.numbers(channel, Map.of())));
+		channel.setChannelType("pinterest");
+		assertEquals("Impressions 0, Clicks 0, Saves 0, Sales 1", text(service.numbers(channel, Map.of())));
+	}
+
+	@Test
+	void affiliateSalesStayUnknownWhileWhopHasNotSaid() {
+		channel.setChannelType("affiliates");
+		assertEquals("Affiliates —, Clicks —, Sales 0", text(service.numbers(channel, Map.of())));
+
+		when(orders.countByProductIdAndSaleChannelIsNull(5L)).thenReturn(1L);
+		assertEquals("Affiliates —, Clicks —, Sales —", text(service.numbers(channel, Map.of())));
+
+		when(orders.countByProductIdAndSaleChannel(5L, "affiliates")).thenReturn(4L);
+		assertEquals("Affiliates —, Clicks —, Sales 4", text(service.numbers(channel, Map.of())));
 	}
 
 	/** Mocks hide a misspelt query name, which would only fail when the app starts. */

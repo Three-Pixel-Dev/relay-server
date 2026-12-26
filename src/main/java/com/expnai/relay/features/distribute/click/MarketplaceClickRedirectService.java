@@ -21,6 +21,7 @@ import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.distribute.growth.DistributeEventService;
 import com.expnai.relay.features.distribute.growth.DistributeLinks;
+import com.expnai.relay.features.whop.service.WhopChannelCheckoutService;
 
 /**
  * Public hop for Marketplace SEO A/B: {@code GET /api/go/{channelId}} increments
@@ -40,6 +41,9 @@ public class MarketplaceClickRedirectService {
 
 	@Autowired(required = false)
 	private DistributeLinks links;
+
+	@Autowired(required = false)
+	private WhopChannelCheckoutService channelCheckouts;
 
 	public MarketplaceClickRedirectService(
 			RelayChannelRepository channelRepository,
@@ -108,6 +112,25 @@ public class MarketplaceClickRedirectService {
 		log.info("Marketplace click tracked channelId={} → {}", channelId, checkout);
 		return ResponseEntity.status(HttpStatus.FOUND)
 				.header(HttpHeaders.LOCATION, checkout.trim())
+				.build();
+	}
+
+	/** Emails keep this link after a channel is turned off, so it still reaches the ordinary checkout. */
+	@Transactional
+	public ResponseEntity<Void> buy(Long channelId) {
+		RelayChannel channel = channelRepository.findById(channelId).orElse(null);
+		if (channel == null || channel.getProduct() == null) {
+			return ResponseEntity.notFound().build();
+		}
+		String checkout = channelCheckouts != null
+				? channelCheckouts.checkoutUrl(channel)
+				: resolveCheckoutUrl(channel);
+		if (!StringUtils.hasText(checkout) || !isSafeHttpUrl(checkout)) {
+			return ResponseEntity.notFound().build();
+		}
+		return ResponseEntity.status(HttpStatus.FOUND)
+				.header(HttpHeaders.LOCATION, checkout.trim())
+				.header(HttpHeaders.CACHE_CONTROL, "no-store")
 				.build();
 	}
 

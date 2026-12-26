@@ -96,6 +96,9 @@ public class WhopApiClient {
 	public record WhopPlan(String id, String purchaseUrl) {
 	}
 
+	public record WhopCheckout(String id, String purchaseUrl) {
+	}
+
 	public record WhopWebhook(String id, String secret) {
 	}
 
@@ -287,6 +290,46 @@ public class WhopApiClient {
 			throw new BadGatewayException("Whop did not return a checkout link for the plan.");
 		}
 		return new WhopPlan(id, purchaseUrl);
+	}
+
+	/** A second checkout link for a plan. Whop copies {@code metadata} to every payment made through it. */
+	public WhopCheckout createCheckout(
+			String apiKey,
+			String accountId,
+			String planId,
+			String redirectUrl,
+			Map<String, String> metadata) {
+		Map<String, Object> body = new LinkedHashMap<>();
+		if (accountId != null && !accountId.isBlank()) {
+			body.put("account_id", accountId.trim());
+		}
+		body.put("variant_id", planId);
+		body.put("metadata", metadata);
+		if (redirectUrl != null && !redirectUrl.isBlank()) {
+			body.put("redirect_url", redirectUrl);
+		}
+		JsonNode node = call("POST", "/checkout_configurations", apiKey, body);
+		String id = text(node, "id");
+		String purchaseUrl = text(node, "purchase_url");
+		if (id == null || purchaseUrl == null) {
+			throw new BadGatewayException("Whop did not return a checkout link.");
+		}
+		return new WhopCheckout(id, purchaseUrl);
+	}
+
+	public JsonNode retrieveMembership(String apiKey, String membershipId) {
+		return call("GET", "/memberships/" + encodeSegment(membershipId), apiKey, null);
+	}
+
+	/** False when the key may not see affiliates; Whop then leaves the affiliate out without an error. */
+	public boolean canReadAffiliates(String apiKey, String accountId) {
+		try {
+			call("GET", "/product_affiliates?first=1&account_id=" + encodeSegment(accountId), apiKey, null);
+			return true;
+		}
+		catch (BusinessRuleException ex) {
+			return false;
+		}
 	}
 
 	/**
