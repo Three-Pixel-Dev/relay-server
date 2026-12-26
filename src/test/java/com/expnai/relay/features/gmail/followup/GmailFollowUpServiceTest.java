@@ -59,4 +59,19 @@ class GmailFollowUpServiceTest {
 
 		assertFalse(followUpService.canSendFollowUp(message));
 	}
+
+	@Test
+	void aShortTestDayBringsTheFollowUpsForward() {
+		org.springframework.test.util.ReflectionTestUtils.setField(followUpService, "day", java.time.Duration.ofMinutes(1));
+		RelayProspect prospect = new RelayProspect();
+		prospect.setId(5L);
+
+		java.time.Instant before = java.time.Instant.now();
+		followUpService.schedule(prospect, null, "three", "seven");
+
+		ArgumentCaptor<RelayOutreachMessage> saved = ArgumentCaptor.forClass(RelayOutreachMessage.class);
+		verify(outreachMessageRepository, org.mockito.Mockito.times(2)).save(saved.capture());
+		assertEquals(3, java.time.Duration.between(before, saved.getAllValues().get(0).getScheduledAt()).toMinutes());
+		assertEquals(7, java.time.Duration.between(before, saved.getAllValues().get(1).getScheduledAt()).toMinutes());
+	}
 }

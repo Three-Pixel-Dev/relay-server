@@ -40,8 +40,6 @@ public class PartnerFollowUpSender {
 
 	private static final Logger log = LoggerFactory.getLogger(PartnerFollowUpSender.class);
 
-	/** Least time between two emails, so a late day 3 does not arrive together with day 7. */
-	private static final Duration MIN_GAP = Duration.ofDays(3);
 	/** A follow-up that could not go out for this long is dropped: the creator has forgotten the first email. */
 	private static final Duration TOO_LATE = Duration.ofDays(7);
 	private static final Duration FIRST_RETRY = Duration.ofMinutes(10);
@@ -110,8 +108,8 @@ public class PartnerFollowUpSender {
 		if (last == null) {
 			return cancel(message, "NO_FIRST_EMAIL");
 		}
-		if (last.getSentAt().plus(MIN_GAP).isAfter(now)) {
-			message.setScheduledAt(last.getSentAt().plus(MIN_GAP));
+		if (last.getSentAt().plus(followUps.minGap()).isAfter(now)) {
+			message.setScheduledAt(last.getSentAt().plus(followUps.minGap()));
 			messages.save(message);
 			return null;
 		}

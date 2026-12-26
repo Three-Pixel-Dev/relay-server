@@ -1,9 +1,10 @@
 package com.expnai.relay.features.gmail.followup;
 
+import java.time.Duration;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,12 +24,21 @@ public class GmailFollowUpService {
 	private final RelayOutreachMessageRepository outreachMessageRepository;
 	private final RelaySuppressionRepository suppressionRepository;
 
+	/** One day; shorter only to test the follow-ups. */
+	@Value("${relay.partners.follow-up-day:1d}")
+	private Duration day = Duration.ofDays(1);
+
+	/** Least time between two emails, so a late day 3 does not arrive together with day 7. */
+	public Duration minGap() {
+		return day.multipliedBy(3);
+	}
+
 	/** Plans the day 3 and day 7 emails. {@code mailbox} is null when the first email went out over SMTP. */
 	@Transactional
 	public void schedule(RelayProspect prospect, RelayGmailMailbox mailbox, String day3, String day7) {
 		Instant now = Instant.now();
-		plan(prospect, mailbox, 2, day3, now.plus(3, ChronoUnit.DAYS));
-		plan(prospect, mailbox, 3, day7, now.plus(7, ChronoUnit.DAYS));
+		plan(prospect, mailbox, 2, day3, now.plus(day.multipliedBy(3)));
+		plan(prospect, mailbox, 3, day7, now.plus(day.multipliedBy(7)));
 	}
 
 	private void plan(RelayProspect prospect, RelayGmailMailbox mailbox, int step, String body, Instant when) {
