@@ -48,6 +48,10 @@ public class DistributeLinks {
 		return api + "/api/public/distribute/products/" + productId + "/sample.pdf";
 	}
 
+	public String cover(Long productId) {
+		return api + "/api/public/distribute/products/" + productId + "/cover";
+	}
+
 	private static String trim(String value) {
 		if (!StringUtils.hasText(value)) {
 			return "";

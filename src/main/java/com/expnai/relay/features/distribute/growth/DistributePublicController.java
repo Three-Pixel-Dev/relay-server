@@ -1,9 +1,14 @@
 package com.expnai.relay.features.distribute.growth;
 
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -44,6 +49,11 @@ public class DistributePublicController {
 			String checkoutUrl, boolean sample, String sampleUrl) {
 	}
 
+	/** A featured product as the storefront shows it; coverUrl is null when there is no cover image. */
+	public record StorefrontItem(Long productId, String title, String author, String link, String coverUrl,
+			String preview) {
+	}
+
 	public record SignupRequest(String email, Boolean consent, String source) {
 	}
 
@@ -81,6 +91,20 @@ public class DistributePublicController {
 				.body(pdf);
 	}
 
+	@Transactional
+	@GetMapping("/products/{productId}/cover")
+	public ResponseEntity<Resource> cover(@PathVariable Long productId) {
+		publicProduct(productId);
+		Path cover = reader.cover(productId);
+		if (cover == null) {
+			throw new ResourceNotFoundException("This cover is not available.");
+		}
+		return ResponseEntity.ok()
+				.contentType(MediaType.IMAGE_PNG)
+				.cacheControl(CacheControl.maxAge(Duration.ofHours(1)).cachePublic())
+				.body(new FileSystemResource(cover));
+	}
+
 	@PostMapping("/products/{productId}/signup")
 	public ApiResponse<Void> signup(@PathVariable Long productId, @RequestBody SignupRequest request) {
 		subscribe(productId, request);
@@ -91,7 +115,16 @@ public class DistributePublicController {
 	@GetMapping("/storefront")
 	public ApiResponse<Map<String, Object>> storefront() {
 		String week = RelayDiscoveryService.currentWeekKey();
-		return ApiResponse.ok("OK", Map.of("week", week, "items", discovery.items(week)));
+		return ApiResponse.ok("OK", Map.of("week", week,
+				"items", discovery.items(week).stream().map(this::storefrontItem).toList()));
+	}
+
+	private StorefrontItem storefrontItem(DiscoveryIssueService.Item item) {
+		Long id = item.productId();
+		List<RelaySection> sections = reader.writtenSections(id);
+		return new StorefrontItem(id, item.title(), item.author(), item.link(),
+				reader.cover(id) != null ? links.cover(id) : null,
+				sections.isEmpty() ? "" : DistributeProductReader.excerpt(sections.get(0).getText(), 220));
 	}
 
 	@PostMapping("/storefront/subscribe")
