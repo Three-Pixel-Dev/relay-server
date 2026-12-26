@@ -76,18 +76,19 @@ public class PinScheduleService implements DistributeJobHandler {
 	/** Queues this week's pins; returns how many are waiting. */
 	@Transactional
 	public int queueWeek(Long productId, int week) {
-		int queued = 0;
-		for (int i = 0; i < PER_WEEK; i++) {
+		int size = weekSize(week);
+		for (int i = 0; i < size; i++) {
 			int number = (week - 1) * PER_WEEK + i;
-			if (number >= TOTAL) {
-				break;
-			}
 			jobs.schedule(productId, JOB, null,
 					Instant.now().plus(Duration.ofDays(i / 2)).plus(Duration.ofHours(8L * (i % 2))),
 					"pin:" + productId + ":" + number, String.valueOf(number));
-			queued++;
 		}
-		return queued;
+		return size;
+	}
+
+	/** How many pins the given week of the plan holds: 14, fewer in the last week, then none. */
+	static int weekSize(int week) {
+		return Math.clamp(TOTAL - (week - 1) * PER_WEEK, 0, PER_WEEK);
 	}
 
 	@Override

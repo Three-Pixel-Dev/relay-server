@@ -5,9 +5,11 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,10 +45,12 @@ import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.auth.security.RelayUserPrincipal;
 import com.expnai.relay.features.distribute.catalog.DistributeChannelDef;
 import com.expnai.relay.features.distribute.dto.DistributeChannelOnRequest;
+import com.expnai.relay.features.distribute.dto.WeekPlanResponse;
 import com.expnai.relay.features.distribute.service.RelayDistributeService;
 import com.expnai.relay.features.distribute.remote.DistributeRemoteStopService;
 import com.expnai.relay.features.distribute.growth.DistributeJobService;
 import com.expnai.relay.features.distribute.growth.LeadSequenceService;
+import com.expnai.relay.features.distribute.growth.WeekPlanService;
 import com.expnai.relay.features.distribute.setup.DistributeChannelSetupStub;
 import com.expnai.relay.features.distribute.seo.SeoTitleAbTestService;
 import com.expnai.relay.features.distribute.worker.DistributeOutboundWorker;
@@ -80,6 +84,7 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 	private final DistributeRemoteStopService remoteStopService;
 	private final ObjectMapper objectMapper;
 	private final RelaySubscriptionRepository subscriptionRepository;
+	private final WeekPlanService weekPlanService;
 
 	/** One approval covers one week of work. */
 	/** How long one approval lasts. Shorten only to test a week's work. */
@@ -185,8 +190,48 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 	}
 
 	@Override
+	@Transactional(readOnly = true)
+	public ApiResponse<List<WeekPlanResponse>> weekPlan(Long productId) {
+		productRepository.findByIdAndUserId(productId, currentUserId())
+				.orElseThrow(() -> new ResourceNotFoundException("Product not found"));
+		Instant now = Instant.now();
+		return ApiResponse.ok("Week plan", channelRepository.findByProductIdAndEnabledTrueOrderByIdAsc(productId)
+				.stream()
+				.map(channel -> weekPlanService.plan(channel, nextApproval(channel, now)))
+				.toList());
+	}
+
+	/** When the channel can be approved again; null when it can be approved now. */
+	private Instant nextApproval(RelayChannel channel, Instant now) {
+		return batchRepository.findFirstByChannelIdOrderByApprovedAtDesc(channel.getId())
+				.map(RelayBatch::getApprovedAt)
+				.map(last -> last.plus(approvalPeriod))
+				.filter(free -> free.isAfter(now))
+				.orElse(null);
+	}
+
+	/** The chosen channels among those that are on; all of them when none are named. */
+	private static List<RelayChannel> chosen(List<RelayChannel> enabled, List<String> channelIds) {
+		if (channelIds == null) {
+			return enabled;
+		}
+		if (channelIds.isEmpty()) {
+			throw new BusinessRuleException("Choose at least one channel to approve.");
+		}
+		List<RelayChannel> chosen = new ArrayList<>();
+		for (String id : new LinkedHashSet<>(channelIds)) {
+			chosen.add(enabled.stream()
+					.filter(channel -> channel.getChannelType().equalsIgnoreCase(id))
+					.findFirst()
+					.orElseThrow(() -> new BusinessRuleException(
+							"One of the chosen channels is off. Turn it on, then approve again.")));
+		}
+		return chosen;
+	}
+
+	@Override
 	@Transactional
-	public ApiResponse<RelayProductResponse> approveWeek(Long productId) {
+	public ApiResponse<RelayProductResponse> approveWeek(Long productId, List<String> channelIds) {
 		RelayProduct product = requireDistributeUnlocked(productId);
 		requireActivePlan(product.getUser().getId());
 		List<RelayChannel> enabled = channelRepository.findByProductIdAndEnabledTrueOrderByIdAsc(productId);
@@ -197,12 +242,9 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		Instant now = Instant.now();
 		List<RelayChannel> due = new ArrayList<>();
 		Instant nextAt = null;
-		for (RelayChannel channel : enabled) {
-			Instant last = batchRepository.findFirstByChannelIdOrderByApprovedAtDesc(channel.getId())
-					.map(RelayBatch::getApprovedAt)
-					.orElse(null);
-			Instant free = last != null ? last.plus(approvalPeriod) : null;
-			if (free == null || !free.isAfter(now)) {
+		for (RelayChannel channel : chosen(enabled, channelIds)) {
+			Instant free = nextApproval(channel, now);
+			if (free == null) {
 				due.add(channel);
 			}
 			else if (nextAt == null || free.isBefore(nextAt)) {
@@ -216,7 +258,8 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 
 		RelayUser user = requireCurrentUser();
 		recordAudit(user, product, "DISTRIBUTE_WEEK_APPROVE",
-				"Approved weekly batch for " + due.size() + " channel(s)");
+				"Approved weekly batch for " + due.stream().map(RelayChannel::getChannelType)
+						.collect(Collectors.joining(", ")));
 
 		List<Long> batchIds = new ArrayList<>();
 		for (RelayChannel channel : due) {

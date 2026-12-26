@@ -1,5 +1,8 @@
 package com.expnai.relay.features.distribute.controller;
 
+import java.util.List;
+
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -7,7 +10,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.expnai.relay.common.web.ApiResponse;
+import com.expnai.relay.features.distribute.dto.ApproveWeekRequest;
 import com.expnai.relay.features.distribute.dto.DistributeChannelOnRequest;
+import com.expnai.relay.features.distribute.dto.WeekPlanResponse;
 import com.expnai.relay.features.distribute.service.RelayDistributeService;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 
@@ -40,9 +45,17 @@ public class RelayDistributeController {
 		return distributeService.turnOff(productId, channel);
 	}
 
+	@GetMapping("/week")
+	@Operation(summary = "What approving each enabled channel would start this week")
+	public ApiResponse<List<WeekPlanResponse>> weekPlan(@PathVariable Long productId) {
+		return distributeService.weekPlan(productId);
+	}
+
 	@PostMapping("/week")
-	@Operation(summary = "Approve this week's batch for all enabled channels (creates RelayBatch; nothing posts without this)")
-	public ApiResponse<RelayProductResponse> approveWeek(@PathVariable Long productId) {
-		return distributeService.approveWeek(productId);
+	@Operation(summary = "Approve this week's batch for the chosen channels, or all enabled ones without a body (creates RelayBatch; nothing posts without this)")
+	public ApiResponse<RelayProductResponse> approveWeek(
+			@PathVariable Long productId,
+			@RequestBody(required = false) ApproveWeekRequest request) {
+		return distributeService.approveWeek(productId, request != null ? request.channels() : null);
 	}
 }

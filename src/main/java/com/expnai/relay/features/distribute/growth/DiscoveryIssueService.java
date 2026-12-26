@@ -57,14 +57,18 @@ public class DiscoveryIssueService implements DistributeJobHandler {
 						links.tracked(channel.getId(), product.getId(), "relay"));
 	}
 
+	/** The week's email goes out from Thursday 14:00 UTC. */
+	static boolean isDue(ZonedDateTime now) {
+		int day = now.getDayOfWeek().getValue();
+		return day > DayOfWeek.THURSDAY.getValue()
+				|| (day == DayOfWeek.THURSDAY.getValue() && now.getHour() >= 14);
+	}
+
 	@Transactional
 	public void queueIssue() {
 		ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-		int day = now.getDayOfWeek().getValue();
-		boolean due = day > DayOfWeek.THURSDAY.getValue()
-				|| (day == DayOfWeek.THURSDAY.getValue() && now.getHour() >= 14);
 		String week = RelayDiscoveryService.currentWeekKey();
-		if (!due || !mail.isConfigured() || items(week).isEmpty()) {
+		if (!isDue(now) || !mail.isConfigured() || items(week).isEmpty()) {
 			return;
 		}
 		for (RelaySubscriber subscriber : subscribers

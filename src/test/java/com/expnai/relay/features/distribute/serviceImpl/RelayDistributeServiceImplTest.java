@@ -104,7 +104,8 @@ class RelayDistributeServiceImplTest {
 				seoTitleAbTestService, outboundWorker, productService,
 				mock(com.expnai.relay.features.distribute.remote.DistributeRemoteStopService.class),
 				new ObjectMapper(),
-				subscriptions);
+				subscriptions,
+				mock(com.expnai.relay.features.distribute.growth.WeekPlanService.class));
 		when(subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(eq(7L), any()))
 				.thenReturn(Optional.of(new com.expnai.relay.domain.entity.RelaySubscription()));
 
@@ -211,6 +212,40 @@ class RelayDistributeServiceImplTest {
 		assertNull(batch.getPostedAt());
 		assertEquals(1, channel.getWeekNumber());
 		verify(outboundWorker).processBatchAsync(batch.getId(), 7L);
+	}
+
+	private RelayChannel on(long id, String type) {
+		RelayChannel channel = new RelayChannel();
+		channel.setId(id);
+		channel.setProduct(product);
+		channel.setChannelType(type);
+		channel.setEnabled(true);
+		channel.setWeekNumber(0);
+		return channel;
+	}
+
+	@Test
+	void onlyTheChosenChannelsAreApproved() {
+		RelayChannel seo = on(9L, "seo");
+		RelayChannel relay = on(10L, "relay");
+		when(channels.findByProductIdAndEnabledTrueOrderByIdAsc(5L)).thenReturn(List.of(seo, relay));
+
+		service.approveWeek(5L, List.of("relay"));
+
+		ArgumentCaptor<RelayBatch> captor = ArgumentCaptor.forClass(RelayBatch.class);
+		verify(batches).save(captor.capture());
+		assertEquals("relay", captor.getValue().getChannel().getChannelType());
+		assertEquals(0, seo.getWeekNumber());
+		assertEquals(1, relay.getWeekNumber());
+	}
+
+	@Test
+	void anEmptyChoiceOrAChannelThatIsOffApprovesNothing() {
+		when(channels.findByProductIdAndEnabledTrueOrderByIdAsc(5L)).thenReturn(List.of(on(9L, "seo")));
+
+		assertThrows(BusinessRuleException.class, () -> service.approveWeek(5L, List.of()));
+		assertThrows(BusinessRuleException.class, () -> service.approveWeek(5L, List.of("seo", "paid")));
+		verify(batches, never()).save(any());
 	}
 
 	@Test
