@@ -9,6 +9,7 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Async;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -39,6 +40,7 @@ import com.expnai.relay.features.ai.SourceSummaryLlmService;
 import com.expnai.relay.features.ai.SourceSummaryLlmService.GeneratedSourceProfile;
 import com.expnai.relay.features.ai.SourceSummaryLlmService.ThemeItem;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
+import com.expnai.relay.features.product.event.BuildStepReadyEvent;
 import com.expnai.relay.features.product.ingest.SourceParserService.ParseResult;
 import com.expnai.relay.features.product.ingest.SourceParserService.PassageChunk;
 import com.expnai.relay.features.product.ingest.SourceQualityService.QualityCheckResult;
@@ -77,6 +79,7 @@ public class SourceIngestionWorker {
 	private final ProductSseHub productSseHub;
 	private final TransactionTemplate transactionTemplate;
 	private final ObjectMapper objectMapper;
+	private final ApplicationEventPublisher eventPublisher;
 
 	@Async("relayIngestionTaskExecutor")
 	public void ingestAndSummarizeAsync(
@@ -598,6 +601,7 @@ public class SourceIngestionWorker {
 		});
 
 		publishTerminalProduct(productId);
+		eventPublisher.publishEvent(new BuildStepReadyEvent(productId, 0));
 	}
 
 	private List<ThemeItem> scoreThemesFromRetrieval(

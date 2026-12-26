@@ -6,6 +6,7 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -14,6 +15,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
@@ -23,6 +26,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -30,6 +34,7 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import com.expnai.relay.common.exception.BusinessRuleException;
+import com.expnai.relay.common.persistence.AuditUserContext;
 import com.expnai.relay.common.exception.InvalidSessionException;
 import com.expnai.relay.common.exception.ResourceNotFoundException;
 import com.expnai.relay.common.web.ApiResponse;
@@ -102,6 +107,8 @@ import lombok.RequiredArgsConstructor;
 @Service
 @RequiredArgsConstructor
 public class RelayProductServiceImpl implements RelayProductService {
+
+	private static final Logger log = LoggerFactory.getLogger(RelayProductServiceImpl.class);
 
 	private static final String[] BUILD_STEPS = {
 			"Sources and what you know",
@@ -225,12 +232,18 @@ public class RelayProductServiceImpl implements RelayProductService {
 					+ (!clientName.isEmpty() ? " for " + clientName : "")
 					+ ". I read them, index every passage so the product can cite it, and show you what I found before anything is written. "
 					+ formatEstimateSentence(aiPricingService.estimateSourcesUsd(), ".");
+			if (mode == RelayBuildMode.FAST) {
+				greeting += fastGreetingSuffix(product, totalSources > 0);
+			}
 			saveThreadMessage(product, RelayThreadWho.RELAY, greeting);
 		}
 		else {
 			String greeting = !displaySubject.isEmpty()
 					? "Got it: **" + displaySubject + "**. Let me find where that is worth money. I read what people search for, what already sells, what reviews complain about, and come back with four profitable pockets."
 					: "No input is fine. I’ll propose pockets from what sells this month.";
+			if (mode == RelayBuildMode.FAST) {
+				greeting += fastGreetingSuffix(product, false);
+			}
 			saveThreadMessage(product, RelayThreadWho.RELAY, greeting);
 			product.setBuildStep(1);
 			product.setStepStatus("todo");
@@ -242,16 +255,38 @@ public class RelayProductServiceImpl implements RelayProductService {
 		product = productRepository.save(product);
 		recordAudit(user, product, "PRODUCT_CREATE", "Created product (sources=" + totalSources + ")");
 
-		if (mode == RelayBuildMode.FAST && !createdSources.isEmpty() && pendingFiles == 0) {
-			try {
-				return proceed(product.getId());
-			}
-			catch (BusinessRuleException ignored) {
-				// If AI keys are not connected yet, return the created product on step 0 so UI prompts for keys.
-			}
+		if (mode == RelayBuildMode.FAST && pendingFiles == 0) {
+			return startFastStep(user, product);
 		}
 
 		return ApiResponse.created("Product created", toResponse(product));
+	}
+
+	private ApiResponse<RelayProductResponse> startFastStep(RelayUser user, RelayProduct product) {
+		try {
+			return proceed(user, product);
+		}
+		catch (BusinessRuleException ex) {
+			return missingKeyFallback(product, "Product created", ex, true);
+		}
+	}
+
+	private String fastGreetingSuffix(RelayProduct product, boolean hasSources) {
+		StringBuilder sb = new StringBuilder();
+		sb.append(" Fast mode: I’ll run to the first draft and stop after the first section so you can approve the voice. ");
+		try {
+			RelayProduct probe = new RelayProduct();
+			probe.setStage(RelayProductStage.BUILD);
+			probe.setBuildStep(hasSources ? 0 : 1);
+			probe.setStepStatus("todo");
+			probe.setProductType(null);
+			aiPricingService.estimateRemainingUsd(probe, hasSources ? 1 : 0, 0, 0)
+					.ifPresent(est -> sb.append("Estimated total to Ready: ~$").append(est).append(". "));
+		}
+		catch (Exception ex) {
+			log.debug("Fast greeting estimate unavailable: {}", ex.getMessage());
+		}
+		return sb.toString();
 	}
 
 	@Override
@@ -322,6 +357,7 @@ public class RelayProductServiceImpl implements RelayProductService {
 		if (files == null || files.isEmpty()) {
 			throw new BusinessRuleException("No files provided for upload.");
 		}
+		boolean wasStepZeroTodo = product.getBuildStep() == 0 && "todo".equals(product.getStepStatus());
 		for (MultipartFile file : files) {
 			if (file == null || file.isEmpty()) {
 				continue;
@@ -337,6 +373,15 @@ public class RelayProductServiceImpl implements RelayProductService {
 			sourceRepository.save(source);
 		}
 		resetStepZeroIfApplicable(product);
+		if (product.getMode() == RelayBuildMode.FAST && wasStepZeroTodo
+				&& product.getBuildStep() == 0 && "todo".equals(product.getStepStatus())) {
+			try {
+				return proceed(requireCurrentUser(), product);
+			}
+			catch (BusinessRuleException ex) {
+				return missingKeyFallback(product, "Files uploaded", ex, false);
+			}
+		}
 		return ApiResponse.ok("Files uploaded", toResponse(product));
 	}
 
@@ -408,8 +453,11 @@ public class RelayProductServiceImpl implements RelayProductService {
 	@Override
 	@Transactional
 	public ApiResponse<RelayProductResponse> proceed(Long productId) {
-		RelayUser user = requireCurrentUser();
-		RelayProduct product = requireOwnedProductForUpdate(productId);
+		return proceed(requireCurrentUser(), requireOwnedProductForUpdate(productId));
+	}
+
+	ApiResponse<RelayProductResponse> proceed(RelayUser user, RelayProduct product) {
+		Long productId = product.getId();
 
 		if (product.getStage() != RelayProductStage.BUILD || "running".equals(product.getStepStatus())) {
 			return ApiResponse.ok("OK", toResponse(product));
@@ -543,7 +591,9 @@ public class RelayProductServiceImpl implements RelayProductService {
 				product.setStepStatus("review");
 				product.setStepProgress(null);
 				product = productRepository.save(product);
-				if (product.getProductType() == null) {
+				if (product.getProductType() == null
+						&& !(product.getMode() == RelayBuildMode.FAST
+								&& (product.getStepNote() == null || product.getStepNote().isBlank()))) {
 					saveThreadMessage(product, RelayThreadWho.RELAY,
 							"What shape should it take? Planners and workbooks sell most on Etsy; a guide teaches best; a checklist makes a strong lead magnet.");
 				}
@@ -788,8 +838,11 @@ public class RelayProductServiceImpl implements RelayProductService {
 	@Override
 	@Transactional
 	public ApiResponse<RelayProductResponse> approve(Long productId) {
-		RelayUser user = requireCurrentUser();
-		RelayProduct product = requireOwnedProductForUpdate(productId);
+		return approve(requireCurrentUser(), requireOwnedProductForUpdate(productId), false);
+	}
+
+	ApiResponse<RelayProductResponse> approve(RelayUser user, RelayProduct product, boolean automatic) {
+		Long productId = product.getId();
 
 		String currentStatus = product.getStepStatus();
 		if (!"review".equals(currentStatus) && !"gate".equals(currentStatus)) {
@@ -800,8 +853,11 @@ public class RelayProductServiceImpl implements RelayProductService {
 			final String chatKey = aiCredentialService.requireChatModelKey(user.getId());
 			final String embedKey = resolveOptionalEmbedKey(productId, user.getId());
 
-			recordAudit(user, product, "PRODUCT_APPROVE_VOICE", "Approved manuscript voice on step 4");
-			saveThreadMessage(product, RelayThreadWho.YOU, "Voice approved. Write the rest.");
+			recordAudit(user, product, "PRODUCT_APPROVE_VOICE",
+					"Approved manuscript voice on step 4" + (automatic ? " (fast mode)" : ""));
+			if (!automatic) {
+				saveThreadMessage(product, RelayThreadWho.YOU, "Voice approved. Write the rest.");
+			}
 
 			product.setVoiceApproved(true);
 			product.setCancelled(false);
@@ -834,8 +890,12 @@ public class RelayProductServiceImpl implements RelayProductService {
 			if (chosen == null) {
 				throw new BusinessRuleException("Pick a pocket before continuing.");
 			}
-			recordAudit(user, product, "PRODUCT_APPROVE", "Approved step 1 (pocket " + chosen.getId() + ": " + chosen.getNiche() + ")");
-			saveThreadMessage(product, RelayThreadWho.YOU, "Picked: **" + chosen.getNiche() + "**");
+			recordAudit(user, product, "PRODUCT_APPROVE",
+					"Approved step 1 (pocket " + chosen.getId() + ": " + chosen.getNiche() + ")"
+							+ (automatic ? " (fast mode)" : ""));
+			if (!automatic) {
+				saveThreadMessage(product, RelayThreadWho.YOU, "Picked: **" + chosen.getNiche() + "**");
+			}
 
 			if (product.isAutoNamed() && chosen.getNiche() != null && !chosen.getNiche().isBlank()) {
 				String nicheName = chosen.getNiche().trim();
@@ -850,17 +910,25 @@ public class RelayProductServiceImpl implements RelayProductService {
 			product = productRepository.save(product);
 
 			saveThreadMessage(product, RelayThreadWho.RELAY,
-					"Next: **Product type**. Press Proceed to check live marketplace prices and pick the format that fits **"
-							+ chosen.getNiche() + "** best.");
-			return ApiResponse.ok("Pocket confirmed", toResponse(product));
+					"Next: **Product type**. "
+							+ (product.getMode() == RelayBuildMode.FAST
+									? "Checking live marketplace prices and picking the format that fits **"
+											+ chosen.getNiche() + "** best."
+									: "Press Proceed to check live marketplace prices and pick the format that fits **"
+											+ chosen.getNiche() + "** best."));
+			return maybeAutoStartAfterApprove(user, product, 2, "Pocket confirmed");
 		}
 
 		if (product.getBuildStep() == 2) {
 			if (product.getProductType() == null) {
 				throw new BusinessRuleException("Pick a product type before continuing.");
 			}
-			recordAudit(user, product, "PRODUCT_APPROVE", "Approved step 2 (" + product.getProductType().getCode() + ")");
-			saveThreadMessage(product, RelayThreadWho.YOU, productTypeLabel(product.getProductType()));
+			recordAudit(user, product, "PRODUCT_APPROVE",
+					"Approved step 2 (" + product.getProductType().getCode() + ")"
+							+ (automatic ? " (fast mode)" : ""));
+			if (!automatic) {
+				saveThreadMessage(product, RelayThreadWho.YOU, productTypeLabel(product.getProductType()));
+			}
 
 			product.setBuildStep(3);
 			product.setStepStatus("todo");
@@ -870,11 +938,14 @@ public class RelayProductServiceImpl implements RelayProductService {
 
 			saveThreadMessage(product, RelayThreadWho.RELAY,
 					"Next: **Structure**. A table of contents with the moment each section owns.");
-			return ApiResponse.ok("Product type confirmed", toResponse(product));
+			return maybeAutoStartAfterApprove(user, product, 3, "Product type confirmed");
 		}
 
-		recordAudit(user, product, "PRODUCT_APPROVE", "Approved step " + product.getBuildStep());
-		saveThreadMessage(product, RelayThreadWho.YOU, "Looks good.");
+		recordAudit(user, product, "PRODUCT_APPROVE",
+				"Approved step " + product.getBuildStep() + (automatic ? " (fast mode)" : ""));
+		if (!automatic) {
+			saveThreadMessage(product, RelayThreadWho.YOU, "Looks good.");
+		}
 
 		if (product.getBuildStep() == 0) {
 			RelaySourceProfile profile = sourceProfileRepository.findByProductId(productId).orElse(null);
@@ -885,6 +956,9 @@ public class RelayProductServiceImpl implements RelayProductService {
 			product.setBuildStep(1);
 			product.setStepStatus("todo");
 			product.setStepProgress(null);
+			if (product.getMode() == RelayBuildMode.FAST) {
+				product.setStepNote(null);
+			}
 			product = productRepository.save(product);
 			saveThreadMessage(product, RelayThreadWho.RELAY,
 					"Next: **Profitable pockets**. "
@@ -933,7 +1007,227 @@ public class RelayProductServiceImpl implements RelayProductService {
 					"Next: **Ready**. Pages laid out, PDF, EPUB, DOCX, mockups.");
 		}
 
+		if (product.getBuildStep() >= 1 && product.getBuildStep() <= 6
+				&& "todo".equals(product.getStepStatus())) {
+			return maybeAutoStartAfterApprove(user, product, product.getBuildStep(), "Step approved");
+		}
 		return ApiResponse.ok("Step approved", toResponse(product));
+	}
+
+	@Override
+	@Transactional(propagation = Propagation.REQUIRES_NEW)
+	public ApiResponse<RelayProductResponse> continueFastBuild(Long productId) {
+		RelayProduct locked = productRepository.findByIdForUpdate(productId)
+				.orElseThrow(() -> new ResourceNotFoundException("Product not found"));
+		return continueFastBuild(locked);
+	}
+
+	ApiResponse<RelayProductResponse> continueFastBuild(RelayProduct lockedProduct) {
+		RelayUser owner = lockedProduct.getUser();
+		if (owner == null) {
+			return ApiResponse.ok("OK", toResponse(lockedProduct));
+		}
+		Long previousUserId = AuditUserContext.getCurrentUserId().orElse(null);
+		AuditUserContext.setCurrentUserId(owner.getId());
+		try {
+			return doContinueFastBuild(owner, lockedProduct);
+		}
+		finally {
+			if (previousUserId == null) {
+				AuditUserContext.clear();
+			}
+			else {
+				AuditUserContext.setCurrentUserId(previousUserId);
+			}
+		}
+	}
+
+	private ApiResponse<RelayProductResponse> doContinueFastBuild(RelayUser user, RelayProduct product) {
+		Long productId = product.getId();
+		if (product.getMode() != RelayBuildMode.FAST || product.getStage() != RelayProductStage.BUILD
+				|| product.isCancelled() || !"review".equals(product.getStepStatus())) {
+			return ApiResponse.ok("OK", toResponse(product));
+		}
+		if (product.getStepNote() != null && !product.getStepNote().isBlank()) {
+			return ApiResponse.ok("OK", toResponse(product));
+		}
+		int step = product.getBuildStep();
+		if (step >= 4) {
+			return ApiResponse.ok("OK", toResponse(product));
+		}
+		if (step == 0) {
+			RelaySourceProfile profile = sourceProfileRepository.findByProductId(productId).orElse(null);
+			if (profile == null || !profile.isViable()) {
+				return ApiResponse.ok("OK", toResponse(product));
+			}
+			return approve(user, product, true);
+		}
+		if (step == 1) {
+			List<RelayPocket> pockets = pocketRepository.findByProductIdOrderByIdAsc(productId);
+			if (pockets.isEmpty()) {
+				return ApiResponse.ok("OK", toResponse(product));
+			}
+			RelayPocket chosen = pockets.stream().filter(RelayPocket::isRecommended).findFirst().orElse(null);
+			if (chosen == null) {
+				chosen = pockets.stream().max((a, b) -> Integer.compare(pocketTotalScore(a), pocketTotalScore(b))).orElse(null);
+			}
+			if (chosen == null) {
+				return ApiResponse.ok("OK", toResponse(product));
+			}
+			product.setChosenPocket(chosen);
+			product.setTypePriceSuggestionsJson(null);
+			product.setStepNote(null);
+			product = productRepository.save(product);
+			boolean hasRecommended = pockets.stream().anyMatch(RelayPocket::isRecommended);
+			recordAudit(user, product, "PRODUCT_CHOOSE_POCKET",
+					"Fast mode selected pocket " + chosen.getId() + ": " + chosen.getNiche());
+			saveThreadMessage(product, RelayThreadWho.RELAY,
+					"Fast mode picked **" + chosen.getNiche() + "**, "
+							+ (hasRecommended ? "the recommended pocket" : "the highest scoring pocket")
+							+ ". You can change it when the first section is ready.");
+			return approve(user, product, true);
+		}
+		if (step == 2) {
+			RelayProductType recommended = recommendedType(product);
+			RelayProductType chosenType = recommended != null ? recommended : RelayProductType.EBOOK;
+			product.setProductType(chosenType);
+			product.setStepNote(null);
+			product = productRepository.save(product);
+			recordAudit(user, product, "PRODUCT_CHOOSE_TYPE",
+					"Fast mode selected product type " + chosenType.getCode());
+			saveThreadMessage(product, RelayThreadWho.RELAY,
+					"Fast mode picked **" + productTypeLabel(chosenType) + "**, "
+							+ (recommended != null ? "the best fit for this pocket" : "a safe default for this pocket")
+							+ ". You can change it when the first section is ready.");
+			return approve(user, product, true);
+		}
+		if (step == 3) {
+			List<RelaySection> sections = sectionRepository.findByProductIdOrderBySortOrderAscIdAsc(productId);
+			if (sections.isEmpty()) {
+				return ApiResponse.ok("OK", toResponse(product));
+			}
+			return approve(user, product, true);
+		}
+		return ApiResponse.ok("OK", toResponse(product));
+	}
+
+	private int pocketTotalScore(RelayPocket pocket) {
+		if (pocket.getScoresJson() == null || pocket.getScoresJson().isBlank()) {
+			return 0;
+		}
+		try {
+			RelayProductResponse.PocketScoresDto scores = objectMapper.readValue(pocket.getScoresJson(), RelayProductResponse.PocketScoresDto.class);
+			return scores.pain() + scores.worse() + scores.power() + scores.speed();
+		}
+		catch (Exception ignored) {
+			return 0;
+		}
+	}
+
+	private RelayProductType recommendedType(RelayProduct product) {
+		if (product.getTypePriceSuggestionsJson() == null || product.getTypePriceSuggestionsJson().isBlank()) {
+			return null;
+		}
+		try {
+			Map<String, RelayProductResponse.TypePriceSuggestionDto> suggestions = objectMapper.readValue(
+					product.getTypePriceSuggestionsJson(),
+					new TypeReference<Map<String, RelayProductResponse.TypePriceSuggestionDto>>() {
+				});
+			for (Map.Entry<String, RelayProductResponse.TypePriceSuggestionDto> entry : suggestions.entrySet()) {
+				if (Boolean.TRUE.equals(entry.getValue().recommended())) {
+					try {
+						return RelayProductType.fromCode(entry.getKey());
+					}
+					catch (IllegalArgumentException ignored) {
+						return null;
+					}
+				}
+			}
+		}
+		catch (Exception ignored) {
+		}
+		return null;
+	}
+
+	@Override
+	@Transactional
+	public ApiResponse<RelayProductResponse> reopenFastChoice(Long productId, String step) {
+		RelayUser user = requireCurrentUser();
+		RelayProduct product = requireOwnedProductForUpdate(productId);
+		if (product.getMode() != RelayBuildMode.FAST || product.getStage() != RelayProductStage.BUILD
+				|| product.getBuildStep() != 4 || !"gate".equals(product.getStepStatus())) {
+			throw new BusinessRuleException("Fast choices can only be reopened at the voice gate.");
+		}
+		String target = step != null ? step.trim().toLowerCase(Locale.ROOT) : "";
+		if (!"pocket".equals(target) && !"type".equals(target)) {
+			throw new BusinessRuleException("Step must be 'pocket' or 'type'.");
+		}
+		citationRepository.deleteHardByProductId(productId);
+		sectionRepository.deleteHardByProductId(productId);
+		product.setWordCount(0);
+		product.setVoiceApproved(false);
+		product.setProductType(null);
+		product.setStepProgress(null);
+		product.setStepNote(null);
+		if ("type".equals(target)) {
+			product.setBuildStep(2);
+			product.setStepStatus("review");
+			recordAudit(user, product, "PRODUCT_FAST_REOPEN", "Reopened product type choice");
+			saveThreadMessage(product, RelayThreadWho.RELAY,
+					"Back to **Product type**. Pick a format and confirm, and Fast will run on to the first section.");
+		}
+		else {
+			product.setChosenPocket(null);
+			product.setTypePriceSuggestionsJson(null);
+			product.setBuildStep(1);
+			product.setStepStatus("review");
+			recordAudit(user, product, "PRODUCT_FAST_REOPEN", "Reopened pocket choice");
+			saveThreadMessage(product, RelayThreadWho.RELAY,
+				"Back to **Profitable pockets**. Pick a pocket and confirm, and Fast will run on to the first section.");
+		}
+		product = productRepository.save(product);
+		return ApiResponse.ok("Choice reopened", toResponse(product));
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public ApiResponse<Map<String, Object>> fastEstimate(boolean hasSources) {
+		RelayProduct probe = new RelayProduct();
+		probe.setStage(RelayProductStage.BUILD);
+		probe.setBuildStep(hasSources ? 0 : 1);
+		probe.setStepStatus("todo");
+		probe.setProductType(null);
+		Map<String, Object> data = new LinkedHashMap<>();
+		aiPricingService.estimateRemainingUsd(probe, hasSources ? 1 : 0, 0, 0)
+				.ifPresentOrElse(est -> data.put("usd", est), () -> data.put("usd", null));
+		return ApiResponse.ok("OK", data);
+	}
+
+	private ApiResponse<RelayProductResponse> maybeAutoStartAfterApprove(
+			RelayUser user, RelayProduct product, int expectedStep, String approvedMessage) {
+		if (product.getMode() != RelayBuildMode.FAST) {
+			return ApiResponse.ok(approvedMessage, toResponse(product));
+		}
+		if (product.getBuildStep() != expectedStep || !"todo".equals(product.getStepStatus())) {
+			return ApiResponse.ok(approvedMessage, toResponse(product));
+		}
+		try {
+			return proceed(user, product);
+		}
+		catch (BusinessRuleException ex) {
+			return missingKeyFallback(product, approvedMessage, ex, false);
+		}
+	}
+
+	private ApiResponse<RelayProductResponse> missingKeyFallback(
+			RelayProduct product, String approvedMessage, BusinessRuleException ex, boolean created) {
+		product.setStepStatus("todo");
+		product.setStepProgress(null);
+		productRepository.save(product);
+		saveThreadMessage(product, RelayThreadWho.RELAY, ex.getMessage());
+		return created
+				? ApiResponse.created(approvedMessage, toResponse(product))
+				: ApiResponse.ok(approvedMessage, toResponse(product));
 	}
 
 	@Override

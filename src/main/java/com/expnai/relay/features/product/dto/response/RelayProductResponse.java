@@ -215,7 +215,8 @@ public record RelayProductResponse(
 			String rationale,
 			String source,
 			Integer sections,
-			Boolean scaledDown
+			Boolean scaledDown,
+			Boolean recommended
 	) {
 		public TypePriceSuggestionDto(
 				String price,
@@ -223,7 +224,18 @@ public record RelayProductResponse(
 				String pages,
 				String rationale,
 				String source) {
-			this(price, median, pages, rationale, source, null, null);
+			this(price, median, pages, rationale, source, null, null, null);
+		}
+
+		public TypePriceSuggestionDto(
+				String price,
+				BigDecimal median,
+				String pages,
+				String rationale,
+				String source,
+				Integer sections,
+				Boolean scaledDown) {
+			this(price, median, pages, rationale, source, sections, scaledDown, null);
 		}
 	}
 

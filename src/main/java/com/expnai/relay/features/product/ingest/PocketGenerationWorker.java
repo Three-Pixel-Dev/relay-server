@@ -8,6 +8,7 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Async;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -34,6 +35,7 @@ import com.expnai.relay.features.market.MarketResearchService;
 import com.expnai.relay.features.market.PocketEvidenceAssembler;
 import com.expnai.relay.features.market.PocketScoreCalculator;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
+import com.expnai.relay.features.product.event.BuildStepReadyEvent;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PocketScoresDto;
 import com.expnai.relay.features.product.mapper.RelayProductMapper;
 import com.expnai.relay.features.product.sse.ProductSseHub;
@@ -61,6 +63,7 @@ public class PocketGenerationWorker {
 	private final ProductSseHub productSseHub;
 	private final TransactionTemplate transactionTemplate;
 	private final ObjectMapper objectMapper;
+	private final ApplicationEventPublisher eventPublisher;
 
 	@Async("relayIngestionTaskExecutor")
 	public void generatePocketsAsync(Long productId, Long userId, String chatApiKey) {
@@ -184,6 +187,7 @@ public class PocketGenerationWorker {
 		});
 
 		publishTerminalProduct(productId);
+		eventPublisher.publishEvent(new BuildStepReadyEvent(productId, 1));
 	}
 
 	static String buildCoverageThreadMessage(int pocketCount, MarketResearchPack pack) {

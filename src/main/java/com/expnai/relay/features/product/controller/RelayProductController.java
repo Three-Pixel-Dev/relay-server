@@ -29,6 +29,7 @@ import com.expnai.relay.features.product.dto.request.RelaySelectPocketRequest;
 import com.expnai.relay.features.product.dto.request.RelaySelectTypeRequest;
 import com.expnai.relay.features.product.dto.request.RelaySuggestChangeRequest;
 import com.expnai.relay.features.product.dto.request.RelayUpdateBrandRequest;
+import com.expnai.relay.features.product.dto.request.RelayFastReopenRequest;
 import com.expnai.relay.features.product.dto.response.RelayListingDraftResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.dto.response.RelayProductSelectionResponse;
@@ -58,6 +59,13 @@ public class RelayProductController {
 	public ApiResponse<RelayProductResponse> createProduct(
 			@RequestBody(required = false) RelayCreateProductRequest request) {
 		return productService.createProduct(request != null ? request : new RelayCreateProductRequest());
+	}
+
+	@GetMapping("/fast-estimate")
+	@Operation(summary = "Estimate total AI cost to Ready for the Start page")
+	public ApiResponse<java.util.Map<String, Object>> fastEstimate(
+			@RequestParam(value = "hasSources", defaultValue = "false") boolean hasSources) {
+		return productService.fastEstimate(hasSources);
 	}
 
 	@GetMapping("/{id}")
@@ -242,6 +250,14 @@ public class RelayProductController {
 			@PathVariable Long id,
 			@RequestBody RelaySuggestChangeRequest request) {
 		return productService.suggest(id, request);
+	}
+
+	@PostMapping("/{id}/fast/reopen")
+	@Operation(summary = "Reopen pocket or type choice at the voice gate (Fast mode)")
+	public ApiResponse<RelayProductResponse> reopenFastChoice(
+			@PathVariable Long id,
+			@RequestBody(required = false) RelayFastReopenRequest request) {
+		return productService.reopenFastChoice(id, request != null ? request.getStep() : null);
 	}
 
 	@PostMapping("/{id}/cancel")

@@ -7,6 +7,7 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Async;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -21,6 +22,7 @@ import com.expnai.relay.domain.entity.RelaySection;
 import com.expnai.relay.domain.entity.RelaySource;
 import com.expnai.relay.domain.entity.RelaySourceProfile;
 import com.expnai.relay.domain.entity.RelayThreadMessage;
+import com.expnai.relay.domain.enums.RelayBuildMode;
 import com.expnai.relay.domain.enums.RelayThreadWho;
 import com.expnai.relay.domain.repository.RelayBrandRepository;
 import com.expnai.relay.domain.repository.RelayCitationRepository;
@@ -34,6 +36,7 @@ import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
 import com.expnai.relay.features.ai.ProductTypePriceSuggestionService;
 import com.expnai.relay.features.ai.ProductTypePriceSuggestionService.TypePriceSuggestion;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
+import com.expnai.relay.features.product.event.BuildStepReadyEvent;
 import com.expnai.relay.features.product.mapper.RelayProductMapper;
 import com.expnai.relay.features.product.sse.ProductSseHub;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -62,6 +65,7 @@ public class ProductTypePriceWorker {
 	private final ProductSseHub productSseHub;
 	private final TransactionTemplate transactionTemplate;
 	private final ObjectMapper objectMapper;
+	private final ApplicationEventPublisher eventPublisher;
 
 	@Async("relayIngestionTaskExecutor")
 	public void suggestPricesAsync(Long productId, Long userId, String chatApiKey) {
@@ -127,11 +131,14 @@ public class ProductTypePriceWorker {
 			product.setStepStatus("review");
 			productRepository.save(product);
 
-			if (product.getProductType() == null) {
+			if (product.getProductType() == null
+					&& !(product.getMode() == RelayBuildMode.FAST
+							&& (product.getStepNote() == null || product.getStepNote().isBlank()))) {
 				saveThreadMessage(product, RelayThreadWho.RELAY, SHAPE_PROMPT_MSG);
 			}
 		});
 		publishTerminalProduct(productId);
+		eventPublisher.publishEvent(new BuildStepReadyEvent(productId, 2));
 	}
 
 	private record TypeContext(RelayProduct product, RelayPocket pocket) {

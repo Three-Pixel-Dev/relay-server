@@ -1,6 +1,7 @@
 package com.expnai.relay.features.product.service;
 
 import java.util.List;
+import java.util.Map;
 
 import org.springframework.core.io.Resource;
 import org.springframework.http.ResponseEntity;
@@ -43,6 +44,12 @@ public interface RelayProductService {
 	ApiResponse<RelayProductResponse> continueQualityGate(Long productId);
 
 	ApiResponse<RelayProductResponse> approve(Long productId);
+
+	ApiResponse<RelayProductResponse> continueFastBuild(Long productId);
+
+	ApiResponse<RelayProductResponse> reopenFastChoice(Long productId, String step);
+
+	ApiResponse<Map<String, Object>> fastEstimate(boolean hasSources);
 
 	ApiResponse<RelayProductSelectionResponse> choosePocket(Long productId, Long pocketId);
 

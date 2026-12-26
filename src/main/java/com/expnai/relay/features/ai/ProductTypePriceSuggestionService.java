@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import org.slf4j.Logger;
@@ -76,7 +77,8 @@ public class ProductTypePriceSuggestionService {
 			String rationale,
 			String source,
 			Integer sections,
-			Boolean scaledDown
+			Boolean scaledDown,
+			Boolean recommended
 	) {
 		public TypePriceSuggestion(
 				String price,
@@ -84,7 +86,18 @@ public class ProductTypePriceSuggestionService {
 				String pages,
 				String rationale,
 				String source) {
-			this(price, median, pages, rationale, source, null, null);
+			this(price, median, pages, rationale, source, null, null, null);
+		}
+
+		public TypePriceSuggestion(
+				String price,
+				BigDecimal median,
+				String pages,
+				String rationale,
+				String source,
+				Integer sections,
+				Boolean scaledDown) {
+			this(price, median, pages, rationale, source, sections, scaledDown, null);
 		}
 	}
 
@@ -251,10 +264,12 @@ public class ProductTypePriceSuggestionService {
 				  "planner": { "min": 5, "max": 14, "rationale": "..." },
 				  "checklist": { "min": 3, "max": 9, "rationale": "..." },
 				  "templates": { "min": 9, "max": 21, "rationale": "..." },
-				  "minicourse": { "min": 17, "max": 39, "rationale": "..." }
+				  "minicourse": { "min": 17, "max": 39, "rationale": "..." },
+				  "recommended": "ebook"
 				}
 				2. Anchor every format's [min, max] to the observed niche marketplace prices below (cheaper for checklists/planners, mid-band for guides/workbooks/templates, higher for mini-courses).
 				3. min and max must be positive whole integers with max >= min.
+				4. "recommended" is the single best-fit format id for this pocket and audience (one of ebook, workbook, planner, checklist, templates, minicourse).
 				""");
 
 		if (!topic.isBlank()) {
@@ -303,6 +318,7 @@ public class ProductTypePriceSuggestionService {
 			SourceMass productMass) throws Exception {
 		JsonNode root = objectMapper.readTree(rawJson);
 		Map<String, TypePriceSuggestion> out = new LinkedHashMap<>();
+		String recommendedId = resolveRecommendedId(root.path("recommended"));
 
 		for (FormatSpec fmt : FORMATS) {
 			JsonNode node = root.path(fmt.id());
@@ -331,9 +347,24 @@ public class ProductTypePriceSuggestionService {
 					rationale.isEmpty() ? null : rationale,
 					sourceLabel,
 					estimate.budget().targetSections(),
-					estimate.budget().scaledDown()));
+					estimate.budget().scaledDown(),
+					fmt.id().equals(recommendedId) ? Boolean.TRUE : null));
 		}
 		return out;
+	}
+
+	private String resolveRecommendedId(JsonNode node) {
+		if (node == null || !node.isTextual()) {
+			return null;
+		}
+		String value = node.asText("").trim().toLowerCase(Locale.ROOT);
+		try {
+			RelayProductType.fromCode(value);
+			return value;
+		}
+		catch (IllegalArgumentException ignored) {
+			return null;
+		}
 	}
 
 	private Map<String, TypePriceSuggestion> buildDeterministicSuggestions(

@@ -7,6 +7,7 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Async;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -31,6 +32,7 @@ import com.expnai.relay.features.ai.AiProviderException;
 import com.expnai.relay.features.ai.StructureLlmService;
 import com.expnai.relay.features.ai.StructureLlmService.GeneratedSection;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
+import com.expnai.relay.features.product.event.BuildStepReadyEvent;
 import com.expnai.relay.features.product.mapper.RelayProductMapper;
 import com.expnai.relay.features.product.sse.ProductSseHub;
 import com.expnai.relay.features.retrieval.PassageRetrievalService;
@@ -59,6 +61,7 @@ public class StructureGenerationWorker {
 	private final ProductSseHub productSseHub;
 	private final TransactionTemplate transactionTemplate;
 	private final ObjectMapper objectMapper;
+	private final ApplicationEventPublisher eventPublisher;
 
 	@Async("relayIngestionTaskExecutor")
 	public void generateStructureAsync(Long productId, Long userId, String embedApiKey, String chatApiKey) {
@@ -172,6 +175,7 @@ public class StructureGenerationWorker {
 		});
 
 		publishTerminalProduct(productId);
+		eventPublisher.publishEvent(new BuildStepReadyEvent(productId, 3));
 	}
 
 	private record StructureContext(

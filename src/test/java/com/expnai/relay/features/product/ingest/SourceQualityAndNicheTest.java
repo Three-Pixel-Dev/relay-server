@@ -332,7 +332,7 @@ class SourceQualityAndNicheTest {
 	@Test
 	void sanitizeNicheBlanksAdminDocLabelsAndPreservesRealNiche() {
 		SourceIngestionWorker worker = new SourceIngestionWorker(
-				null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+				null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
 
 		RelaySource storyFile = new RelaySource();
 		storyFile.setName("English Beginner Stories.pdf");

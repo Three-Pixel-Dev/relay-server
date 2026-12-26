@@ -28,6 +28,10 @@ public interface RelayProductRepository extends BaseRepository<RelayProduct> {
 	@Query("select p from RelayProduct p where p.id = :id and p.user.id = :userId")
 	Optional<RelayProduct> findByIdAndUserIdForUpdate(@Param("id") Long id, @Param("userId") Long userId);
 
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@Query("select p from RelayProduct p where p.id = :id")
+	Optional<RelayProduct> findByIdForUpdate(@Param("id") Long id);
+
 	@Modifying(clearAutomatically = true, flushAutomatically = true)
 	@Query("UPDATE RelayProduct p SET p.spend = COALESCE(p.spend, 0) + :delta WHERE p.id = :productId")
 	void addSpend(@Param("productId") Long productId, @Param("delta") BigDecimal delta);
