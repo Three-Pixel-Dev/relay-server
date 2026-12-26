@@ -170,16 +170,22 @@ public class GmailHistorySyncService {
 			}
 		}
 		for (String threadId : threadIds) {
-			List<GmailMessageView> messages = gmailApiClient.listThreadMessages(accessToken, threadId);
-			for (GmailMessageView message : messages) {
-				processMessageIdempotent(mailbox, accessToken, message.id(), message.historyId());
-			}
+			syncThread(mailbox, accessToken, threadId);
 		}
 		var profile = gmailApiClient.getProfile(accessToken);
 		mailbox.setHistoryId(profile.historyId());
 		mailbox.setLastSyncAt(Instant.now());
 		mailbox.setLastSyncError(null);
 		mailboxRepository.save(mailbox);
+	}
+
+	/** Applies any reply in one conversation and returns its messages. */
+	public List<GmailMessageView> syncThread(RelayGmailMailbox mailbox, String accessToken, String threadId) {
+		List<GmailMessageView> messages = gmailApiClient.listThreadMessages(accessToken, threadId);
+		for (GmailMessageView message : messages) {
+			processMessageIdempotent(mailbox, accessToken, message.id(), message.historyId());
+		}
+		return messages;
 	}
 
 	private void processMessageIdempotent(

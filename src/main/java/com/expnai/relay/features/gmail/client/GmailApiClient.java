@@ -18,5 +18,6 @@ public interface GmailApiClient {
 
 	List<GmailMessageView> listThreadMessages(String accessToken, String threadId);
 
-	GmailSendResult send(String accessToken, String rawRfc822Mime);
+	/** {@code threadId} puts the email in an existing conversation; null starts a new one. */
+	GmailSendResult send(String accessToken, String rawRfc822Mime, String threadId);
 }

@@ -108,19 +108,15 @@ public class GoogleGmailApiClient implements GmailApiClient {
 	}
 
 	@Override
-	public GmailSendResult send(String accessToken, String rawRfc822Mime) {
+	public GmailSendResult send(String accessToken, String rawRfc822Mime, String threadId) {
 		return withRetry(() -> {
 			Message message = new Message();
 			message.setRaw(Base64.getUrlEncoder().withoutPadding()
 					.encodeToString(rawRfc822Mime.getBytes(StandardCharsets.UTF_8)));
+			message.setThreadId(threadId);
 			Message sent = gmail(accessToken).users().messages().send("me", message).execute();
 			return new GmailSendResult(sent.getId(), sent.getThreadId());
 		});
-	}
-
-	public static String buildRfc822(String from, String to, String subject, String body, String threadId, String inReplyTo)
-			throws Exception {
-		return buildRfc822(from, to, subject, body, threadId, inReplyTo, null);
 	}
 
 	public static String buildRfc822(
@@ -128,7 +124,6 @@ public class GoogleGmailApiClient implements GmailApiClient {
 			String to,
 			String subject,
 			String body,
-			String threadId,
 			String inReplyTo,
 			String listUnsubscribe)
 			throws Exception {
@@ -191,7 +186,8 @@ public class GoogleGmailApiClient implements GmailApiClient {
 				message.getSnippet(),
 				body,
 				Collections.unmodifiableList(names),
-				unread);
+				unread,
+				header(headers, "Message-ID"));
 	}
 
 	private static String header(List<MessagePartHeader> headers, String name) {

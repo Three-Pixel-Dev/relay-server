@@ -64,4 +64,11 @@ class RelayPartnersDefaultTemplateTest {
 
 		assertEquals(RelayPartnersMapper.DEFAULT_BODY, template.getBody());
 	}
+
+	@Test
+	void theDayThreeEmailGreetsACreatorWithoutAName() {
+		org.junit.jupiter.api.Assertions.assertEquals(
+				"Hi there, floating this back up. Want me to send that one-page outline?",
+				new RelayPartnersMapper().fillTemplate(RelayPartnersMapper.DEFAULT_F1, new RelayProspect(), 50, "Me"));
+	}
 }

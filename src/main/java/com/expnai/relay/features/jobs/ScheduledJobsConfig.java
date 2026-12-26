@@ -13,7 +13,7 @@ import com.expnai.relay.features.distribute.growth.DistributeJobService;
 import com.expnai.relay.features.distribute.growth.PaidAdsService;
 import com.expnai.relay.features.distribute.growth.PinScheduleService;
 import com.expnai.relay.features.distribute.seo.SeoTitleAbTestService;
-import com.expnai.relay.features.gmail.followup.GmailDueFollowUps;
+import com.expnai.relay.features.gmail.followup.PartnerFollowUpSender;
 import com.expnai.relay.features.gmail.sync.GmailHistorySyncService;
 import com.expnai.relay.features.partners.mail.SmtpReplySyncService;
 import com.expnai.relay.features.product.sse.ProductSseHub;
@@ -76,7 +76,7 @@ public class ScheduledJobsConfig {
 	@Bean
 	@ConditionalOnProperty(prefix = "relay.gmail", name = "scheduling-enabled", havingValue = "true",
 			matchIfMissing = true)
-	ScheduledJob gmailFollowUpJob(GmailDueFollowUps followUps) {
+	ScheduledJob gmailFollowUpJob(PartnerFollowUpSender followUps) {
 		return new ScheduledJob("gmail-follow-up", "Send due partner follow-ups", MAIL,
 				"20 * * * * ?", followUps::sendDue);
 	}

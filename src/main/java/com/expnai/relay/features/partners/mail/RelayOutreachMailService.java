@@ -36,8 +36,16 @@ public class RelayOutreachMailService {
 	@Value("${relay.mail.from:}")
 	private String mailFrom;
 
+	@Value("${relay.mail.reply-sync-enabled:true}")
+	private boolean replySyncEnabled;
+
 	public boolean isConfigured() {
 		return StringUtils.hasText(mailUsername) && StringUtils.hasText(mailPassword);
+	}
+
+	/** Follow-ups must stop on a reply, so they are only sent when the inbox is read. */
+	public boolean readsReplies() {
+		return isConfigured() && replySyncEnabled;
 	}
 
 	public String fromAddress() {
@@ -57,6 +65,10 @@ public class RelayOutreachMailService {
 	}
 
 	public String send(String to, String subject, String body, String postalAddress, Long userId) {
+		return send(to, subject, body, postalAddress, userId, null);
+	}
+
+	public String send(String to, String subject, String body, String postalAddress, Long userId, String inReplyTo) {
 		if (!isConfigured()) {
 			throw new BusinessRuleException(
 					"Mailbox SMTP is not configured. Set SPRING_MAIL_USERNAME and SPRING_MAIL_PASSWORD.");
@@ -79,6 +91,10 @@ public class RelayOutreachMailService {
 				if (OutreachComplianceFooter.hasOneClickUrl(listUnsub)) {
 					message.setHeader("List-Unsubscribe-Post", OutreachComplianceFooter.LIST_UNSUBSCRIBE_POST);
 				}
+			}
+			if (StringUtils.hasText(inReplyTo)) {
+				message.setHeader("In-Reply-To", inReplyTo);
+				message.setHeader("References", inReplyTo);
 			}
 			mailSender.send(message);
 			log.info("Outreach email sent to recipient domain={}", domainOf(to));

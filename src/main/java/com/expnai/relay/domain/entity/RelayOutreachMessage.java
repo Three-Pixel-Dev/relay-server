@@ -53,9 +53,13 @@ public class RelayOutreachMessage extends MasterEntity {
 	@Column(name = "gmail_thread_id", length = 128)
 	private String gmailThreadId;
 
-	/** PENDING | SENT | CANCELLED | FAILED */
+	/** PENDING | SENDING | SENT | CANCELLED | FAILED */
 	@Column(name = "send_status", length = 20)
 	private String sendStatus = "SENT";
+
+	/** Failed tries of a follow-up; null means none. */
+	@Column(name = "attempts")
+	private Integer attempts;
 
 	@Column(name = "scheduled_at")
 	private Instant scheduledAt;

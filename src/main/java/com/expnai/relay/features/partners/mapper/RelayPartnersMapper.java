@@ -69,6 +69,7 @@ public class RelayPartnersMapper {
 			RelayReply reply,
 			RelayPartnership partnership,
 			String sentAt,
+			String nextFollowUpAt,
 			int templateSplit) {
 		RelayProspectStatus status = prospect.getStatus() != null
 				? prospect.getStatus()
@@ -101,7 +102,8 @@ public class RelayPartnersMapper {
 				productId,
 				split,
 				from,
-				sentAt);
+				sentAt,
+				nextFollowUpAt);
 	}
 
 	/** Replaces untouched old default text on a saved template; the user's own wording is kept. */
@@ -136,9 +138,9 @@ public class RelayPartnersMapper {
 
 		if ("there".equals(first)) {
 			// Avoid awkward "there, your email list…" / "from me, there."
+			text = text.replace("Hi {{first_name}}", "Hi there");
 			text = text.replace("{{first_name}}, ", "");
 			text = text.replace(", {{first_name}}.", ".");
-			text = text.replace("Hi {{first_name}}", "Hi there");
 			text = text.replace("{{first_name}}", "there");
 		}
 		else {

@@ -25,7 +25,7 @@ public class GmailTokenService {
 	private final GmailOAuthService oauthService;
 	private final RelayGmailMailboxRepository mailboxRepository;
 
-	@Transactional
+	@Transactional(noRollbackFor = GmailReauthRequiredException.class)
 	public String requireAccessToken(RelayGmailMailbox mailbox) {
 		if (mailbox.getStatus() == RelayGmailMailboxStatus.REAUTH_REQUIRED
 				|| mailbox.getStatus() == RelayGmailMailboxStatus.DISCONNECTED) {
@@ -44,7 +44,7 @@ public class GmailTokenService {
 		return refreshAndStore(mailbox);
 	}
 
-	@Transactional
+	@Transactional(noRollbackFor = GmailReauthRequiredException.class)
 	public String refreshAndStore(RelayGmailMailbox mailbox) {
 		try {
 			String refresh = tokenEncryptionService.decrypt(mailbox.getEncryptedRefreshToken());

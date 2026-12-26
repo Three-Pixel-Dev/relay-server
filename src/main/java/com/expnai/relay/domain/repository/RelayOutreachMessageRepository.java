@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -49,6 +50,24 @@ public interface RelayOutreachMessageRepository extends BaseRepository<RelayOutr
 			order by m.scheduledAt asc
 			""")
 	List<RelayOutreachMessage> findDueFollowUps(@Param("now") Instant now);
+
+	/** Takes a waiting follow-up; returns 0 when it was sent or cancelled meanwhile. */
+	@Modifying(clearAutomatically = true, flushAutomatically = true)
+	@Query("""
+			update RelayOutreachMessage m set m.sendStatus = 'SENDING', m.updatedAt = :now
+			where m.id = :id and m.sendStatus = 'PENDING'
+			""")
+	int claim(@Param("id") Long id, @Param("now") Instant now);
+
+	@Query("""
+			select m from RelayOutreachMessage m
+			where m.prospect.id in :prospectIds
+			  and m.sendStatus = 'PENDING'
+			  and m.scheduledAt is not null
+			  and m.cancelledAt is null
+			order by m.step asc
+			""")
+	List<RelayOutreachMessage> findPendingFollowUps(@Param("prospectIds") Collection<Long> prospectIds);
 
 	@Query("""
 			select count(m) from RelayOutreachMessage m

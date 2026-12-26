@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import com.expnai.relay.common.exception.BadGatewayException;
 import com.expnai.relay.common.exception.BusinessRuleException;
 import com.expnai.relay.common.exception.InvalidSessionException;
 import com.expnai.relay.common.exception.ResourceNotFoundException;
@@ -56,6 +57,7 @@ import com.expnai.relay.domain.repository.RelaySubscriptionRepository;
 import com.expnai.relay.domain.repository.RelaySuppressionRepository;
 import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
 import com.expnai.relay.domain.repository.RelayUserRepository;
+import com.expnai.relay.features.gmail.followup.GmailFollowUpService;
 import com.expnai.relay.features.gmail.service.GmailSendService;
 import com.expnai.relay.features.auth.security.RelayUserPrincipal;
 import com.expnai.relay.features.partners.dto.request.RelayAddFromScoutRequest;
@@ -103,6 +105,7 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 	private final RelayOutreachMailService mailService;
 	private final RelayGmailMailboxRepository gmailMailboxRepository;
 	private final GmailSendService gmailSendService;
+	private final GmailFollowUpService followUpService;
 
 	@Override
 	@Transactional
@@ -322,6 +325,8 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 		int sent = 0;
 		int skippedSuppressed = 0;
 		int skippedUndeliverable = 0;
+		int failed = 0;
+		RuntimeException firstFailure = null;
 		String displayName = resolveSenderDisplayName(user);
 
 		for (RelayProspect prospect : queued) {
@@ -344,20 +349,25 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 			String subject = partnersMapper.fillTemplate(outreach.subject(), prospect, outreach.split(), displayName);
 			String body = partnersMapper.fillTemplate(outreach.body(), prospect, outreach.split(), displayName);
 			String idem = "init-" + prospect.getId() + "-1";
-			if (useGmail) {
-				RelayOutreachMessage message = gmailSendService.sendInitial(
-						gmailMailbox, prospect, subject, body, idem, postalAddress);
-				gmailSendService.scheduleFollowUps(
-						prospect,
-						gmailMailbox,
-						partnersMapper.fillTemplate(outreach.f1(), prospect, outreach.split(), displayName),
-						partnersMapper.fillTemplate(outreach.f2(), prospect, outreach.split(), displayName));
-				if (message.getSentAt() == null) {
-					continue;
+			String smtpMessageId = null;
+			try {
+				if (useGmail) {
+					gmailSendService.sendInitial(gmailMailbox, prospect, subject, body, idem, postalAddress);
+				}
+				else {
+					smtpMessageId = mailService.send(email, subject, body, postalAddress, user.getId());
 				}
 			}
-			else {
-				String smtpMessageId = mailService.send(email, subject, body, postalAddress, user.getId());
+			catch (BusinessRuleException | BadGatewayException ex) {
+				// One bad address must not undo the record of the emails already sent.
+				log.warn("Outreach email failed prospectId={}: {}", prospect.getId(), ex.getMessage());
+				failed++;
+				if (firstFailure == null) {
+					firstFailure = ex;
+				}
+				continue;
+			}
+			if (!useGmail) {
 				RelayOutreachMessage message = new RelayOutreachMessage();
 				message.setProspect(prospect);
 				message.setStep(1);
@@ -369,11 +379,21 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 				message.setIdempotencyKey(idem);
 				outreachMessageRepository.save(message);
 			}
+			if (useGmail || mailService.readsReplies()) {
+				followUpService.schedule(
+						prospect,
+						gmailMailbox,
+						partnersMapper.fillTemplate(outreach.f1(), prospect, outreach.split(), displayName),
+						partnersMapper.fillTemplate(outreach.f2(), prospect, outreach.split(), displayName));
+			}
 
 			prospect.setStatus(RelayProspectStatus.SENT);
 			prospect.setOutreachStep(1);
 			prospectRepository.save(prospect);
 			sent++;
+		}
+		if (sent == 0 && firstFailure != null) {
+			throw firstFailure;
 		}
 
 		long remainingQueued = prospectRepository.findByUserIdOrderByCreatedAtDesc(user.getId()).stream()
@@ -381,7 +401,7 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 				.count();
 
 		return ApiResponse.ok(
-				sendSummary(sent, skippedSuppressed, skippedUndeliverable),
+				sendSummary(sent, skippedSuppressed, skippedUndeliverable, failed),
 				new RelaySendOutreachResponse(sent, skippedSuppressed, (int) remainingQueued, listPartners(user)));
 	}
 
@@ -419,7 +439,7 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 				.orElse(null);
 		return ApiResponse.ok(
 				"Status updated",
-				partnersMapper.toPartnerResponse(prospect, reply, partnership, sentAt, split));
+				partnersMapper.toPartnerResponse(prospect, reply, partnership, sentAt, null, split));
 	}
 
 	@Override
@@ -523,7 +543,8 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 				mailConfigured,
 				mailFrom,
 				gmail != null,
-				gmail != null ? gmail.getEmail() : "");
+				gmail != null ? gmail.getEmail() : "",
+				gmail != null || mailService.readsReplies());
 	}
 
 	private RelayGmailMailbox firstConnectedGmail(RelayUser user) {
@@ -547,6 +568,10 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 		for (RelayPartnership partnership : partnershipRepository.findByProspectIdIn(ids)) {
 			partnerships.put(partnership.getProspect().getId(), partnership);
 		}
+		Map<Long, String> nextFollowUps = new HashMap<>();
+		for (RelayOutreachMessage pending : outreachMessageRepository.findPendingFollowUps(ids)) {
+			nextFollowUps.putIfAbsent(pending.getProspect().getId(), pending.getScheduledAt().toString());
+		}
 		int split = partnersMapper.toOutreachResponse(requireTemplate(user)).split();
 		List<RelayPartnerResponse> out = new ArrayList<>();
 		for (RelayProspect prospect : prospects) {
@@ -558,6 +583,7 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 					replies.get(prospect.getId()),
 					partnerships.get(prospect.getId()),
 					sentAt,
+					nextFollowUps.get(prospect.getId()),
 					split));
 		}
 		return out;
@@ -791,13 +817,16 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 		return v.endsWith(".example") || v.endsWith(".invalid") || v.endsWith(".test") || v.endsWith(".localhost");
 	}
 
-	private static String sendSummary(int sent, int skippedSuppressed, int skippedUndeliverable) {
+	private static String sendSummary(int sent, int skippedSuppressed, int skippedUndeliverable, int failed) {
 		StringBuilder summary = new StringBuilder(sent + " sent");
 		if (skippedSuppressed > 0) {
 			summary.append(", ").append(skippedSuppressed).append(" suppressed");
 		}
 		if (skippedUndeliverable > 0) {
 			summary.append(", ").append(skippedUndeliverable).append(" skipped (no real email address)");
+		}
+		if (failed > 0) {
+			summary.append(", ").append(failed).append(" not sent, still in your list");
 		}
 		return summary.toString();
 	}

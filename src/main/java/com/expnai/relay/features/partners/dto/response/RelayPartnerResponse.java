@@ -18,6 +18,7 @@ public record RelayPartnerResponse(
 		String productId,
 		Integer split,
 		String from,
-		String sentAt
+		String sentAt,
+		String nextFollowUpAt
 ) {
 }

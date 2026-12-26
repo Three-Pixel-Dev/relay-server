@@ -8,6 +8,7 @@ public record RelayPartnersOverviewResponse(
 		boolean mailConfigured,
 		String mailFrom,
 		boolean gmailConnected,
-		String gmailEmail
+		String gmailEmail,
+		boolean followUpsOn
 ) {
 }
