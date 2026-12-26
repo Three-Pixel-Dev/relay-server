@@ -19,6 +19,9 @@ public interface RelayOrderRepository extends BaseRepository<RelayOrder> {
 	@EntityGraph(attributePaths = { "product", "product.user" })
 	List<RelayOrder> findAllByOrderByOrderedAtDesc(Pageable pageable);
 
+	long countByProductIdAndOrderedAtGreaterThanEqualAndOrderedAtLessThan(
+			Long productId, java.time.Instant from, java.time.Instant to);
+
 	boolean existsBySourceAndExternalId(String source, String externalId);
 
 	java.util.Optional<RelayOrder> findFirstBySourceAndExternalId(String source, String externalId);

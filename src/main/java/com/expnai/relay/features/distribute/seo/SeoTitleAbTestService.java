@@ -167,6 +167,7 @@ public class SeoTitleAbTestService {
 		if ("A".equals(phase) && switchAt != null && !now.isBefore(switchAt)) {
 			int clicks = channel.getClicks() != null ? channel.getClicks() : 0;
 			ab.put("clicksAtSwitch", clicks);
+			ab.put("switchedAt", now.toString());
 			ab.put("phase", "B");
 			activateVariant(settings, "B");
 			String titleB = variantTitle(settings, "B");

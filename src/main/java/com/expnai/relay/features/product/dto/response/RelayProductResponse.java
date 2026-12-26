@@ -312,6 +312,12 @@ public record RelayProductResponse(
 			String titleSwitchAt,
 			/** When the title test ends. */
 			String titleEndsAt,
+			/** A or B once the test is over. */
+			String titleWinner,
+			/** What title A got while it was live; null until its half is over. */
+			List<ChannelNumberDto> titleANums,
+			/** What title B got while it was live; null until its half is over. */
+			List<ChannelNumberDto> titleBNums,
 			/** When the next weekly approval opens; null when it is open now. */
 			String nextApproveAt,
 			/** The card's numbers; null while the channel is off. */
@@ -319,11 +325,11 @@ public record RelayProductResponse(
 			Map<String, Object> extras
 	) {
 		public ChannelStateDto(Boolean on, Boolean setting, Integer week, Integer clicks) {
-			this(on, setting, week, clicks, null, null, null, null, null, null, null, null, null, null);
+			this(on, setting, week, clicks, null, null, null, null, null, null, null, null, null, null, null, null, null);
 		}
 
 		public ChannelStateDto(Boolean on, Boolean setting, Integer week, Integer clicks, String note) {
-			this(on, setting, week, clicks, note, null, null, null, null, null, null, null, null, null);
+			this(on, setting, week, clicks, note, null, null, null, null, null, null, null, null, null, null, null, null);
 		}
 
 		public ChannelStateDto(
@@ -333,7 +339,7 @@ public record RelayProductResponse(
 				Integer clicks,
 				String note,
 				String clickUrl) {
-			this(on, setting, week, clicks, note, clickUrl, null, null, null, null, null, null, null, null);
+			this(on, setting, week, clicks, note, clickUrl, null, null, null, null, null, null, null, null, null, null, null);
 		}
 	}
 

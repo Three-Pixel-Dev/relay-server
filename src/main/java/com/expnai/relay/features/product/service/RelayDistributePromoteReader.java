@@ -33,6 +33,7 @@ import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.features.distribute.catalog.DistributeChannelDef;
 import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
+import com.expnai.relay.features.product.dto.response.RelayProductResponse.ChannelNumberDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.ChannelStateDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoPinDto;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse.PromoPostDto;
@@ -155,6 +156,9 @@ public class RelayDistributePromoteReader {
 			String titlePhase = null;
 			String titleSwitchAt = null;
 			String titleEndsAt = null;
+			String titleWinner = null;
+			List<ChannelNumberDto> titleANums = null;
+			List<ChannelNumberDto> titleBNums = null;
 			if ("seo".equals(key)) {
 				note = withoutClickCounts(note);
 				titleA = variantTitle(settings.get("titleVariants"), "A");
@@ -163,6 +167,11 @@ public class RelayDistributePromoteReader {
 				titlePhase = text(ab.get("phase"));
 				titleSwitchAt = text(ab.get("switchAt"));
 				titleEndsAt = text(ab.get("endsAt"));
+				titleWinner = text(ab.get("winner"));
+				if (numbers != null && channel.isEnabled()) {
+					titleANums = numbers.titleResult(channel, settings, "A");
+					titleBNums = numbers.titleResult(channel, settings, "B");
+				}
 			}
 			map.put(key, new ChannelStateDto(
 					channel.isEnabled(),
@@ -176,6 +185,9 @@ public class RelayDistributePromoteReader {
 					titlePhase,
 					titleSwitchAt,
 					titleEndsAt,
+					titleWinner,
+					titleANums,
+					titleBNums,
 					upcoming(settings.get("nextApproveAt")),
 					numbers != null && channel.isEnabled() ? numbers.numbers(channel, settings) : null,
 					channel.isEnabled() ? ChannelNumbersService.extras(settings) : null));
