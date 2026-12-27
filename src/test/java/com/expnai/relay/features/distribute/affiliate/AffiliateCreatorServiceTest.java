@@ -20,6 +20,7 @@ import java.util.stream.LongStream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -273,6 +274,59 @@ class AffiliateCreatorServiceTest {
 		assertThrows(BusinessRuleException.class, () -> service.findMore(3L, 5L));
 
 		verify(search, never()).fillAsync(any());
+	}
+
+	@Test
+	void ownCreatorsAreAddedOnceInTheOrderTyped() {
+		anna.setPlatform("instagram");
+		when(creators.findByProductId(5L)).thenReturn(List.of(anna));
+
+		AddedAffiliateCreators result = service.add(3L, 5L, List.of(
+				entry("Sara Lim", " Sara@Mail.com ", "instagram.com/saracooks/"),
+				entry("Again", "sara@mail.com", null),
+				entry("Known email", "ANNA@mail.com", ""),
+				entry("Known page", "other@mail.com", "https://www.instagram.com/Anna?hl=en"),
+				entry("", "ben@mail.com", null)));
+
+		assertEquals(new AddedAffiliateCreators(2, 3), result);
+		@SuppressWarnings("unchecked")
+		ArgumentCaptor<List<RelayAffiliateCreator>> saved = ArgumentCaptor.forClass(List.class);
+		verify(creators).saveAll(saved.capture());
+		RelayAffiliateCreator ben = saved.getValue().get(0);
+		RelayAffiliateCreator sara = saved.getValue().get(1);
+		assertEquals("ben@mail.com", ben.getName());
+		assertEquals("", ben.getHandle());
+		assertNull(ben.getUrl());
+		assertEquals("sara@mail.com", sara.getEmail());
+		assertEquals("@saracooks", sara.getHandle());
+		assertEquals("https://instagram.com/saracooks/", sara.getUrl());
+		assertEquals(12, sara.getLinkToken().length());
+	}
+
+	@Test
+	void aLinkNamesACreatorOnlyWhenItIsTheirPage() {
+		assertEquals("@annacooks", CreatorLink.of("https://youtube.com/@annacooks/videos").handle());
+		assertEquals("@UC123", CreatorLink.of("youtube.com/channel/UC123").handle());
+		assertEquals("", CreatorLink.of("https://youtu.be/abc").handle());
+		assertEquals("youtube", CreatorLink.of("https://youtu.be/abc").platform());
+		assertEquals("", CreatorLink.of("instagram.com/p/abc").handle());
+		assertEquals("@pat", CreatorLink.of("instagram.com/pat").handle());
+	}
+
+	@Test
+	void ownCreatorsNeedThePlanTheChannelAndTheOwner() {
+		List<AddAffiliateCreatorsRequest.Entry> sara = List.of(entry("Sara", "sara@mail.com", null));
+		assertThrows(ResourceNotFoundException.class, () -> service.add(4L, 5L, sara));
+		channel.setEnabled(false);
+		assertThrows(BusinessRuleException.class, () -> service.add(3L, 5L, sara));
+		channel.setEnabled(true);
+		when(subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(any(), any())).thenReturn(Optional.empty());
+		assertThrows(BusinessRuleException.class, () -> service.add(3L, 5L, sara));
+		verify(creators, never()).saveAll(any());
+	}
+
+	private static AddAffiliateCreatorsRequest.Entry entry(String name, String email, String link) {
+		return new AddAffiliateCreatorsRequest.Entry(name, email, link);
 	}
 
 	@Test

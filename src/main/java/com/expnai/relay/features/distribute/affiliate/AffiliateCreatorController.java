@@ -5,6 +5,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -13,6 +14,7 @@ import com.expnai.relay.features.auth.security.RelayUserPrincipal;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 
 @RestController
@@ -33,6 +35,15 @@ public class AffiliateCreatorController {
 		return ApiResponse.ok("OK", service.list(user.getId(), productId, query, before, size));
 	}
 
+	@PostMapping("/api/products/{productId}/distribute/affiliates/creators")
+	@Operation(summary = "Add creators the seller already knows")
+	public ApiResponse<AddedAffiliateCreators> add(
+			@AuthenticationPrincipal RelayUserPrincipal user,
+			@PathVariable Long productId,
+			@Valid @RequestBody AddAffiliateCreatorsRequest request) {
+		return ApiResponse.ok("OK", service.add(user.getId(), productId, request.creators()));
+	}
+
 	@PostMapping("/api/products/{productId}/distribute/affiliates/creators/find")
 	@Operation(summary = "Look for more affiliate creators, until the list has 20")
 	public ApiResponse<AffiliateCreatorPage> findMore(
@@ -43,7 +54,7 @@ public class AffiliateCreatorController {
 	}
 
 	@PostMapping("/api/products/{productId}/distribute/affiliates/creators/{creatorId}/link")
-	@Operation(summary = "Make the creator's affiliate link, when they have a Whop account")
+	@Operation(summary = "Make the creator's affiliate link")
 	public ApiResponse<AffiliateCreatorDto> createLink(
 			@AuthenticationPrincipal RelayUserPrincipal user,
 			@PathVariable Long productId,

@@ -177,7 +177,7 @@ public class AffiliateCreatorSearch {
 		}
 		Set<String> skip = new HashSet<>();
 		List<RelayAffiliateCreator> known = creators.findByProductId(product.getId());
-		known.forEach(creator -> skip.add(creator.getHandle()));
+		known.stream().map(RelayAffiliateCreator::getHandle).filter(StringUtils::hasText).forEach(skip::add);
 		prospects.findByUserIdOrderByCreatedAtDesc(product.getUser().getId()).stream()
 				.map(RelayProspect::getHandle)
 				.filter(StringUtils::hasText)
@@ -200,7 +200,13 @@ public class AffiliateCreatorSearch {
 			return -1;
 		}
 		Set<String> emails = new HashSet<>();
-		creators.findByProductId(plan.productId()).forEach(creator -> emails.add(key(creator.getEmail())));
+		// Read again each time: the seller can add creators while this search runs.
+		for (RelayAffiliateCreator known : creators.findByProductId(plan.productId())) {
+			emails.add(key(known.getEmail()));
+			if (StringUtils.hasText(known.getHandle())) {
+				plan.skip().add(known.getHandle());
+			}
+		}
 		int saved = 0;
 		for (RelayScoutResultResponse result : found) {
 			if (saved >= room) {
@@ -228,15 +234,19 @@ public class AffiliateCreatorSearch {
 		creator.setEmail(cut(result.email().trim(), 320));
 		creator.setUrl(cut(result.url(), 2000));
 		creator.setFollowers(cut(result.followers(), 50));
-		creator.setLinkToken(UUID.randomUUID().toString().replace("-", "").substring(0, 12));
+		creator.setLinkToken(newToken());
 		return creator;
 	}
 
-	private static String key(String email) {
+	static String newToken() {
+		return UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+	}
+
+	static String key(String email) {
 		return email.trim().toLowerCase(Locale.ROOT);
 	}
 
-	private static String cut(String value, int max) {
+	static String cut(String value, int max) {
 		return value == null || value.length() <= max ? value : value.substring(0, max);
 	}
 

@@ -3,9 +3,13 @@ package com.expnai.relay.features.distribute.affiliate;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
@@ -102,20 +106,55 @@ public class AffiliateCreatorService {
 				search.isFull(productId));
 	}
 
+	/** Adds creators the seller already knows. The 20 of "Find more" do not limit this. */
+	@Transactional
+	public AddedAffiliateCreators add(Long userId, Long productId, List<AddAffiliateCreatorsRequest.Entry> entries) {
+		requireRunning(userId, productId);
+		Set<String> emails = new HashSet<>();
+		Set<String> handles = new HashSet<>();
+		for (RelayAffiliateCreator known : creators.findByProductId(productId)) {
+			emails.add(AffiliateCreatorSearch.key(known.getEmail()));
+			handles.add(handleKey(known.getPlatform(), known.getHandle()));
+		}
+		List<RelayAffiliateCreator> fresh = new ArrayList<>();
+		for (AddAffiliateCreatorsRequest.Entry entry : entries) {
+			String email = AffiliateCreatorSearch.key(entry.email());
+			CreatorLink link = CreatorLink.of(entry.link());
+			String handle = handleKey(link.platform(), link.handle());
+			if (emails.contains(email) || (!link.handle().isEmpty() && handles.contains(handle))) {
+				continue;
+			}
+			emails.add(email);
+			handles.add(handle);
+			fresh.add(own(productId, entry.name(), email, link));
+		}
+		// The list shows the newest first, so this keeps the order the seller typed.
+		Collections.reverse(fresh);
+		creators.saveAll(fresh);
+		return new AddedAffiliateCreators(fresh.size(), entries.size() - fresh.size());
+	}
+
+	private static RelayAffiliateCreator own(Long productId, String name, String email, CreatorLink link) {
+		RelayAffiliateCreator creator = new RelayAffiliateCreator();
+		creator.setProductId(productId);
+		creator.setPlatform(link.platform());
+		creator.setHandle(AffiliateCreatorSearch.cut(link.handle(), 255));
+		creator.setName(StringUtils.hasText(name) ? name.trim()
+				: AffiliateCreatorSearch.cut(link.handle().isEmpty() ? email : link.handle(), 255));
+		creator.setEmail(email);
+		creator.setUrl(link.url());
+		creator.setLinkToken(AffiliateCreatorSearch.newToken());
+		return creator;
+	}
+
+	private static String handleKey(String platform, String handle) {
+		return (platform + "|" + handle).toLowerCase(Locale.ROOT);
+	}
+
 	/** Looks for more creators until the list is full. Creators already in the list stay and are not added again. */
 	public void findMore(Long userId, Long productId) {
 		Long channelId = transactions.execute(status -> {
-			// Locked, so two quick clicks start one search.
-			if (products.findByIdAndUserIdForUpdate(productId, userId).isEmpty()) {
-				throw new ResourceNotFoundException("Product not found");
-			}
-			if (subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(userId,
-					List.of(RelaySubscriptionStatus.ACTIVE, RelaySubscriptionStatus.TRIALING)).isEmpty()) {
-				throw new BusinessRuleException("Choose a plan to run distribute channels.");
-			}
-			RelayChannel channel = channels.findByProductIdAndChannelTypeIgnoreCase(productId, CHANNEL)
-					.filter(RelayChannel::isEnabled)
-					.orElseThrow(() -> new BusinessRuleException("Turn Affiliates on first."));
+			RelayChannel channel = requireRunning(userId, productId);
 			if (search.isRunning(channel)) {
 				throw new BusinessRuleException("RelayGuy is already looking for creators.");
 			}
@@ -270,6 +309,20 @@ public class AffiliateCreatorService {
 		return new AffiliateCreatorDto(creator.getId(), creator.getName(), creator.getHandle(), creator.getUrl(),
 				creator.getEmail(), ready ? links.affiliate(creator.getLinkToken()) : null,
 				ready && creator.getWhopUsername() != null, creator.getClicks(), sales);
+	}
+
+	/** The channel when the seller has a plan and Affiliates is on. Locks the product, so two quick clicks do the work once. */
+	private RelayChannel requireRunning(Long userId, Long productId) {
+		if (products.findByIdAndUserIdForUpdate(productId, userId).isEmpty()) {
+			throw new ResourceNotFoundException("Product not found");
+		}
+		if (subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(userId,
+				List.of(RelaySubscriptionStatus.ACTIVE, RelaySubscriptionStatus.TRIALING)).isEmpty()) {
+			throw new BusinessRuleException("Choose a plan to run distribute channels.");
+		}
+		return channels.findByProductIdAndChannelTypeIgnoreCase(productId, CHANNEL)
+				.filter(RelayChannel::isEnabled)
+				.orElseThrow(() -> new BusinessRuleException("Turn Affiliates on first."));
 	}
 
 	private void requireOwned(Long userId, Long productId) {
