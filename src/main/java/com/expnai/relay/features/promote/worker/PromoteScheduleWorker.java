@@ -1,5 +1,6 @@
 package com.expnai.relay.features.promote.worker;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -41,6 +42,7 @@ import com.expnai.relay.features.reach.ReachPublishClient;
 import com.expnai.relay.features.reach.ReachPublishClient.ReachPublishResult;
 import com.expnai.relay.features.reach.ReachTokenStore;
 import com.expnai.relay.features.reach.ReachTokenStore.Tokens;
+import com.expnai.relay.features.subscription.service.SubscriptionAccessService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
@@ -71,6 +73,7 @@ public class PromoteScheduleWorker {
 	private final ObjectMapper objectMapper;
 	private final TransactionTemplate transactionTemplate;
 	private final PromoPromiseResolver promiseResolver;
+	private final SubscriptionAccessService subscriptionAccess;
 
 	@Autowired
 	public PromoteScheduleWorker(
@@ -83,7 +86,8 @@ public class PromoteScheduleWorker {
 			ReachPublishClient publishClient,
 			ObjectMapper objectMapper,
 			TransactionTemplate transactionTemplate,
-			PromoPromiseResolver promiseResolver) {
+			PromoPromiseResolver promiseResolver,
+			SubscriptionAccessService subscriptionAccess) {
 		this.promoAssetRepository = promoAssetRepository;
 		this.connectionRepository = connectionRepository;
 		this.brandRepository = brandRepository;
@@ -94,31 +98,81 @@ public class PromoteScheduleWorker {
 		this.objectMapper = objectMapper;
 		this.transactionTemplate = transactionTemplate;
 		this.promiseResolver = promiseResolver;
-	}
-
-	public PromoteScheduleWorker(
-			RelayPromoAssetRepository promoAssetRepository,
-			RelayServiceConnectionRepository connectionRepository,
-			RelayBrandRepository brandRepository,
-			RelayWhopProductRepository whopProductRepository,
-			RelayThreadMessageRepository threadMessageRepository,
-			ReachTokenStore tokenStore,
-			ReachPublishClient publishClient,
-			ObjectMapper objectMapper,
-			TransactionTemplate transactionTemplate) {
-		this(promoAssetRepository, connectionRepository, brandRepository, whopProductRepository,
-				threadMessageRepository, tokenStore, publishClient, objectMapper, transactionTemplate, null);
+		this.subscriptionAccess = subscriptionAccess;
 	}
 
 	public void tick() {
 		List<RelayPromoAsset> due = promoAssetRepository.findDueScheduledPosts(
 				RelayPromoAssetStatus.SCHEDULED, Instant.now());
-		if (due.isEmpty()) {
-			return;
+		for (RelayPromoAsset asset : due) {
+			try {
+				PauseOutcome outcome = pauseIfNoPlan(asset);
+				if (outcome != PauseOutcome.POST) {
+					continue;
+				}
+				// One Short per tick keeps the one/day cadence honest even if the poller is late.
+				transactionTemplate.executeWithoutResult(status -> postAsset(asset.getId()));
+				return;
+			}
+			catch (RuntimeException ex) {
+				log.warn("Promo asset {} could not be handled: {}", asset.getId(), ex.toString());
+			}
 		}
-		// One Short per tick keeps the one/day cadence honest even if the poller is late.
-		RelayPromoAsset asset = due.get(0);
-		transactionTemplate.executeWithoutResult(status -> postAsset(asset.getId()));
+	}
+
+	/** Skips an item whose re-read row is no longer due, or pauses the product's series when the owner has no plan. */
+	private enum PauseOutcome { POST, SKIP, PAUSED }
+
+	private PauseOutcome pauseIfNoPlan(RelayPromoAsset asset) {
+		if (asset.getId() == null) {
+			return PauseOutcome.POST;
+		}
+		return transactionTemplate.execute(status -> {
+			RelayPromoAsset fresh = promoAssetRepository.findById(asset.getId()).orElse(null);
+			if (fresh == null || fresh.getStatus() != RelayPromoAssetStatus.SCHEDULED
+					|| fresh.getScheduledFor() == null || fresh.getPostedAt() != null
+					|| fresh.getScheduledFor().isAfter(Instant.now())) {
+				return PauseOutcome.SKIP;
+			}
+			RelayProduct product = fresh.getProduct();
+			if (product == null || product.getUser() == null || product.getUser().getId() == null) {
+				return PauseOutcome.POST;
+			}
+			if (subscriptionAccess.hasActivePlan(product.getUser().getId())) {
+				return PauseOutcome.POST;
+			}
+			List<RelayPromoAsset> scheduled = promoAssetRepository.findScheduledForProduct(
+					product.getId(), RelayPromoAssetStatus.SCHEDULED);
+			Duration shift = shiftFor(scheduled);
+			if (shift == null) {
+				return PauseOutcome.PAUSED;
+			}
+			for (RelayPromoAsset item : scheduled) {
+				if (item.getScheduledFor() != null) {
+					item.setScheduledFor(item.getScheduledFor().plus(shift));
+					promoAssetRepository.save(item);
+				}
+			}
+			return PauseOutcome.PAUSED;
+		});
+	}
+
+	/**
+	 * Smallest whole-day shift that puts the first scheduled asset in the future, or null when
+	 * nothing is due. One day when the first asset is less than a day late.
+	 */
+	private static Duration shiftFor(List<RelayPromoAsset> scheduled) {
+		Instant first = null;
+		for (RelayPromoAsset item : scheduled) {
+			if (item.getScheduledFor() != null && (first == null || item.getScheduledFor().isBefore(first))) {
+				first = item.getScheduledFor();
+			}
+		}
+		if (first == null || !first.isBefore(Instant.now())) {
+			return null;
+		}
+		long days = Duration.between(first, Instant.now()).toDays() + 1;
+		return Duration.ofDays(Math.max(1, days));
 	}
 
 	void postAsset(Long assetId) {

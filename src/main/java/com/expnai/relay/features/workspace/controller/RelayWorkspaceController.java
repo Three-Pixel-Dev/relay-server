@@ -1,7 +1,5 @@
 package com.expnai.relay.features.workspace.controller;
 
-import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,17 +24,15 @@ import com.expnai.relay.domain.entity.RelayGmailMailbox;
 import com.expnai.relay.domain.entity.RelayServiceConnection;
 import com.expnai.relay.domain.enums.RelayGmailMailboxStatus;
 import com.expnai.relay.domain.repository.RelayGmailMailboxRepository;
-import com.expnai.relay.domain.entity.RelaySubscription;
 import com.expnai.relay.domain.entity.RelayUser;
 import com.expnai.relay.domain.enums.RelayServiceStatus;
 import com.expnai.relay.domain.enums.RelaySubscriptionPlan;
-import com.expnai.relay.domain.enums.RelaySubscriptionStatus;
 import com.expnai.relay.domain.enums.RelayUserRole;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
-import com.expnai.relay.domain.repository.RelaySubscriptionRepository;
 import com.expnai.relay.domain.repository.RelayUserRepository;
 import com.expnai.relay.features.ai.AiKeyValidationService;
 import com.expnai.relay.features.auth.security.RelayUserPrincipal;
+import com.expnai.relay.features.subscription.service.SubscriptionAccessService;
 import com.expnai.relay.features.whop.service.RelayWhopService;
 
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -49,7 +45,7 @@ import lombok.RequiredArgsConstructor;
 public class RelayWorkspaceController {
 
 	private final RelayUserRepository userRepository;
-	private final RelaySubscriptionRepository subscriptionRepository;
+	private final SubscriptionAccessService subscriptionAccess;
 	private final RelayServiceConnectionRepository serviceConnectionRepository;
 	private final CredentialEncryptionService credentialEncryptionService;
 	private final RelayWhopService whopService;
@@ -70,27 +66,6 @@ public class RelayWorkspaceController {
 		user.setOnboardSeen(true);
 		userRepository.save(user);
 		return ApiResponse.ok("Onboard marked", buildWorkspaceMap(user));
-	}
-
-	@PostMapping("/subscription")
-	@Transactional
-	public ApiResponse<Map<String, Object>> startSubscription(
-			@RequestBody(required = false) Map<String, String> body) {
-		RelayUser user = requireCurrentUser();
-		String planStr = body != null ? body.get("plan") : "monthly";
-		RelaySubscriptionPlan plan = "yearly".equalsIgnoreCase(planStr)
-				? RelaySubscriptionPlan.YEARLY
-				: RelaySubscriptionPlan.SIX_MONTHS;
-
-		RelaySubscription sub = new RelaySubscription();
-		sub.setUser(user);
-		sub.setPlan(plan);
-		sub.setStatus(RelaySubscriptionStatus.ACTIVE);
-		sub.setCurrentPeriodStart(Instant.now());
-		sub.setCurrentPeriodEnd(Instant.now().plus(plan == RelaySubscriptionPlan.YEARLY ? 365 : 180, ChronoUnit.DAYS));
-		subscriptionRepository.save(sub);
-
-		return ApiResponse.ok("Subscription started", buildWorkspaceMap(user));
 	}
 
 	@PostMapping("/services/{id}/connect")
@@ -190,16 +165,9 @@ public class RelayWorkspaceController {
 	private Map<String, Object> buildWorkspaceMap(RelayUser user) {
 		Map<String, Object> out = new LinkedHashMap<>();
 
-		RelaySubscription activeSub = subscriptionRepository
-				.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(
-						user.getId(),
-						List.of(RelaySubscriptionStatus.ACTIVE, RelaySubscriptionStatus.TRIALING))
+		String subPlan = subscriptionAccess.activePlan(user.getId())
+				.map(sub -> sub.getPlan() == RelaySubscriptionPlan.YEARLY ? "yearly" : "six_months")
 				.orElse(null);
-
-		String subPlan = null;
-		if (activeSub != null) {
-			subPlan = activeSub.getPlan() == RelaySubscriptionPlan.YEARLY ? "yearly" : "six_months";
-		}
 		out.put("sub", subPlan);
 		out.put("role", user.getRole() == RelayUserRole.ADMIN ? "admin" : "user");
 		out.put("seen", Map.of("onboard", user.isOnboardSeen()));

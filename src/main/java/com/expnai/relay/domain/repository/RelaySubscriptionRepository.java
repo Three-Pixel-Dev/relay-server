@@ -1,6 +1,7 @@
 package com.expnai.relay.domain.repository;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -40,6 +41,9 @@ public interface RelaySubscriptionRepository extends BaseRepository<RelaySubscri
 	List<RelaySubscription> findByPaymentOrAdjustmentRef(@Param("ref") String ref);
 
 	long countByUserId(Long userId);
+
+	List<RelaySubscription> findByStatusInAndCurrentPeriodEndBefore(
+			List<RelaySubscriptionStatus> statuses, Instant now);
 
 	@Query("""
 			select count(distinct s.user.id) from RelaySubscription s

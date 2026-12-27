@@ -77,6 +77,7 @@ import com.expnai.relay.features.reach.ReachAuthException;
 import com.expnai.relay.features.reach.ReachPublishClient;
 import com.expnai.relay.features.reach.ReachPublishClient.ReachPublishResult;
 import com.expnai.relay.features.reach.ReachTokenStore;
+import com.expnai.relay.features.subscription.service.SubscriptionAccessService;
 import com.expnai.relay.features.reach.ReachTokenStore.Tokens;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -178,7 +179,7 @@ class PromoteMediaAndWorkersTest {
 		PromoPromiseResolver resolver = mock(PromoPromiseResolver.class);
 		when(resolver.resolve(any(), any())).thenReturn("Turn messy notes into 30 days of content");
 		PromoteScheduleWorker worker = new PromoteScheduleWorker(
-				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, tx, resolver);
+				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, tx, resolver, mock(SubscriptionAccessService.class));
 		RelayUser user = mock(RelayUser.class);
 		when(user.getId()).thenReturn(7L);
 		RelayProduct product = mock(RelayProduct.class);
@@ -228,7 +229,7 @@ class PromoteMediaAndWorkersTest {
 		ReachTokenStore tokenStore = mock(ReachTokenStore.class);
 		ReachPublishClient publishClient = mock(ReachPublishClient.class);
 		PromoteScheduleWorker worker = new PromoteScheduleWorker(
-				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, syncTx());
+				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, syncTx(), mock(PromoPromiseResolver.class), mock(SubscriptionAccessService.class));
 		RelayUser user = mock(RelayUser.class);
 		when(user.getId()).thenReturn(7L);
 		RelayProduct product = mock(RelayProduct.class);
@@ -276,7 +277,7 @@ class PromoteMediaAndWorkersTest {
 		TransactionTemplate tx = syncTx();
 
 		PromoteScheduleWorker worker = new PromoteScheduleWorker(
-				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, tx);
+				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, tx, mock(PromoPromiseResolver.class), mock(SubscriptionAccessService.class));
 
 		RelayUser user = mock(RelayUser.class);
 		when(user.getId()).thenReturn(7L);
@@ -388,7 +389,7 @@ class PromoteMediaAndWorkersTest {
 		ReachPublishClient publishClient = mock(ReachPublishClient.class);
 
 		PromoteScheduleWorker worker = new PromoteScheduleWorker(
-				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, syncTx());
+				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, syncTx(), mock(PromoPromiseResolver.class), mock(SubscriptionAccessService.class));
 
 		RelayUser user = mock(RelayUser.class);
 		when(user.getId()).thenReturn(7L);
@@ -444,7 +445,7 @@ class PromoteMediaAndWorkersTest {
 		ReachPublishClient publishClient = mock(ReachPublishClient.class);
 
 		PromoteScheduleWorker worker = new PromoteScheduleWorker(
-				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, syncTx());
+				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, syncTx(), mock(PromoPromiseResolver.class), mock(SubscriptionAccessService.class));
 
 		RelayUser user = mock(RelayUser.class);
 		when(user.getId()).thenReturn(7L);
@@ -528,7 +529,7 @@ class PromoteMediaAndWorkersTest {
 		ReachPublishClient publishClient = mock(ReachPublishClient.class);
 
 		PromoteScheduleWorker worker = new PromoteScheduleWorker(
-				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, syncTx());
+				promoAssets, connections, brands, whopProducts, threads, tokenStore, publishClient, objectMapper, syncTx(), mock(PromoPromiseResolver.class), mock(SubscriptionAccessService.class));
 
 		RelayUser user = mock(RelayUser.class);
 		when(user.getId()).thenReturn(7L);
@@ -585,7 +586,7 @@ class PromoteMediaAndWorkersTest {
 				promoAssets, mock(RelayServiceConnectionRepository.class),
 				mock(RelayBrandRepository.class), mock(RelayWhopProductRepository.class),
 				mock(RelayThreadMessageRepository.class),
-				mock(ReachTokenStore.class), mock(ReachPublishClient.class), objectMapper, syncTx());
+				mock(ReachTokenStore.class), mock(ReachPublishClient.class), objectMapper, syncTx(), mock(PromoPromiseResolver.class), mock(SubscriptionAccessService.class));
 
 		RelayPromoAsset unscheduled = new RelayPromoAsset();
 		unscheduled.setId(101L);

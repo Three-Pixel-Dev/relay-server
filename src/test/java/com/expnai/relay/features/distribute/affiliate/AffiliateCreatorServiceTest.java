@@ -67,7 +67,8 @@ class AffiliateCreatorServiceTest {
 	private final AffiliateCreatorService service = new AffiliateCreatorService(products, channels, creators, orders,
 			whopProducts, connections, encryption, whop, mock(WhopChannelCheckoutService.class),
 			search, events, new DistributeLinks("https://web.test", "https://api.test"),
-			new TransactionTemplate(mock(PlatformTransactionManager.class)), subscriptions);
+			new TransactionTemplate(mock(PlatformTransactionManager.class)),
+			new com.expnai.relay.features.subscription.service.SubscriptionAccessService(subscriptions));
 
 	private final RelayChannel channel = new RelayChannel();
 	private final RelayWhopProduct listing = new RelayWhopProduct();
@@ -105,8 +106,9 @@ class AffiliateCreatorServiceTest {
 				.thenReturn(Optional.of(connection));
 		when(products.findByIdAndUserId(5L, 3L)).thenReturn(Optional.of(product));
 		when(products.findByIdAndUserIdForUpdate(5L, 3L)).thenReturn(Optional.of(product));
-		when(subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(eq(3L), any()))
-				.thenReturn(Optional.of(new RelaySubscription()));
+		var active = new RelaySubscription();
+		active.setStatus(com.expnai.relay.domain.enums.RelaySubscriptionStatus.ACTIVE);
+		when(subscriptions.findByUserIdOrderByCreatedAtDesc(3L)).thenReturn(List.of(active));
 		when(search.start(channel)).thenReturn(true);
 		when(channels.findByProductIdAndChannelTypeIgnoreCase(5L, "affiliates")).thenReturn(Optional.of(channel));
 		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(listing));
@@ -270,7 +272,7 @@ class AffiliateCreatorServiceTest {
 		assertThrows(BusinessRuleException.class, () -> service.findMore(3L, 5L));
 		channel.setEnabled(true);
 
-		when(subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(any(), any())).thenReturn(Optional.empty());
+		when(subscriptions.findByUserIdOrderByCreatedAtDesc(any())).thenReturn(List.of());
 		assertThrows(BusinessRuleException.class, () -> service.findMore(3L, 5L));
 
 		verify(search, never()).fillAsync(any());
@@ -320,7 +322,7 @@ class AffiliateCreatorServiceTest {
 		channel.setEnabled(false);
 		assertThrows(BusinessRuleException.class, () -> service.add(3L, 5L, sara));
 		channel.setEnabled(true);
-		when(subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(any(), any())).thenReturn(Optional.empty());
+		when(subscriptions.findByUserIdOrderByCreatedAtDesc(any())).thenReturn(List.of());
 		assertThrows(BusinessRuleException.class, () -> service.add(3L, 5L, sara));
 		verify(creators, never()).saveAll(any());
 	}

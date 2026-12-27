@@ -211,6 +211,44 @@ public class RelayPaddleCheckoutService {
 		return "canceled".equalsIgnoreCase(text(get("/subscriptions/" + subscriptionId.trim()), "status"));
 	}
 
+	/** Paddle's view of a subscription: status and paid-until date, or null when Paddle cannot be reached. */
+	public PaddleSubscription getSubscription(String subscriptionId) {
+		if (!StringUtils.hasText(subscriptionId)) {
+			return null;
+		}
+		JsonNode node = get("/subscriptions/" + subscriptionId.trim());
+		String status = text(node, "status");
+		String nextBilledAt = text(node, "next_billed_at");
+		String periodEndsAt = text(node.path("current_billing_period"), "ends_at");
+		if (status == null && nextBilledAt == null && periodEndsAt == null) {
+			return null;
+		}
+		Instant paidUntil = parseInstant(periodEndsAt, subscriptionId, "current_billing_period.ends_at");
+		if (paidUntil == null) {
+			paidUntil = parseInstant(nextBilledAt, subscriptionId, "next_billed_at");
+		}
+		return new PaddleSubscription(status, paidUntil);
+	}
+
+	private Instant parseInstant(String raw, String subscriptionId, String field) {
+		if (raw == null) {
+			return null;
+		}
+		try {
+			return Instant.parse(raw);
+		}
+		catch (RuntimeException ex) {
+			log.warn("Paddle subscription {} has unreadable {} {}", subscriptionId, field, raw);
+			return null;
+		}
+	}
+
+	public record PaddleSubscription(String status, Instant paidUntil) {
+		public boolean isActive() {
+			return "active".equalsIgnoreCase(status) || "trialing".equalsIgnoreCase(status);
+		}
+	}
+
 	/** Newest completed transaction id on a Paddle subscription, or null. */
 	public String latestTransactionId(String subscriptionId) {
 		if (!StringUtils.hasText(subscriptionId)) {

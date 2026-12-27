@@ -70,7 +70,7 @@ class RelayAuthServiceSignupOtpTest {
 		service = new RelayAuthServiceImpl(
 				userRepository,
 				sessionRepository,
-				subscriptionRepository,
+				new com.expnai.relay.features.subscription.service.SubscriptionAccessService(subscriptionRepository),
 				passwordResetTokenRepository,
 				signupOtpRepository,
 				passwordEncoder,

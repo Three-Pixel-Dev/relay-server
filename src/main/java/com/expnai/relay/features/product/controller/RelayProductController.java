@@ -21,6 +21,7 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import com.expnai.relay.common.web.ApiResponse;
+import com.expnai.relay.features.subscription.web.RequiresPlan;
 import com.expnai.relay.features.product.dto.request.RelayAddSectionRequest;
 import com.expnai.relay.features.product.dto.request.RelayAddSourcesRequest;
 import com.expnai.relay.features.product.dto.request.RelayCreateProductRequest;
@@ -53,6 +54,7 @@ public class RelayProductController {
 		return productService.listProducts();
 	}
 
+	@RequiresPlan(message = "Choose a plan to build a product.")
 	@PostMapping
 	@ResponseStatus(HttpStatus.CREATED)
 	@Operation(summary = "Create a new product")
@@ -94,6 +96,7 @@ public class RelayProductController {
 		return productService.deleteProduct(id);
 	}
 
+	@RequiresPlan
 	@PostMapping("/{id}/sources")
 	@Operation(summary = "Add link or sample sources to a product")
 	public ApiResponse<RelayProductResponse> addSources(
@@ -102,6 +105,7 @@ public class RelayProductController {
 		return productService.addSources(id, request);
 	}
 
+	@RequiresPlan
 	@PostMapping(value = "/{id}/sources/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
 	@Operation(summary = "Upload source files (multipart) to local storage")
 	public ApiResponse<RelayProductResponse> uploadSources(
@@ -126,30 +130,35 @@ public class RelayProductController {
 		return productService.removeSource(id, sourceId);
 	}
 
+	@RequiresPlan
 	@PostMapping("/{id}/sources/reingest")
 	@Operation(summary = "Deliberately re-read and re-index all sources on step 0 (rebuilds legacy YouTube sources with verified captions/transcripts)")
 	public ApiResponse<RelayProductResponse> reingestSources(@PathVariable Long id) {
 		return productService.reingestSources(id);
 	}
 
+	@RequiresPlan
 	@PostMapping("/{id}/proceed")
 	@Operation(summary = "Proceed on current build step (runs async source ingestion + RAG summary on step 0)")
 	public ApiResponse<RelayProductResponse> proceed(@PathVariable Long id) {
 		return productService.proceed(id);
 	}
 
+	@RequiresPlan
 	@PostMapping("/{id}/quality/continue")
 	@Operation(summary = "Continue past the source quality gate and summarize existing passages")
 	public ApiResponse<RelayProductResponse> continueQualityGate(@PathVariable Long id) {
 		return productService.continueQualityGate(id);
 	}
 
+	@RequiresPlan
 	@PostMapping("/{id}/approve")
 	@Operation(summary = "Approve current step result (advances step 0 to step 1)")
 	public ApiResponse<RelayProductResponse> approve(@PathVariable Long id) {
 		return productService.approve(id);
 	}
 
+	@RequiresPlan
 	@PatchMapping("/{id}/pocket")
 	@Operation(summary = "Select or switch profitable pocket on step 1 review (lightweight response)")
 	public ApiResponse<RelayProductSelectionResponse> patchPocket(
@@ -158,6 +167,7 @@ public class RelayProductController {
 		return productService.choosePocket(id, request != null ? request.getPocketId() : null);
 	}
 
+	@RequiresPlan
 	@PatchMapping("/{id}/type")
 	@Operation(summary = "Select or switch product type on step 2 review (lightweight response)")
 	public ApiResponse<RelayProductSelectionResponse> patchType(
@@ -166,6 +176,7 @@ public class RelayProductController {
 		return productService.chooseType(id, request != null ? request.getTypeId() : null);
 	}
 
+	@RequiresPlan
 	@PostMapping("/{id}/pockets/{pocketId}/choose")
 	@Operation(summary = "Choose a profitable pocket on step 1 (lightweight response)")
 	public ApiResponse<RelayProductSelectionResponse> choosePocket(
@@ -174,6 +185,7 @@ public class RelayProductController {
 		return productService.choosePocket(id, pocketId);
 	}
 
+	@RequiresPlan
 	@PostMapping("/{id}/types/{typeId}/choose")
 	@Operation(summary = "Choose a product type on step 2 (lightweight response)")
 	public ApiResponse<RelayProductSelectionResponse> chooseType(
@@ -182,6 +194,7 @@ public class RelayProductController {
 		return productService.chooseType(id, typeId);
 	}
 
+	@RequiresPlan
 	@PostMapping("/{id}/sections")
 	@Operation(summary = "Add a custom section to the structure TOC during step 3 review")
 	public ApiResponse<RelayProductResponse> addSection(
@@ -198,6 +211,7 @@ public class RelayProductController {
 		return productService.removeSection(id, sectionId);
 	}
 
+	@RequiresPlan
 	@PostMapping("/{id}/sections/{sectionId}/regenerate")
 	@Operation(summary = "Regenerate a single manuscript section during step 4 gate or review")
 	public ApiResponse<RelayProductResponse> regenerateSection(
@@ -206,6 +220,7 @@ public class RelayProductController {
 		return productService.regenerateSection(id, sectionId);
 	}
 
+	@RequiresPlan
 	@PatchMapping("/{id}/brand")
 	@Operation(summary = "Update product cover title, palette, or cover variant during step 5 review")
 	public ApiResponse<RelayProductResponse> updateBrand(
@@ -214,6 +229,7 @@ public class RelayProductController {
 		return productService.updateBrand(id, request);
 	}
 
+	@RequiresPlan
 	@PostMapping("/{id}/listing-draft")
 	@Operation(summary = "Generate an AI storefront listing draft (title, headline, price) from existing product research")
 	public ApiResponse<RelayListingDraftResponse> generateListingDraft(@PathVariable Long id) {
@@ -244,6 +260,7 @@ public class RelayProductController {
 		return productService.getSectionGraphicImage(id, sectionId);
 	}
 
+	@RequiresPlan
 	@PostMapping("/{id}/suggest")
 	@Operation(summary = "Suggest a change for current build step (clears profile and stores note on step 0)")
 	public ApiResponse<RelayProductResponse> suggest(
@@ -252,6 +269,7 @@ public class RelayProductController {
 		return productService.suggest(id, request);
 	}
 
+	@RequiresPlan
 	@PostMapping("/{id}/fast/reopen")
 	@Operation(summary = "Reopen pocket or type choice at the voice gate (Fast mode)")
 	public ApiResponse<RelayProductResponse> reopenFastChoice(
@@ -266,6 +284,7 @@ public class RelayProductController {
 		return productService.cancel(id);
 	}
 
+	@RequiresPlan
 	@PostMapping("/{id}/resume")
 	@Operation(summary = "Resume a paused product")
 	public ApiResponse<RelayProductResponse> resume(@PathVariable Long id) {

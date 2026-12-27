@@ -53,7 +53,7 @@ import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayProspectRepository;
 import com.expnai.relay.domain.repository.RelayReplyRepository;
 import com.expnai.relay.domain.repository.RelaySourceRepository;
-import com.expnai.relay.domain.repository.RelaySubscriptionRepository;
+import com.expnai.relay.features.subscription.service.SubscriptionAccessService;
 import com.expnai.relay.domain.repository.RelaySuppressionRepository;
 import com.expnai.relay.domain.repository.RelayThreadMessageRepository;
 import com.expnai.relay.domain.repository.RelayUserRepository;
@@ -89,7 +89,7 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 	private static final Pattern EMAIL_PATTERN = Pattern.compile("[^\\s,]+@[^\\s,]+\\.[^\\s,]+");
 
 	private final RelayUserRepository userRepository;
-	private final RelaySubscriptionRepository subscriptionRepository;
+	private final SubscriptionAccessService subscriptionAccess;
 	private final RelayProspectRepository prospectRepository;
 	private final RelayOutreachTemplateRepository outreachTemplateRepository;
 	private final RelayOutreachMessageRepository outreachMessageRepository;
@@ -616,14 +616,7 @@ public class RelayPartnersServiceImpl implements RelayPartnersService {
 	}
 
 	private void requireActiveSubscription(RelayUser user) {
-		RelaySubscription sub = subscriptionRepository
-				.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(
-						user.getId(),
-						List.of(RelaySubscriptionStatus.ACTIVE, RelaySubscriptionStatus.TRIALING))
-				.orElse(null);
-		if (sub == null) {
-			throw new BusinessRuleException("Start your plan to find partners.");
-		}
+		subscriptionAccess.requireActivePlan(user.getId(), "Start your plan to find partners.");
 	}
 
 	private RelayUser requireCurrentUser() {

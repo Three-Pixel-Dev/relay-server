@@ -51,7 +51,8 @@ class RelaySubscriptionCancelResumeTest {
 				new UsernamePasswordAuthenticationToken(new RelayUserPrincipal(user), null, List.of()));
 		service = new RelaySubscriptionServiceImpl(
 				subscriptions, mock(RelayUserRepository.class), new RelaySubscriptionMapper(),
-				mock(RelayStripeCardCheckoutService.class), paddle, mock(RelayPaymentProviderFactory.class));
+				mock(RelayStripeCardCheckoutService.class), paddle, mock(RelayPaymentProviderFactory.class),
+				new com.expnai.relay.features.subscription.service.SubscriptionAccessService(subscriptions));
 	}
 
 	@AfterEach
@@ -60,8 +61,6 @@ class RelaySubscriptionCancelResumeTest {
 	}
 
 	private void stubCurrent(RelaySubscription current, List<RelaySubscription> history) {
-		when(subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(eq(1L), anyList()))
-				.thenReturn(Optional.of(current));
 		when(subscriptions.findByUserIdOrderByCreatedAtDesc(1L)).thenReturn(history);
 		when(subscriptions.save(any())).thenAnswer(inv -> inv.getArgument(0));
 	}

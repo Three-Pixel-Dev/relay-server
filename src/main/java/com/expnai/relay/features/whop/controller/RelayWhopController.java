@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.expnai.relay.common.web.ApiResponse;
+import com.expnai.relay.features.subscription.web.RequiresPlan;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.whop.dto.request.RelayWhopDraftRequest;
 import com.expnai.relay.features.whop.dto.request.RelayWhopPublishRequest;
@@ -51,6 +52,7 @@ public class RelayWhopController {
 	@Operation(
 			summary = "Publish a finished product to the user's Whop account",
 			description = "Uploads cover/sample gallery media, creates or updates the Whop product and one-time plan, wires authenticated file delivery, and returns the product with its checkout link.")
+	@RequiresPlan(message = "Choose a plan to publish on Whop.")
 	public ApiResponse<RelayProductResponse> publish(
 			@PathVariable Long productId,
 			@RequestBody @Valid RelayWhopPublishRequest request) {

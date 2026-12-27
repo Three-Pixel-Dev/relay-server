@@ -48,6 +48,7 @@ import com.expnai.relay.features.subscription.payment.RelayPaddleCheckoutService
 import com.expnai.relay.features.subscription.payment.RelayPaddleCheckoutService.PaddleAdjustment;
 import com.expnai.relay.features.subscription.payment.RelayPaddleSubscriptionResolver;
 import com.expnai.relay.features.subscription.service.RelayStripeCardCheckoutService;
+import com.expnai.relay.features.subscription.service.SubscriptionAccessService;
 import com.expnai.relay.features.subscription.service.RelayStripeCardCheckoutService.PaidCheckoutPayload;
 import com.expnai.relay.features.subscription.service.RelaySubscriptionService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -76,6 +77,7 @@ public class RelaySubscriptionServiceImpl
 	private final RelayStripeCardCheckoutService stripeCardCheckoutService;
 	private final RelayPaddleCheckoutService paddleCheckoutService;
 	private final RelayPaymentProviderFactory paymentProviderFactory;
+	private final SubscriptionAccessService subscriptionAccess;
 
 	@Value("${relay.billing.six-months-price-usd:99}")
 	private BigDecimal sixMonthsPriceUsd;
@@ -296,6 +298,11 @@ public class RelaySubscriptionServiceImpl
 				if (StringUtils.hasText(adjustment.id())) {
 					sub.setRefundAdjustmentId(adjustment.id());
 				}
+				sub.setStatus(RelaySubscriptionStatus.CANCELED);
+				if (sub.getCanceledAt() == null) {
+					sub.setCanceledAt(now);
+				}
+				sub.setCancelAtPeriodEnd(false);
 				subscriptionRepository.save(sub);
 			}
 			else if (adjustment.pendingApproval()) {
@@ -526,8 +533,7 @@ public class RelaySubscriptionServiceImpl
 	}
 
 	private RelaySubscription requireCurrentSubscription(Long userId) {
-		return subscriptionRepository
-				.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(userId, ACTIVE_STATUSES)
+		return subscriptionAccess.activePlan(userId)
 				.orElseThrow(() -> new ResourceNotFoundException("No active subscription"));
 	}
 

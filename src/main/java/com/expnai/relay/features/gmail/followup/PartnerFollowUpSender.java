@@ -27,6 +27,7 @@ import com.expnai.relay.features.gmail.service.GmailSendService;
 import com.expnai.relay.features.gmail.service.GmailTokenService;
 import com.expnai.relay.features.gmail.sync.GmailHistorySyncService;
 import com.expnai.relay.features.partners.mail.RelayOutreachMailService;
+import com.expnai.relay.features.subscription.service.SubscriptionAccessService;
 
 import lombok.RequiredArgsConstructor;
 
@@ -53,6 +54,7 @@ public class PartnerFollowUpSender {
 	private final GmailSendService gmail;
 	private final RelayOutreachMailService smtp;
 	private final TransactionTemplate transactions;
+	private final SubscriptionAccessService subscriptionAccess;
 
 	private record Email(Long messageId, int step, Long prospectId, Long userId, String accessToken, String from,
 			String to, String subject, String body, String postalAddress, String threadId, String inReplyTo) {
@@ -82,6 +84,10 @@ public class PartnerFollowUpSender {
 			return null;
 		}
 		Instant now = Instant.now();
+		if (message.getProspect() != null && message.getProspect().getUser() != null
+				&& !subscriptionAccess.hasActivePlan(message.getProspect().getUser().getId())) {
+			return null;
+		}
 		if (!followUps.canSendFollowUp(message)) {
 			return cancel(message, "PRE_SEND_RECHECK");
 		}

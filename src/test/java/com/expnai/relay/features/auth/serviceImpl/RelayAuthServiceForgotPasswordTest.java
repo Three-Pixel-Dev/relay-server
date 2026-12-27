@@ -57,7 +57,7 @@ class RelayAuthServiceForgotPasswordTest {
 		service = new RelayAuthServiceImpl(
 				userRepository,
 				sessionRepository,
-				subscriptionRepository,
+				new com.expnai.relay.features.subscription.service.SubscriptionAccessService(subscriptionRepository),
 				passwordResetTokenRepository,
 				mock(RelaySignupOtpRepository.class),
 				passwordEncoder,

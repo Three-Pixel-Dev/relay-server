@@ -426,6 +426,11 @@ public class RelayAdminSubscribersService {
 				if (StringUtils.hasText(adjustment.id())) {
 					sub.setRefundAdjustmentId(adjustment.id());
 				}
+				sub.setStatus(RelaySubscriptionStatus.CANCELED);
+				if (sub.getCanceledAt() == null) {
+					sub.setCanceledAt(now);
+				}
+				sub.setCancelAtPeriodEnd(false);
 				subscriptionRepository.save(sub);
 			}
 			else if (adjustment.pendingApproval()) {

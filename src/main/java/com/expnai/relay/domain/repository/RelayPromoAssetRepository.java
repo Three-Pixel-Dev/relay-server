@@ -19,6 +19,18 @@ public interface RelayPromoAssetRepository extends BaseRepository<RelayPromoAsse
 
 	@Query("""
 			select a from RelayPromoAsset a
+			where a.product.id = :productId
+			  and a.status = :status
+			  and a.postedAt is null
+			  and a.scheduledFor is not null
+			order by a.scheduledFor asc, a.id asc
+			""")
+	List<RelayPromoAsset> findScheduledForProduct(
+			@Param("productId") Long productId,
+			@Param("status") RelayPromoAssetStatus status);
+
+	@Query("""
+			select a from RelayPromoAsset a
 			where a.status = :status
 			  and a.scheduledFor is not null
 			  and a.scheduledFor <= :now

@@ -43,6 +43,7 @@ import com.expnai.relay.features.gmail.service.GmailSendService;
 import com.expnai.relay.features.gmail.service.GmailTokenService;
 import com.expnai.relay.features.gmail.sync.GmailHistorySyncService;
 import com.expnai.relay.features.partners.mail.RelayOutreachMailService;
+import com.expnai.relay.features.subscription.service.SubscriptionAccessService;
 
 class PartnerFollowUpSenderTest {
 
@@ -98,9 +99,13 @@ class PartnerFollowUpSenderTest {
 				"me@example.com", "creator@example.com", "An idea", "", "", List.of(), false, "<first@mail>")));
 		when(gmailApi.send(any(), any(), any())).thenReturn(new GmailSendResult("m2", "t1"));
 
+		SubscriptionAccessService access = mock(SubscriptionAccessService.class);
+		when(access.hasActivePlan(any())).thenReturn(true);
+
 		sender = new PartnerFollowUpSender(messages, templates, new GmailFollowUpService(messages, suppressions), tokens,
 				sync, new GmailSendService(gmailApi, tokens, messages, suppressions), smtp,
-				new TransactionTemplate(mock(PlatformTransactionManager.class)));
+				new TransactionTemplate(mock(PlatformTransactionManager.class)),
+				access);
 	}
 
 	private RelayOutreachMessage row(int step, String status) {
@@ -217,6 +222,24 @@ class PartnerFollowUpSenderTest {
 		sender.sendDue();
 
 		assertThat(day3.getCancelReason()).isEqualTo("TOO_LATE");
+		verify(gmailApi, never()).send(any(), any(), any());
+	}
+
+	@Test
+	void noPlanKeepsFollowUpPending() {
+		RelayOutreachMessage day3 = row(2, "PENDING");
+		day3.setScheduledAt(Instant.now().minusSeconds(30));
+		com.expnai.relay.features.subscription.service.SubscriptionAccessService access =
+				mock(com.expnai.relay.features.subscription.service.SubscriptionAccessService.class);
+		when(access.hasActivePlan(1L)).thenReturn(false);
+		// Rebuild sender with the access service so prepare() checks it.
+		sender = new PartnerFollowUpSender(messages, templates, new GmailFollowUpService(messages, suppressions), tokens,
+				sync, new GmailSendService(gmailApi, tokens, messages, suppressions), smtp,
+				new TransactionTemplate(mock(PlatformTransactionManager.class)), access);
+
+		sender.sendDue();
+
+		assertThat(day3.getSendStatus()).isEqualTo("PENDING");
 		verify(gmailApi, never()).send(any(), any(), any());
 	}
 

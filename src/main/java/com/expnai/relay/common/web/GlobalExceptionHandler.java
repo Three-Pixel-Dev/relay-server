@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import com.expnai.relay.common.exception.BadGatewayException;
 import com.expnai.relay.common.exception.BusinessRuleException;
+import com.expnai.relay.common.exception.SubscriptionRequiredException;
 import com.expnai.relay.common.exception.InvalidSessionException;
 import com.expnai.relay.common.exception.ResourceConflictException;
 import com.expnai.relay.common.exception.ResourceNotFoundException;
@@ -37,6 +38,12 @@ public class GlobalExceptionHandler {
 	@ExceptionHandler(ResourceConflictException.class)
 	public ResponseEntity<ApiResponse<Void>> handleConflict(ResourceConflictException ex) {
 		return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiResponse.fail(409, ex.getMessage(), ex.getMeta()));
+	}
+
+	@ExceptionHandler(SubscriptionRequiredException.class)
+	public ResponseEntity<ApiResponse<Void>> handleSubscriptionRequired(SubscriptionRequiredException ex) {
+		return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT)
+				.body(ApiResponse.fail(422, ex.getMessage(), java.util.Map.of("code", "SUB_REQUIRED")));
 	}
 
 	@ExceptionHandler(BusinessRuleException.class)

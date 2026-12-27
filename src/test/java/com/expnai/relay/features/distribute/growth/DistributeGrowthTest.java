@@ -85,7 +85,7 @@ class DistributeGrowthTest {
 		org.mockito.Mockito.when(repository.findByProductIdAndJobTypeAndStatus(5L, "pin", "CANCELLED"))
 				.thenReturn(java.util.List.of(first, second));
 
-		new DistributeJobService(repository, null, null).resume(5L, "pin");
+		new DistributeJobService(repository, null, null, null, null).resume(5L, "pin");
 
 		assertEquals("PENDING", first.getStatus());
 		assertTrue(first.getDueAt().isAfter(old.plus(java.time.Duration.ofDays(2))));

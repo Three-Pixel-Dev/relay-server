@@ -39,7 +39,7 @@ import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayOrderRepository;
 import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
-import com.expnai.relay.domain.repository.RelaySubscriptionRepository;
+import com.expnai.relay.features.subscription.service.SubscriptionAccessService;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.distribute.growth.DistributeEventService;
 import com.expnai.relay.features.distribute.growth.DistributeLinks;
@@ -74,7 +74,7 @@ public class AffiliateCreatorService {
 	private final DistributeEventService events;
 	private final DistributeLinks links;
 	private final TransactionTemplate transactions;
-	private final RelaySubscriptionRepository subscriptions;
+	private final SubscriptionAccessService subscriptionAccess;
 
 	/** Creators whose checkout could not be renewed a short while ago, so clicks do not each call Whop. */
 	private final Map<Long, Instant> retryAt = new ConcurrentHashMap<>();
@@ -316,10 +316,7 @@ public class AffiliateCreatorService {
 		if (products.findByIdAndUserIdForUpdate(productId, userId).isEmpty()) {
 			throw new ResourceNotFoundException("Product not found");
 		}
-		if (subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(userId,
-				List.of(RelaySubscriptionStatus.ACTIVE, RelaySubscriptionStatus.TRIALING)).isEmpty()) {
-			throw new BusinessRuleException("Choose a plan to run distribute channels.");
-		}
+		subscriptionAccess.requireActivePlan(userId, "Choose a plan to run distribute channels.");
 		return channels.findByProductIdAndChannelTypeIgnoreCase(productId, CHANNEL)
 				.filter(RelayChannel::isEnabled)
 				.orElseThrow(() -> new BusinessRuleException("Turn Affiliates on first."));

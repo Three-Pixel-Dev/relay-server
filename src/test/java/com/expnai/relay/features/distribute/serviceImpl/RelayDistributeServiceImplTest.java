@@ -105,11 +105,12 @@ class RelayDistributeServiceImplTest {
 				seoTitleAbTestService, outboundWorker, productService,
 				mock(com.expnai.relay.features.distribute.remote.DistributeRemoteStopService.class),
 				new ObjectMapper(),
-				subscriptions,
+				new com.expnai.relay.features.subscription.service.SubscriptionAccessService(subscriptions),
 				mock(com.expnai.relay.features.distribute.growth.WeekPlanService.class),
 				mock(com.expnai.relay.features.distribute.growth.PinScheduleService.class));
-		when(subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(eq(7L), any()))
-				.thenReturn(Optional.of(new com.expnai.relay.domain.entity.RelaySubscription()));
+		var active = new com.expnai.relay.domain.entity.RelaySubscription();
+		active.setStatus(com.expnai.relay.domain.enums.RelaySubscriptionStatus.ACTIVE);
+		when(subscriptions.findByUserIdOrderByCreatedAtDesc(7L)).thenReturn(List.of(active));
 
 		user = mock(RelayUser.class);
 		when(user.getId()).thenReturn(7L);
@@ -307,8 +308,7 @@ class RelayDistributeServiceImplTest {
 
 	@Test
 	void withoutAPlanNothingTurnsOnOrGetsApproved() {
-		when(subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(eq(7L), any()))
-				.thenReturn(Optional.empty());
+		when(subscriptions.findByUserIdOrderByCreatedAtDesc(7L)).thenReturn(List.of());
 
 		assertTrue(assertThrows(BusinessRuleException.class, () -> service.turnOn(5L, "seo"))
 				.getMessage().contains("Choose a plan"));

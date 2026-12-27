@@ -17,6 +17,7 @@ import com.expnai.relay.features.gmail.followup.PartnerFollowUpSender;
 import com.expnai.relay.features.gmail.sync.GmailHistorySyncService;
 import com.expnai.relay.features.partners.mail.SmtpReplySyncService;
 import com.expnai.relay.features.product.sse.ProductSseHub;
+import com.expnai.relay.features.subscription.service.SubscriptionExpiryService;
 import com.expnai.relay.features.promote.music.MusicFetchJob;
 import com.expnai.relay.features.promote.render.runtime.LocalCinematicRenderer;
 import com.expnai.relay.features.promote.worker.PromoteScheduleWorker;
@@ -112,6 +113,12 @@ public class ScheduledJobsConfig {
 	ScheduledJob progressHeartbeatJob(ProductSseHub hub) {
 		return new ScheduledJob("progress-heartbeat", "Keep open build progress streams alive", "live",
 				"0/15 * * * * ?", false, hub::sendKeepaliveHeartbeats);
+	}
+
+	@Bean
+	ScheduledJob subscriptionExpiryJob(SubscriptionExpiryService expiry) {
+		return new ScheduledJob("subscription-expiry", "Expire plans whose period has ended", SYSTEM,
+				"0 0 * * * ?", expiry::expireDue);
 	}
 
 	@Bean

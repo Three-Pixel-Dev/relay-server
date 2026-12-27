@@ -34,7 +34,7 @@ import com.expnai.relay.domain.entity.RelayWhopProduct;
 import com.expnai.relay.domain.enums.RelayProductStage;
 import com.expnai.relay.domain.enums.RelayServiceStatus;
 import com.expnai.relay.domain.enums.RelaySubscriptionStatus;
-import com.expnai.relay.domain.repository.RelaySubscriptionRepository;
+import com.expnai.relay.features.subscription.service.SubscriptionAccessService;
 import com.expnai.relay.domain.repository.RelayAuditEventRepository;
 import com.expnai.relay.domain.repository.RelayBatchRepository;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
@@ -86,7 +86,7 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 	private final RelayProductService productService;
 	private final DistributeRemoteStopService remoteStopService;
 	private final ObjectMapper objectMapper;
-	private final RelaySubscriptionRepository subscriptionRepository;
+	private final SubscriptionAccessService subscriptionAccess;
 	private final WeekPlanService weekPlanService;
 	private final PinScheduleService pinScheduleService;
 
@@ -375,10 +375,7 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 
 	/** Turning a channel off needs no plan, so anyone can always stop it. */
 	private void requireActivePlan(Long userId) {
-		if (subscriptionRepository.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(
-				userId, List.of(RelaySubscriptionStatus.ACTIVE, RelaySubscriptionStatus.TRIALING)).isEmpty()) {
-			throw new BusinessRuleException("Choose a plan to run distribute channels.");
-		}
+		subscriptionAccess.requireActivePlan(userId, "Choose a plan to run distribute channels.");
 	}
 
 	private RelayProduct requireDistributeUnlocked(Long productId) {

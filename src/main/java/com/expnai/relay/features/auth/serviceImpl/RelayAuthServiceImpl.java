@@ -41,7 +41,7 @@ import com.expnai.relay.domain.enums.RelaySubscriptionStatus;
 import com.expnai.relay.domain.enums.RelayUserRole;
 import com.expnai.relay.domain.repository.RelayPasswordResetTokenRepository;
 import com.expnai.relay.domain.repository.RelaySignupOtpRepository;
-import com.expnai.relay.domain.repository.RelaySubscriptionRepository;
+import com.expnai.relay.features.subscription.service.SubscriptionAccessService;
 import com.expnai.relay.domain.repository.RelayUserRepository;
 import com.expnai.relay.domain.repository.RelayUserSessionRepository;
 import com.expnai.relay.features.auth.dto.request.RelayClientInfo;
@@ -72,10 +72,6 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class RelayAuthServiceImpl implements RelayAuthService {
 
-	private static final List<RelaySubscriptionStatus> ACTIVE_STATUSES = List.of(
-			RelaySubscriptionStatus.ACTIVE,
-			RelaySubscriptionStatus.PAST_DUE);
-
 	private static final String FORGOT_PASSWORD_GENERIC_MESSAGE =
 			"If an account exists for that email, we sent password reset instructions.";
 
@@ -87,7 +83,7 @@ public class RelayAuthServiceImpl implements RelayAuthService {
 
 	private final RelayUserRepository userRepository;
 	private final RelayUserSessionRepository sessionRepository;
-	private final RelaySubscriptionRepository subscriptionRepository;
+	private final SubscriptionAccessService subscriptionAccess;
 	private final RelayPasswordResetTokenRepository passwordResetTokenRepository;
 	private final RelaySignupOtpRepository signupOtpRepository;
 	private final PasswordEncoder passwordEncoder;
@@ -474,9 +470,7 @@ public class RelayAuthServiceImpl implements RelayAuthService {
 	}
 
 	private RelaySubscription currentSubscription(Long userId) {
-		return subscriptionRepository
-				.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(userId, ACTIVE_STATUSES)
-				.orElse(null);
+		return subscriptionAccess.activePlan(userId).orElse(null);
 	}
 
 	private void revokeAllSessions(Long userId) {

@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,7 +16,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.expnai.relay.domain.entity.RelayDistributeJob;
+import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.repository.RelayDistributeJobRepository;
+import com.expnai.relay.domain.repository.RelayProductRepository;
+import com.expnai.relay.features.subscription.service.SubscriptionAccessService;
 
 /**
  * Runs due jobs. A job is taken before it runs and a crashed one is left as RUNNING, so an email or
@@ -30,6 +34,8 @@ public class DistributeJobService {
 	private final RelayDistributeJobRepository jobs;
 	private final ObjectProvider<DistributeJobHandler> handlers;
 	private final TransactionTemplate transactions;
+	private final RelayProductRepository products;
+	private final SubscriptionAccessService subscriptionAccess;
 
 	@Value("${relay.distribute.jobs-enabled:true}")
 	private boolean enabled;
@@ -37,10 +43,14 @@ public class DistributeJobService {
 	public DistributeJobService(
 			RelayDistributeJobRepository jobs,
 			ObjectProvider<DistributeJobHandler> handlers,
-			TransactionTemplate transactions) {
+			TransactionTemplate transactions,
+			RelayProductRepository products,
+			SubscriptionAccessService subscriptionAccess) {
 		this.jobs = jobs;
 		this.handlers = handlers;
 		this.transactions = transactions;
+		this.products = products;
+		this.subscriptionAccess = subscriptionAccess;
 	}
 
 	/** Adds a job unless one with the same key already exists. */
@@ -91,8 +101,77 @@ public class DistributeJobService {
 		}
 		List<RelayDistributeJob> due = jobs.findTop25ByStatusAndDueAtBeforeOrderByDueAtAsc("PENDING", Instant.now());
 		for (RelayDistributeJob job : due) {
-			run(job.getId());
+			try {
+				if (pauseIfNoPlan(job) != PauseOutcome.RUN) {
+					continue;
+				}
+				run(job.getId());
+			}
+			catch (RuntimeException ex) {
+				log.warn("Distribute job {} could not be handled: {}", job.getId(), ex.toString());
+			}
 		}
+	}
+
+	/** Skips a job whose re-read row is no longer due, or pauses the series when the owner has no plan. */
+	private enum PauseOutcome { RUN, SKIP, PAUSED }
+
+	private PauseOutcome pauseIfNoPlan(RelayDistributeJob job) {
+		if (job.getProductId() == null) {
+			return PauseOutcome.RUN;
+		}
+		return transactions.execute(status -> {
+			RelayDistributeJob fresh = jobs.findById(job.getId()).orElse(null);
+			if (fresh == null || !"PENDING".equals(fresh.getStatus()) || fresh.getDueAt() == null
+					|| !fresh.getDueAt().isBefore(Instant.now())) {
+				return PauseOutcome.SKIP;
+			}
+			RelayProduct product = products.findById(fresh.getProductId()).orElse(null);
+			if (product == null || product.getUser() == null || product.getUser().getId() == null) {
+				return PauseOutcome.RUN;
+			}
+			if (subscriptionAccess.hasActivePlan(product.getUser().getId())) {
+				return PauseOutcome.RUN;
+			}
+			List<RelayDistributeJob> pending = jobs.findByProductIdAndJobTypeAndStatus(
+					fresh.getProductId(), fresh.getJobType(), "PENDING");
+			Duration shift = shiftFor(fresh, pending);
+			if (shift == null) {
+				return PauseOutcome.PAUSED;
+			}
+			for (RelayDistributeJob item : pending) {
+				if (!Objects.equals(item.getSubscriberId(), fresh.getSubscriberId())) {
+					continue;
+				}
+				if (item.getDueAt() != null) {
+					item.setDueAt(item.getDueAt().plus(shift));
+					jobs.save(item);
+				}
+			}
+			return PauseOutcome.PAUSED;
+		});
+	}
+
+	/**
+	 * Smallest whole-day shift that puts the first job of the series in the future, or null when
+	 * the series has no due job to move. One day when the first job is less than a day late.
+	 */
+	private static Duration shiftFor(RelayDistributeJob fresh, List<RelayDistributeJob> series) {
+		Instant first = null;
+		for (RelayDistributeJob pending : series) {
+			if (!Objects.equals(pending.getSubscriberId(), fresh.getSubscriberId())
+					|| pending.getDueAt() == null) {
+				continue;
+			}
+			if (first == null || pending.getDueAt().isBefore(first)) {
+				first = pending.getDueAt();
+			}
+		}
+		if (first == null || !first.isBefore(Instant.now())) {
+			return null;
+		}
+		long days = Duration.between(first, Instant.now()).toDays() + 1;
+		return Duration.ofDays(Math.max(1, days));
 	}
 
 	void run(Long jobId) {
