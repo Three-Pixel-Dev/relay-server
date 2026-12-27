@@ -73,6 +73,7 @@ import com.expnai.relay.features.whop.dto.response.RelayWhopAccessLinkSyncRespon
 import com.expnai.relay.features.whop.dto.response.RelayWhopDraftResponse;
 import com.expnai.relay.features.whop.service.RelayWhopCommerceReader;
 import com.expnai.relay.features.whop.service.RelayWhopService;
+import com.expnai.relay.features.whop.service.WhopAffiliateRate;
 import com.expnai.relay.features.whop.service.WhopListingContentBuilder;
 import com.expnai.relay.features.whop.service.WhopListingContentBuilder.SamplePreview;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -415,9 +416,8 @@ public class RelayWhopServiceImpl implements RelayWhopService {
 		BigDecimal price = listing != null && listing.getPrice() != null
 				? listing.getPrice()
 				: extractSuggestedPrice(product);
-		BigDecimal affiliate = listing != null && listing.getAffiliateRate() != null
-				? listing.getAffiliateRate()
-				: (whop != null && whop.getAffiliateRate() != null ? whop.getAffiliateRate() : DEFAULT_AFFILIATE_PERCENT);
+		BigDecimal savedRate = WhopAffiliateRate.saved(whop, listing);
+		BigDecimal affiliate = savedRate != null ? savedRate : DEFAULT_AFFILIATE_PERCENT;
 
 		List<String> sectionTitles = WhopListingContentBuilder.extractSectionTitles(sections);
 		SamplePreview sample = WhopListingContentBuilder.buildSamplePreview(sections);

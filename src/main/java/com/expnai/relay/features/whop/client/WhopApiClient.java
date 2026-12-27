@@ -210,6 +210,17 @@ public class WhopApiClient {
 		call("PATCH", "/products/" + encodeSegment(productId), apiKey, fields);
 	}
 
+	/**
+	 * Changes only the commission; whether the programme is on stays as it is. True when Whop answers with the
+	 * new rate, false when it answers with another one, null when it does not say.
+	 */
+	public Boolean updateAffiliateRate(String apiKey, String productId, BigDecimal rate) {
+		JsonNode node = call("PATCH", "/products/" + encodeSegment(productId), apiKey,
+				Map.of("global_affiliate_percentage", rate));
+		JsonNode saved = node.get("global_affiliate_percentage");
+		return saved == null || !saved.isNumber() ? null : saved.decimalValue().compareTo(rate) == 0;
+	}
+
 	public String getProductDescription(String apiKey, String productId) {
 		if (productId == null || productId.isBlank()) {
 			return "";

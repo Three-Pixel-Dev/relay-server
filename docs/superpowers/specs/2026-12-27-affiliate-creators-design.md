@@ -12,6 +12,8 @@
 - **Add my own list** (popup, and the card while it has no "See more") adds creators by hand with the Partners form:
   name, email, optional link, CSV or paste. Someone already in the list is not added twice. No limit of 20 here, but
   they count towards the 20 of Find more.
+- **Commission %** is edited from the Affiliates card or, once live, the Publish page (1 to 100, 0 is "Turn off").
+  Whop is changed first and must not answer with another rate; then the listing, the Whop row and the pitch follow.
 - **Get link** (one creator at a time) asks Whop for the creator's account. With an account Whop
   pays the commission. Without one the link is made all the same and the seller pays the commission.
 - **Card numbers:** Affiliates = creators whose link was opened, Clicks = all link clicks, Sales = affiliate sales.

@@ -43,6 +43,7 @@ import com.expnai.relay.features.pinterest.PinterestApiClient.AdAccount;
 import com.expnai.relay.features.pinterest.PinterestApiClient.Board;
 import com.expnai.relay.features.pinterest.PinterestTokenService;
 import com.expnai.relay.features.pinterest.config.PinterestProperties;
+import com.expnai.relay.features.whop.service.WhopAffiliateRate;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import lombok.RequiredArgsConstructor;
@@ -55,7 +56,6 @@ import lombok.RequiredArgsConstructor;
 public class DistributeChannelSetupStub {
 
 	private static final Logger log = LoggerFactory.getLogger(DistributeChannelSetupStub.class);
-	private static final BigDecimal DEFAULT_AFFILIATE_RATE = BigDecimal.valueOf(30);
 	private static final List<String> BOARD_NAMES = List.of(
 			"Product pages",
 			"Tips & quotes",
@@ -346,15 +346,18 @@ public class DistributeChannelSetupStub {
 
 	private void setupAffiliates(RelayProduct product, Map<String, Object> settings) {
 		RelayWhopProduct whop = whopProductRepository.findByProductId(product.getId()).orElse(null);
-		BigDecimal rate = DEFAULT_AFFILIATE_RATE;
+		RelayListing listing = listingRepository.findFirstByProductIdAndPlatformIgnoreCase(product.getId(), "whop")
+				.orElse(null);
+		BigDecimal saved = WhopAffiliateRate.saved(whop, listing);
+		BigDecimal rate = saved != null && saved.signum() > 0 ? saved : WhopAffiliateRate.DEFAULT;
+		// Both, so the Publish page shows the same commission.
 		if (whop != null) {
-			if (whop.getAffiliateRate() == null || whop.getAffiliateRate().signum() <= 0) {
-				whop.setAffiliateRate(DEFAULT_AFFILIATE_RATE);
-				whopProductRepository.save(whop);
-			}
-			else {
-				rate = whop.getAffiliateRate();
-			}
+			whop.setAffiliateRate(rate);
+			whopProductRepository.save(whop);
+		}
+		if (listing != null) {
+			listing.setAffiliateRate(rate);
+			listingRepository.save(listing);
 		}
 		String title = brandRepository.findByProductId(product.getId())
 				.map(RelayBrand::getTitle)
@@ -362,16 +365,16 @@ public class DistributeChannelSetupStub {
 				.orElse(product.getName() != null ? product.getName() : "this product");
 		String pitch = "I made " + title
 				+ " for people who need a clear next step. Affiliates earn "
-				+ rate.stripTrailingZeros().toPlainString()
-				+ "% on every sale via Whop. Happy to send a one-pager and checkout link.";
+				+ WhopAffiliateRate.text(rate)
+				+ " on every sale via Whop. Happy to send a one-pager and checkout link.";
 		settings.put("status", "ready");
 		settings.put("affiliateRate", rate);
 		settings.put("pitch", pitch);
 		boolean onWhop = affiliates != null && affiliates.enableOnWhop(product, rate);
 		settings.put(AffiliateCreatorSearch.PROGRAMME_ON, onWhop);
 		settings.put("note", onWhop
-				? "Affiliate programme is on in Whop at " + rate.stripTrailingZeros().toPlainString()
-						+ "%. Approve a week to find more creators."
+				? "Affiliate programme is on in Whop at " + WhopAffiliateRate.text(rate)
+						+ ". Approve a week to find more creators."
 				: "Pitch ready. Whop did not turn affiliates on; publish to Whop, then turn this off and on.");
 	}
 

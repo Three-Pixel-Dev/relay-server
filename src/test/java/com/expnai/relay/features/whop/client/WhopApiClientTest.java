@@ -114,6 +114,20 @@ class WhopApiClientTest {
 	}
 
 	@Test
+	void theCommissionChangesAloneAndIsReadBack() throws Exception {
+		responder = req -> new MockReply(200, "{\"id\":\"prod_1\",\"global_affiliate_percentage\":40.0}");
+		assertEquals(Boolean.TRUE, client.updateAffiliateRate("key-123456", "prod_1", new BigDecimal("40.00")));
+		assertEquals("PATCH", seen.get(0).method());
+		assertEquals("/api/v1/products/prod_1", seen.get(0).path());
+		JsonNode body = mapper.readTree(seen.get(0).body());
+		assertEquals(1, body.size());
+		assertEquals(40, body.get("global_affiliate_percentage").asInt());
+		assertEquals(Boolean.FALSE, client.updateAffiliateRate("key-123456", "prod_1", new BigDecimal("50.00")));
+		responder = req -> new MockReply(200, "{\"id\":\"prod_1\"}");
+		assertNull(client.updateAffiliateRate("key-123456", "prod_1", new BigDecimal("50.00")));
+	}
+
+	@Test
 	void aCheckoutCanNameTheAffiliate() throws Exception {
 		responder = req -> new MockReply(200, "{\"id\":\"ch_1\",\"purchase_url\":\"https://whop.com/c/1\"}");
 		client.createCheckout("key-123456", "biz_1", "plan_1", null, java.util.Map.of("relay_creator", "8"), "anna");

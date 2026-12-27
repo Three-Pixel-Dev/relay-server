@@ -22,7 +22,8 @@ Whop-hosted file delivery and a separate product-page link are not implemented o
 - On publish, Relay verifies the selected cover is readable, uploads it and a bounded sample-page PNG into `gallery_images`, and validates that the description plus section titles fit within Whop's 1,500-character limit.
 - Affiliate commission defaults to **0%**. Relay explicitly disables global and member affiliates for zero and enables global affiliates for positive rates. It marks the setting as confirmed only when Whop's API response echoes matching status and rate.
 - The existing retry and locking logic has unresolved duplicate-creation risks after overlapping requests or interrupted Whop calls. Review incomplete setups before retrying. Connecting a different Whop account does not transfer an existing product.
-- Already-live Whop listings are not retroactively modified by Relay (no post-publish editing). Any legacy live listing with outdated copy, media, or affiliate settings must be updated directly in Whop or via a separately authorized rollout.
+- The affiliate commission is the exception: `PUT /api/products/{id}/distribute/affiliates/rate` changes it on Whop and in Relay, before or after publishing. Publish and the Affiliates card show the same value.
+- Already-live Whop listings are otherwise not retroactively modified by Relay (no post-publish editing). Any legacy live listing with outdated copy, media, or affiliate settings must be updated directly in Whop or via a separately authorized rollout.
 
 ## Buyer Delivery Migration & Existing-Buyer Recovery
 
