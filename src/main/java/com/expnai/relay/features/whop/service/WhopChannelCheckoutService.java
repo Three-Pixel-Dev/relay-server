@@ -38,7 +38,7 @@ public class WhopChannelCheckoutService {
 	public static final Set<String> CHANNELS = Set.of("relay", "pinterest", "leads", "paid");
 
 	/** Whop hands this back on every payment made through the link. */
-	static final String METADATA_KEY = "relay_channel";
+	public static final String METADATA_KEY = "relay_channel";
 
 	private static final Logger log = LoggerFactory.getLogger(WhopChannelCheckoutService.class);
 	private static final Duration RETRY_AFTER = Duration.ofMinutes(30);
@@ -107,7 +107,7 @@ public class WhopChannelCheckoutService {
 	}
 
 	/** Where a buyer collects the files, the same as after the ordinary checkout. */
-	private String deliveryUrl(RelayWhopProduct listing) {
+	public String deliveryUrl(RelayWhopProduct listing) {
 		if (!StringUtils.hasText(listing.getDeliveryToken()) || !publicApiUrl.trim().startsWith("http")) {
 			return null;
 		}

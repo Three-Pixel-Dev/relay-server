@@ -114,6 +114,24 @@ class RelayWhopWebhookServiceTest {
 	}
 
 	@Test
+	void aSaleThroughACreatorsLinkIsSavedForThatCreator() throws Exception {
+		RelayWhopProduct owned = whopProductOwnedBy(7L);
+		when(owned.getProduct().getId()).thenReturn(5L);
+		when(whopProducts.findFirstByExternalProductId("prod_1")).thenReturn(Optional.of(owned));
+		WhopSaleChannelService saleChannels = mock(WhopSaleChannelService.class);
+		when(saleChannels.linkChannel(org.mockito.ArgumentMatchers.eq(5L), any())).thenReturn("affiliates");
+		when(saleChannels.linkCreator(org.mockito.ArgumentMatchers.eq(5L), any())).thenReturn(8L);
+		org.springframework.test.util.ReflectionTestUtils.setField(service, "saleChannels", saleChannels);
+
+		deliver(payment("prod_1"));
+
+		ArgumentCaptor<RelayOrder> saved = ArgumentCaptor.forClass(RelayOrder.class);
+		verify(orders).save(saved.capture());
+		assertEquals("affiliates", saved.getValue().getSaleChannel());
+		assertEquals(8L, saved.getValue().getAffiliateCreatorId());
+	}
+
+	@Test
 	void recordsNetFromAmountAfterFees() throws Exception {
 		RelayWhopProduct owned = whopProductOwnedBy(7L);
 		when(whopProducts.findFirstByExternalProductId("prod_1")).thenReturn(Optional.of(owned));

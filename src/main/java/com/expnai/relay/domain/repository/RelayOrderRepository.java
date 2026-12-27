@@ -37,6 +37,23 @@ public interface RelayOrderRepository extends BaseRepository<RelayOrder> {
 	@Query("update RelayOrder o set o.saleChannel = :channel where o.id = :id and o.saleChannel is null")
 	int saveSaleChannel(@Param("id") Long id, @Param("channel") String channel);
 
+	@org.springframework.data.jpa.repository.Modifying(clearAutomatically = true, flushAutomatically = true)
+	@Query("update RelayOrder o set o.affiliateCreatorId = :creatorId where o.id = :id")
+	int saveAffiliateCreator(@Param("id") Long id, @Param("creatorId") Long creatorId);
+
+	interface CreatorSales {
+		Long getCreatorId();
+
+		long getSales();
+	}
+
+	@Query("""
+			select o.affiliateCreatorId as creatorId, count(o) as sales from RelayOrder o
+			where o.affiliateCreatorId in :creatorIds
+			group by o.affiliateCreatorId
+			""")
+	List<CreatorSales> salesPerCreator(@Param("creatorIds") java.util.Collection<Long> creatorIds);
+
 	boolean existsBySourceAndExternalId(String source, String externalId);
 
 	java.util.Optional<RelayOrder> findFirstBySourceAndExternalId(String source, String externalId);

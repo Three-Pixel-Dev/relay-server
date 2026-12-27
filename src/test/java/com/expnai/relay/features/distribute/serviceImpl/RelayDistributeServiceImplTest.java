@@ -157,6 +157,41 @@ class RelayDistributeServiceImplTest {
 		verify(audits).save(any());
 	}
 
+	private com.expnai.relay.features.distribute.affiliate.AffiliateCreatorSearch creatorSearch() {
+		var search = mock(com.expnai.relay.features.distribute.affiliate.AffiliateCreatorSearch.class);
+		org.springframework.test.util.ReflectionTestUtils.setField(service, "creatorSearch", search);
+		return search;
+	}
+
+	@Test
+	void turningAffiliatesOnLooksForCreatorsOnlyTheFirstTime() {
+		var search = creatorSearch();
+		RelayChannel channel = new RelayChannel();
+		channel.setId(9L);
+		channel.setProduct(product);
+		channel.setChannelType("affiliates");
+		when(channels.findByProductIdAndChannelTypeIgnoreCase(5L, "affiliates")).thenReturn(Optional.of(channel));
+		when(search.startFirst(channel)).thenReturn(true, false);
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(
+				7L, "whop", RelayServiceStatus.CONNECTED))
+				.thenReturn(Optional.of(new com.expnai.relay.domain.entity.RelayServiceConnection()));
+
+		service.turnOn(5L, "affiliates");
+		verify(search).findAsync(9L);
+
+		channel.setEnabled(false);
+		service.turnOn(5L, "affiliates");
+		verify(search).findAsync(9L);
+	}
+
+	@Test
+	void turningAnotherChannelOnDoesNotLookForCreators() {
+		var search = creatorSearch();
+		when(channels.findByProductIdAndChannelTypeIgnoreCase(5L, "seo")).thenReturn(Optional.empty());
+		service.turnOn(5L, "seo");
+		verify(search, never()).startFirst(any());
+	}
+
 	@Test
 	void turnOnPinterestRequiresConnection() {
 		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(

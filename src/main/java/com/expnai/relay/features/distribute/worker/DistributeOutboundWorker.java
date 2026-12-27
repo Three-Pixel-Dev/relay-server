@@ -11,6 +11,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.expnai.relay.common.persistence.AuditUserContext;
@@ -19,9 +21,9 @@ import com.expnai.relay.domain.entity.RelayChannel;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.repository.RelayBatchRepository;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
+import com.expnai.relay.features.distribute.affiliate.AffiliateCreatorSearch;
 import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
 import com.expnai.relay.features.distribute.discovery.RelayDiscoveryService;
-import com.expnai.relay.features.distribute.growth.AffiliateService;
 import com.expnai.relay.features.distribute.growth.DistributeLinks;
 import com.expnai.relay.features.distribute.growth.LeadSequenceService;
 import com.expnai.relay.features.distribute.growth.PaidAdsService;
@@ -54,7 +56,7 @@ public class DistributeOutboundWorker {
 	private final LeadSequenceService leadSequence;
 	private final PinScheduleService pinSchedule;
 	private final PaidAdsService paidAds;
-	private final AffiliateService affiliates;
+	private final AffiliateCreatorSearch creatorSearch;
 	private final DistributeLinks links;
 
 	@Async("relayIngestionTaskExecutor")
@@ -174,15 +176,17 @@ public class DistributeOutboundWorker {
 	}
 
 	private void runAffiliatesWeek(RelayChannel channel, RelayBatch batch, Map<String, Object> payload) {
-		Map<String, Object> settings = readMap(channel.getSettingsJson());
-		if (settings.get("creators") == null) {
-			var pocket = channel.getProduct().getChosenPocket();
-			affiliates.findCreatorsAsync(channel.getId(),
-					pocket != null ? pocket.getNiche() : channel.getProduct().getName());
-			finishWeek(channel, batch, payload, "Looking for creators in your niche. This takes a few minutes.");
-		}
-		else {
-			finishWeek(channel, batch, payload, "Creators and pitch are ready below.");
+		boolean started = creatorSearch.start(channel);
+		finishWeek(channel, batch, payload, String.valueOf(readMap(channel.getSettingsJson()).get("note")));
+		if (started) {
+			// After commit: a search answered from the cache could otherwise finish before this note is saved.
+			Long channelId = channel.getId();
+			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+				@Override
+				public void afterCommit() {
+					creatorSearch.findAsync(channelId);
+				}
+			});
 		}
 	}
 

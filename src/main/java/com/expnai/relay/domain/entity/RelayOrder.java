@@ -42,6 +42,10 @@ public class RelayOrder extends MasterEntity {
 	@Column(name = "sale_channel", length = 30)
 	private String saleChannel;
 
+	/** The affiliate creator whose link the buyer used. Null for every other sale. */
+	@Column(name = "affiliate_creator_id")
+	private Long affiliateCreatorId;
+
 	@Column(name = "ordered_at", nullable = false)
 	private Instant orderedAt;
 }

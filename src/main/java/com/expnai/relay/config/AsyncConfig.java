@@ -37,6 +37,18 @@ public class AsyncConfig {
 		return executor;
 	}
 
+	/** One creator search at a time: each opens many browser pages and takes minutes. */
+	@Bean(name = "affiliateSearchExecutor")
+	public Executor affiliateSearchExecutor() {
+		ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+		executor.setCorePoolSize(1);
+		executor.setMaxPoolSize(1);
+		executor.setQueueCapacity(200);
+		executor.setThreadNamePrefix("affiliate-search-");
+		executor.initialize();
+		return executor;
+	}
+
 	/** Single-threaded pool for promo video renders; queued one at a time so local renders never reject. */
 	@Bean(name = "promoRenderTaskExecutor")
 	public Executor promoRenderTaskExecutor() {

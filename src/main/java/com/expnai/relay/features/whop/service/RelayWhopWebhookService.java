@@ -105,6 +105,7 @@ public class RelayWhopWebhookService {
 		order.setExternalId(paymentId);
 		if (saleChannels != null) {
 			order.setSaleChannel(saleChannels.linkChannel(whop.getProduct().getId(), payment));
+			order.setAffiliateCreatorId(saleChannels.linkCreator(whop.getProduct().getId(), payment));
 		}
 		order.setOrderedAt(instant(text(payment, "paid_at"), text(payment, "created_at")));
 		orderRepository.save(order);

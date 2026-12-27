@@ -12,6 +12,7 @@ import java.util.Map;
 import org.springframework.stereotype.Service;
 
 import com.expnai.relay.domain.entity.RelayChannel;
+import com.expnai.relay.features.distribute.affiliate.AffiliateCreatorSearch;
 import com.expnai.relay.domain.enums.RelayPromoAssetStatus;
 import com.expnai.relay.domain.enums.RelayPromoAssetType;
 import com.expnai.relay.domain.repository.RelayDiscoveryFeatureRepository;
@@ -118,11 +119,11 @@ public class WeekPlanService {
 	}
 
 	private static Work affiliates(Map<String, Object> settings) {
-		if (settings.get("creators") instanceof List<?> creators) {
-			return Work.none(count(creators.size(), "creator") + " and your pitch are ready on the card.");
+		if (Boolean.FALSE.equals(settings.get(AffiliateCreatorSearch.PROGRAMME_ON))) {
+			return Work.none("Whop has not turned affiliates on. Publish to Whop, then turn this channel off and on.");
 		}
-		return Work.of("Up to " + AffiliateService.CREATORS + " creators",
-				"Looks for YouTube creators in your niche. You send them the pitch.");
+		return Work.of("Up to " + AffiliateCreatorSearch.CREATORS + " new creators",
+				"Looks for more creators in your niche on YouTube and Instagram. You send them the pitch.");
 	}
 
 	private Work paid(Map<String, Object> settings) {

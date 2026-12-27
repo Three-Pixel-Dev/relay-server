@@ -1,0 +1,237 @@
+package com.expnai.relay.features.distribute.affiliate;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.stream.LongStream;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import com.expnai.relay.common.exception.BadGatewayException;
+import com.expnai.relay.common.exception.BusinessRuleException;
+import com.expnai.relay.common.exception.ResourceNotFoundException;
+import com.expnai.relay.common.security.CredentialEncryptionService;
+import com.expnai.relay.domain.entity.RelayAffiliateCreator;
+import com.expnai.relay.domain.entity.RelayChannel;
+import com.expnai.relay.domain.entity.RelayProduct;
+import com.expnai.relay.domain.entity.RelayServiceConnection;
+import com.expnai.relay.domain.entity.RelayUser;
+import com.expnai.relay.domain.entity.RelayWhopProduct;
+import com.expnai.relay.domain.enums.AffiliateLinkStatus;
+import com.expnai.relay.domain.repository.RelayAffiliateCreatorRepository;
+import com.expnai.relay.domain.repository.RelayChannelRepository;
+import com.expnai.relay.domain.repository.RelayOrderRepository;
+import com.expnai.relay.domain.repository.RelayProductRepository;
+import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
+import com.expnai.relay.domain.repository.RelayWhopProductRepository;
+import com.expnai.relay.features.distribute.growth.DistributeEventService;
+import com.expnai.relay.features.distribute.growth.DistributeLinks;
+import com.expnai.relay.features.whop.client.WhopApiClient;
+import com.expnai.relay.features.whop.client.WhopApiClient.WhopAffiliate;
+import com.expnai.relay.features.whop.client.WhopApiClient.WhopCheckout;
+import com.expnai.relay.features.whop.service.WhopChannelCheckoutService;
+
+class AffiliateCreatorServiceTest {
+
+	private final RelayProductRepository products = mock(RelayProductRepository.class);
+	private final RelayChannelRepository channels = mock(RelayChannelRepository.class);
+	private final RelayAffiliateCreatorRepository creators = mock(RelayAffiliateCreatorRepository.class);
+	private final RelayOrderRepository orders = mock(RelayOrderRepository.class);
+	private final RelayWhopProductRepository whopProducts = mock(RelayWhopProductRepository.class);
+	private final RelayServiceConnectionRepository connections = mock(RelayServiceConnectionRepository.class);
+	private final CredentialEncryptionService encryption = mock(CredentialEncryptionService.class);
+	private final WhopApiClient whop = mock(WhopApiClient.class);
+	private final DistributeEventService events = mock(DistributeEventService.class);
+	private final AffiliateCreatorService service = new AffiliateCreatorService(products, channels, creators, orders,
+			whopProducts, connections, encryption, whop, mock(WhopChannelCheckoutService.class),
+			mock(AffiliateCreatorSearch.class), events, new DistributeLinks("https://web.test", "https://api.test"),
+			new TransactionTemplate(mock(PlatformTransactionManager.class)));
+
+	private final RelayChannel channel = new RelayChannel();
+	private final RelayWhopProduct listing = new RelayWhopProduct();
+	private final RelayAffiliateCreator anna = creator(8L);
+
+	private static RelayAffiliateCreator creator(Long id) {
+		RelayAffiliateCreator creator = new RelayAffiliateCreator();
+		creator.setId(id);
+		creator.setProductId(5L);
+		creator.setName("Anna");
+		creator.setHandle("@anna");
+		creator.setEmail("anna@mail.com");
+		creator.setLinkToken("tok" + id);
+		return creator;
+	}
+
+	@BeforeEach
+	void setUp() {
+		RelayUser user = new RelayUser();
+		user.setId(3L);
+		RelayProduct product = new RelayProduct();
+		product.setId(5L);
+		product.setUser(user);
+		channel.setId(9L);
+		channel.setProduct(product);
+		channel.setEnabled(true);
+		listing.setProduct(product);
+		listing.setExternalCompanyId("biz_1");
+		listing.setExternalPlanId("plan_1");
+		listing.setCheckoutUrl("https://whop.com/checkout/plan_1");
+		RelayServiceConnection connection = new RelayServiceConnection();
+		connection.setEncryptedCredential("enc");
+		when(encryption.decrypt("enc")).thenReturn("key");
+		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(any(), any(), any()))
+				.thenReturn(Optional.of(connection));
+		when(products.findByIdAndUserId(5L, 3L)).thenReturn(Optional.of(product));
+		when(channels.findByProductIdAndChannelTypeIgnoreCase(5L, "affiliates")).thenReturn(Optional.of(channel));
+		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(listing));
+		when(creators.findByIdAndProductId(8L, 5L)).thenReturn(Optional.of(anna));
+		when(creators.findByLinkToken("tok8")).thenReturn(Optional.of(anna));
+		when(whop.createCheckout(any(), any(), any(), any(), any(), any()))
+				.thenReturn(new WhopCheckout("ch_8", "https://whop.com/c/8"));
+	}
+
+	private void ready() {
+		anna.setLinkStatus(AffiliateLinkStatus.READY);
+		anna.setWhopUsername("annaw");
+		anna.setWhopCheckoutUrl("https://whop.com/c/8");
+		anna.setWhopCheckoutPlanId("plan_1");
+	}
+
+	@Test
+	void aCreatorWithAWhopAccountGetsALinkThatNamesThem() {
+		when(whop.createAffiliate("key", "biz_1", "anna@mail.com"))
+				.thenReturn(Optional.of(new WhopAffiliate("aff_1", "annaw")));
+
+		service.createLink(3L, 5L, 8L);
+
+		verify(whop).createCheckout("key", "biz_1", "plan_1", null,
+				Map.of("relay_channel", "affiliates", "relay_creator", "8"), "annaw");
+		verify(creators).saveLink(8L, "annaw", "https://whop.com/c/8", "ch_8", "plan_1");
+	}
+
+	@Test
+	void aCreatorWithoutAWhopAccountGetsNoLink() {
+		when(whop.createAffiliate(any(), any(), any())).thenReturn(Optional.empty());
+
+		assertNull(service.createLink(3L, 5L, 8L).link());
+
+		verify(creators).saveLinkStatus(8L, AffiliateLinkStatus.NO_ACCOUNT);
+		verify(whop, never()).createCheckout(any(), any(), any(), any(), any(), any());
+	}
+
+	@Test
+	void aRefusedKeyOrAFaultIsNotSavedAsNoAccount() {
+		when(whop.createAffiliate(any(), any(), any())).thenThrow(new BusinessRuleException("rejected"));
+		assertTrue(assertThrows(BusinessRuleException.class, () -> service.createLink(3L, 5L, 8L))
+				.getMessage().contains("affiliate:create"));
+
+		WhopApiClient down = whop;
+		org.mockito.Mockito.doThrow(new BadGatewayException("down")).when(down).createAffiliate(any(), any(), any());
+		assertThrows(BadGatewayException.class, () -> service.createLink(3L, 5L, 8L));
+
+		verify(creators, never()).saveLinkStatus(anyLong(), any());
+	}
+
+	@Test
+	void anAccountWithoutAUsernameGetsNoLink() {
+		when(whop.createAffiliate(any(), any(), any())).thenReturn(Optional.of(new WhopAffiliate("aff_1", null)));
+
+		assertThrows(BusinessRuleException.class, () -> service.createLink(3L, 5L, 8L));
+
+		verify(whop, never()).createCheckout(any(), any(), any(), any(), any(), any());
+		verify(creators, never()).saveLink(anyLong(), any(), any(), any(), any());
+		verify(creators, never()).saveLinkStatus(anyLong(), any());
+	}
+
+	@Test
+	void aReadyLinkIsNotMadeTwice() {
+		ready();
+		assertEquals("https://api.test/api/go/a/tok8", service.createLink(3L, 5L, 8L).link());
+		verify(whop, never()).createAffiliate(any(), any(), any());
+	}
+
+	@Test
+	void onlyTheOwnerWithTheChannelOnMayMakeALink() {
+		assertThrows(ResourceNotFoundException.class, () -> service.createLink(4L, 5L, 8L));
+		channel.setEnabled(false);
+		assertThrows(BusinessRuleException.class, () -> service.createLink(3L, 5L, 8L));
+		verify(whop, never()).createAffiliate(any(), any(), any());
+	}
+
+	@Test
+	void openingTheLinkCountsTheClickAndGoesToTheCreatorsCheckout() {
+		ready();
+		var response = service.open("tok8");
+
+		assertEquals(HttpStatus.FOUND, response.getStatusCode());
+		assertEquals("https://whop.com/c/8", response.getHeaders().getLocation().toString());
+		verify(creators).incrementClicks(8L);
+		verify(channels).incrementClicks(9L);
+		verify(events).record(5L, "affiliates", "click");
+	}
+
+	@Test
+	void whenAffiliatesIsOffTheLinkOpensTheOrdinaryCheckoutWithoutCounting() {
+		ready();
+		channel.setEnabled(false);
+
+		assertEquals("https://whop.com/checkout/plan_1", service.open("tok8").getHeaders().getLocation().toString());
+
+		verify(creators, never()).incrementClicks(anyLong());
+		verify(events, never()).record(any(), any(), any());
+	}
+
+	@Test
+	void aNewPricePlanGetsANewCheckoutAndAFailureStillNamesTheCreator() {
+		ready();
+		listing.setExternalPlanId("plan_2");
+		when(whop.createCheckout(any(), any(), eq("plan_2"), any(), any(), eq("annaw")))
+				.thenThrow(new BadGatewayException("down"));
+		assertEquals("https://whop.com/checkout/plan_1?a=annaw",
+				service.open("tok8").getHeaders().getLocation().toString());
+		service.open("tok8");
+		verify(whop).createCheckout(any(), any(), eq("plan_2"), any(), any(), eq("annaw"));
+	}
+
+	@Test
+	void anUnknownOrUnfinishedLinkIsNotFound() {
+		assertEquals(HttpStatus.NOT_FOUND, service.open("nope").getStatusCode());
+		assertEquals(HttpStatus.NOT_FOUND, service.open("tok8").getStatusCode());
+	}
+
+	@Test
+	void theListPagesAndEscapesTheSearch() {
+		when(creators.search(eq(5L), anyString(), eq(Long.MAX_VALUE), any()))
+				.thenReturn(LongStream.of(12, 11, 10).mapToObj(AffiliateCreatorServiceTest::creator).toList());
+		RelayOrderRepository.CreatorSales sales = mock(RelayOrderRepository.CreatorSales.class);
+		when(sales.getCreatorId()).thenReturn(11L);
+		when(sales.getSales()).thenReturn(2L);
+		when(orders.salesPerCreator(List.of(12L, 11L))).thenReturn(List.of(sales));
+
+		AffiliateCreatorPage page = service.list(3L, 5L, " 50%_A! ", null, 2);
+
+		verify(creators).search(eq(5L), eq("%50!%!_a!!%"), eq(Long.MAX_VALUE), any());
+		assertEquals(2, page.items().size());
+		assertEquals(11L, page.next());
+		assertEquals(2, page.items().get(1).sales());
+		assertEquals("not_asked", page.items().get(0).linkStatus());
+		assertThrows(ResourceNotFoundException.class, () -> service.list(4L, 5L, null, null, 2));
+	}
+}

@@ -87,6 +87,42 @@ class WhopApiClientTest {
 	}
 
 	@Test
+	void createAffiliateReadsTheUsername() throws Exception {
+		responder = req -> new MockReply(200, "{\"id\":\"aff_1\",\"user\":{\"id\":\"user_1\",\"username\":\"anna\"}}");
+		assertEquals("anna", client.createAffiliate("key-123456", "biz_1", "anna@mail.com").orElseThrow().username());
+		assertEquals("/api/v1/affiliates", seen.get(0).path());
+		JsonNode body = mapper.readTree(seen.get(0).body());
+		assertEquals("biz_1", body.get("account_id").asText());
+		assertEquals("anna@mail.com", body.get("user_identifier").asText());
+	}
+
+	@Test
+	void onlyAMissingUserMeansNoAccount() {
+		responder = req -> new MockReply(404, "{\"error\":{\"message\":\"User not found\"}}");
+		assertTrue(client.createAffiliate("key-123456", "biz_1", "a@b.co").isEmpty());
+
+		for (MockReply reply : List.of(
+				new MockReply(404, "{\"error\":{\"message\":\"Company not found\"}}"),
+				new MockReply(422, "{\"error\":{\"message\":\"User cannot be an affiliate\"}}"),
+				new MockReply(429, "{\"error\":{\"message\":\"Too many requests for this user\"}}"),
+				new MockReply(500, "{\"error\":{\"message\":\"User not found\"}}"))) {
+			responder = req -> reply;
+			assertThrows(BadGatewayException.class, () -> client.createAffiliate("key-123456", "biz_1", "a@b.co"));
+		}
+		responder = req -> new MockReply(403, "{}");
+		assertThrows(BusinessRuleException.class, () -> client.createAffiliate("key-123456", "biz_1", "a@b.co"));
+	}
+
+	@Test
+	void aCheckoutCanNameTheAffiliate() throws Exception {
+		responder = req -> new MockReply(200, "{\"id\":\"ch_1\",\"purchase_url\":\"https://whop.com/c/1\"}");
+		client.createCheckout("key-123456", "biz_1", "plan_1", null, java.util.Map.of("relay_creator", "8"), "anna");
+		client.createCheckout("key-123456", "biz_1", "plan_1", null, java.util.Map.of());
+		assertEquals("anna", mapper.readTree(seen.get(0).body()).get("affiliate_code").asText());
+		assertNull(mapper.readTree(seen.get(1).body()).get("affiliate_code"));
+	}
+
+	@Test
 	void createsProductWithDescriptionGalleryAndExplicitDisabledAffiliatesForZero() throws Exception {
 		responder = req -> new MockReply(200,
 				"{\"id\":\"prod_1\",\"route\":\"acme\",\"global_affiliate_status\":\"disabled\",\"member_affiliate_status\":\"disabled\"}");

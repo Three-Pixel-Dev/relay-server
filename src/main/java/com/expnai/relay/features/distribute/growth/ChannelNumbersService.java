@@ -10,6 +10,7 @@ import java.util.Map;
 import org.springframework.stereotype.Service;
 
 import com.expnai.relay.domain.entity.RelayChannel;
+import com.expnai.relay.domain.repository.RelayAffiliateCreatorRepository;
 import com.expnai.relay.domain.repository.RelayDistributeEventRepository;
 import com.expnai.relay.domain.repository.RelayOrderRepository;
 import com.expnai.relay.domain.repository.RelaySubscriberRepository;
@@ -33,6 +34,7 @@ public class ChannelNumbersService {
 	private final RelayDistributeEventRepository events;
 	private final RelaySubscriberRepository subscribers;
 	private final RelayOrderRepository orders;
+	private final RelayAffiliateCreatorRepository creators;
 
 	public List<ChannelNumberDto> numbers(RelayChannel channel, Map<String, Object> settings) {
 		Long productId = channel.getProduct().getId();
@@ -50,7 +52,10 @@ public class ChannelNumbersService {
 					.countByProductIdAndConfirmedAtIsNotNullAndUnsubscribedAtIsNull(SubscriberService.DISCOVERY)),
 					"Clicks", String.valueOf(channel.getClicks() != null ? channel.getClicks() : 0),
 					"Sales", sales(productId, type));
-			case "affiliates" -> of("Affiliates", UNKNOWN, "Clicks", UNKNOWN, "Sales", affiliateSales(productId));
+			case "affiliates" -> of(
+					"Affiliates", String.valueOf(creators.countByProductIdAndClicksGreaterThan(productId, 0)),
+					"Clicks", String.valueOf(channel.getClicks() != null ? channel.getClicks() : 0),
+					"Sales", affiliateSales(productId));
 			case "paid" -> paid(productId, settings);
 			default -> List.of();
 		};
@@ -185,10 +190,10 @@ public class ChannelNumbersService {
 		return out;
 	}
 
-	/** Text extras shown under a card: the affiliate pitch and creators, or title-test suggestions. */
+	/** Text extras shown under a card: the affiliate pitch, or title-test suggestions. */
 	public static Map<String, Object> extras(Map<String, Object> settings) {
 		Map<String, Object> out = new LinkedHashMap<>();
-		for (String key : List.of("pitch", "creators", "suggestedTags", "buyerTerms")) {
+		for (String key : List.of("pitch", "suggestedTags", "buyerTerms")) {
 			if (settings.get(key) != null) {
 				out.put(key, settings.get(key));
 			}

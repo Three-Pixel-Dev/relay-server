@@ -14,6 +14,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import com.expnai.relay.features.distribute.affiliate.AffiliateCreatorSearch;
 import com.expnai.relay.features.distribute.growth.AffiliateService;
 import com.expnai.relay.features.distribute.growth.BuyerSearchTerms;
 import com.expnai.relay.features.distribute.growth.TitleKeywords;
@@ -367,9 +368,10 @@ public class DistributeChannelSetupStub {
 		settings.put("affiliateRate", rate);
 		settings.put("pitch", pitch);
 		boolean onWhop = affiliates != null && affiliates.enableOnWhop(product, rate);
+		settings.put(AffiliateCreatorSearch.PROGRAMME_ON, onWhop);
 		settings.put("note", onWhop
 				? "Affiliate programme is on in Whop at " + rate.stripTrailingZeros().toPlainString()
-						+ "%. Approve a week to find creators."
+						+ "%. Approve a week to find more creators."
 				: "Pitch ready. Whop did not turn affiliates on; publish to Whop, then turn this off and on.");
 	}
 

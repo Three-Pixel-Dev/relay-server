@@ -40,6 +40,9 @@ public class WhopApiClient {
 	private static final int MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 	private static final int MAX_FILE_POLL_ATTEMPTS = 20;
 	private static final long FILE_POLL_DELAY_MS = 1000L;
+	private static final java.util.regex.Pattern NO_SUCH_USER = java.util.regex.Pattern.compile(
+			"no user|user\\b.*(not (found|exist|find)|n't (found|exist|find))|(not|n't) find.*\\buser",
+			java.util.regex.Pattern.CASE_INSENSITIVE);
 	private static final Set<String> ALLOWED_IMAGE_TYPES = Set.of("image/png", "image/jpeg", "image/webp");
 
 	private final ObjectMapper objectMapper;
@@ -97,6 +100,20 @@ public class WhopApiClient {
 	}
 
 	public record WhopCheckout(String id, String purchaseUrl) {
+	}
+
+	/** {@code username} is null when the user has not chosen one. */
+	public record WhopAffiliate(String id, String username) {
+	}
+
+	/** Whop answered with an error. The status tells a wrong value from a passing fault. */
+	static class WhopStatusException extends BadGatewayException {
+		private final int status;
+
+		WhopStatusException(int status, String message) {
+			super(message);
+			this.status = status;
+		}
 	}
 
 	public record WhopWebhook(String id, String secret) {
@@ -299,7 +316,21 @@ public class WhopApiClient {
 			String planId,
 			String redirectUrl,
 			Map<String, String> metadata) {
+		return createCheckout(apiKey, accountId, planId, redirectUrl, metadata, null);
+	}
+
+	/** @param affiliateCode Whop username that earns the commission; null for none */
+	public WhopCheckout createCheckout(
+			String apiKey,
+			String accountId,
+			String planId,
+			String redirectUrl,
+			Map<String, String> metadata,
+			String affiliateCode) {
 		Map<String, Object> body = new LinkedHashMap<>();
+		if (affiliateCode != null && !affiliateCode.isBlank()) {
+			body.put("affiliate_code", affiliateCode.trim());
+		}
 		if (accountId != null && !accountId.isBlank()) {
 			body.put("account_id", accountId.trim());
 		}
@@ -319,6 +350,32 @@ public class WhopApiClient {
 
 	public JsonNode retrieveMembership(String apiKey, String membershipId) {
 		return call("GET", "/memberships/" + encodeSegment(membershipId), apiKey, null);
+	}
+
+	/**
+	 * Makes the Whop user with this email an affiliate of the account, or finds them when they already are.
+	 * Empty only when Whop says there is no such user; every other error is thrown.
+	 */
+	public java.util.Optional<WhopAffiliate> createAffiliate(String apiKey, String accountId, String email) {
+		Map<String, Object> body = new LinkedHashMap<>();
+		body.put("account_id", accountId);
+		body.put("user_identifier", email);
+		try {
+			JsonNode node = call("POST", "/affiliates", apiKey, body);
+			String id = text(node, "id");
+			if (id == null) {
+				throw new BadGatewayException("Whop did not return an affiliate.");
+			}
+			return java.util.Optional.of(new WhopAffiliate(id, text(node.path("user"), "username")));
+		}
+		catch (WhopStatusException ex) {
+			boolean noSuchUser = (ex.status == 400 || ex.status == 404 || ex.status == 422)
+					&& NO_SUCH_USER.matcher(ex.getMessage()).find();
+			if (noSuchUser) {
+				return java.util.Optional.empty();
+			}
+			throw ex;
+		}
 	}
 
 	/** False when the key may not see affiliates; Whop then leaves the affiliate out without an error. */
@@ -638,7 +695,7 @@ public class WhopApiClient {
 			}
 			if (status < 200 || status >= 300) {
 				log.warn("Whop {} {} failed with HTTP {}", method, path, status);
-				throw new BadGatewayException("Whop returned an error (HTTP " + status + "): "
+				throw new WhopStatusException(status, "Whop returned an error (HTTP " + status + "): "
 						+ errorMessage(response.body()));
 			}
 			String payload = response.body();

@@ -43,6 +43,7 @@ import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayUserRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.auth.security.RelayUserPrincipal;
+import com.expnai.relay.features.distribute.affiliate.AffiliateCreatorSearch;
 import com.expnai.relay.features.distribute.catalog.DistributeChannelDef;
 import com.expnai.relay.features.distribute.dto.DistributeChannelOnRequest;
 import com.expnai.relay.features.distribute.dto.PostedPinResponse;
@@ -100,6 +101,9 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 	@Autowired(required = false)
 	private DistributeJobService jobService;
 
+	@Autowired(required = false)
+	private AffiliateCreatorSearch creatorSearch;
+
 	@Override
 	@Transactional
 	public ApiResponse<RelayProductResponse> turnOn(Long productId, String channelId, DistributeChannelOnRequest request) {
@@ -138,6 +142,10 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 			channel.setSettingsJson(keepPaidHistory(previous, channel.getSettingsJson()));
 		}
 		channel.setEnabled(true);
+		if ("affiliates".equalsIgnoreCase(def.id()) && creatorSearch != null && creatorSearch.startFirst(channel)) {
+			Long searchChannelId = channel.getId();
+			runAfterCommit(() -> creatorSearch.findAsync(searchChannelId));
+		}
 		channelRepository.save(channel);
 		if (jobService != null) {
 			jobService.resume(productId, jobTypeOf(def.id()));
@@ -277,6 +285,10 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 			int nextWeek = (channel.getWeekNumber() != null ? channel.getWeekNumber() : 0) + 1;
 			channel.setWeekNumber(nextWeek);
 			channel.setSettingsJson(withNextApproval(channel.getSettingsJson(), now.plus(approvalPeriod)));
+			if ("affiliates".equalsIgnoreCase(channel.getChannelType()) && creatorSearch != null) {
+				// The worker starts the search; marking it here lets the card say so at once.
+				creatorSearch.start(channel);
+			}
 			channelRepository.save(channel);
 
 			RelayBatch batch = new RelayBatch();

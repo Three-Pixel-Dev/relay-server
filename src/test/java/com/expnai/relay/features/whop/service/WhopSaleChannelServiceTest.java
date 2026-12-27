@@ -18,12 +18,14 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.expnai.relay.common.security.CredentialEncryptionService;
+import com.expnai.relay.domain.entity.RelayAffiliateCreator;
 import com.expnai.relay.domain.entity.RelayChannel;
 import com.expnai.relay.domain.entity.RelayOrder;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayServiceConnection;
 import com.expnai.relay.domain.entity.RelayUser;
 import com.expnai.relay.domain.entity.RelayWhopProduct;
+import com.expnai.relay.domain.repository.RelayAffiliateCreatorRepository;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayOrderRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
@@ -36,6 +38,7 @@ class WhopSaleChannelServiceTest {
 
 	private RelayOrderRepository orders;
 	private RelayChannelRepository channels;
+	private final RelayAffiliateCreatorRepository creators = mock(RelayAffiliateCreatorRepository.class);
 	private WhopApiClient whop;
 	private WhopSaleChannelService service;
 	private RelayOrder sale;
@@ -49,7 +52,8 @@ class WhopSaleChannelServiceTest {
 		RelayServiceConnectionRepository connections = mock(RelayServiceConnectionRepository.class);
 		CredentialEncryptionService encryption = mock(CredentialEncryptionService.class);
 		service = new WhopSaleChannelService(orders, channels, whopProducts, connections, encryption, whop,
-				new TransactionTemplate(mock(PlatformTransactionManager.class)), Runnable::run);
+				new TransactionTemplate(mock(PlatformTransactionManager.class)), Runnable::run,
+				creators);
 
 		RelayUser user = new RelayUser();
 		user.setId(3L);
@@ -104,6 +108,37 @@ class WhopSaleChannelServiceTest {
 
 		assertEquals("pinterest", service.linkChannel(5L, json("{\"checkout_configuration_id\":\"ch_9\"}")));
 		assertEquals(null, service.linkChannel(5L, json("{\"checkout_configuration_id\":\"ch_0\"}")));
+	}
+
+	@Test
+	void aCreatorsLinkGivesTheSaleToThatCreator() {
+		RelayAffiliateCreator anna = new RelayAffiliateCreator();
+		anna.setId(8L);
+		when(creators.findByIdAndProductId(8L, 5L)).thenReturn(Optional.of(anna));
+		String payment = "{\"metadata\":{\"relay_channel\":\"affiliates\",\"relay_creator\":\"8\"}}";
+
+		assertEquals("affiliates", service.linkChannel(5L, json(payment)));
+		assertEquals(8L, service.linkCreator(5L, json(payment)));
+		paid(payment, "{}");
+		verify(orders).saveSaleChannel(11L, "affiliates");
+		verify(orders).saveAffiliateCreator(11L, 8L);
+	}
+
+	@Test
+	void aCreatorIsFoundByTheCheckoutWhenTheNameIsMissing() {
+		RelayAffiliateCreator anna = new RelayAffiliateCreator();
+		anna.setId(8L);
+		when(creators.findFirstByProductIdAndWhopCheckoutId(5L, "ch_8")).thenReturn(Optional.of(anna));
+
+		assertEquals(8L, service.linkCreator(5L, json("{\"checkout_configuration_id\":\"ch_8\"}")));
+	}
+
+	@Test
+	void anotherProductsCreatorOrARubbishIdIsNotCredited() {
+		assertEquals(null, service.linkCreator(5L, json("{\"metadata\":{\"relay_creator\":\"8\"}}")));
+		assertEquals(null, service.linkCreator(5L, json("{\"metadata\":{\"relay_creator\":\"x\"}}")));
+		assertEquals(null, service.linkChannel(5L,
+				json("{\"metadata\":{\"relay_channel\":\"affiliates\",\"relay_creator\":\"8\"}}")));
 	}
 
 	@Test

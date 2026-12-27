@@ -46,6 +46,11 @@ public class DistributeLinks {
 		return api.startsWith("http") ? api + "/api/go/" + channelId : productPage(productId, channel);
 	}
 
+	/** A creator's own affiliate link; null without a public API address. */
+	public String affiliate(String token) {
+		return api.startsWith("http") ? api + "/api/go/a/" + token : null;
+	}
+
 	/** The channel's own way to the Whop checkout, so a sale is counted for that channel. */
 	public String buy(RelayChannel channel, String checkoutUrl) {
 		return channel != null && checkoutUrl != null && api.startsWith("http")

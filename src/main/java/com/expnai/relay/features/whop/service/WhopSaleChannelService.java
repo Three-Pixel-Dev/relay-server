@@ -15,11 +15,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.expnai.relay.common.security.CredentialEncryptionService;
+import com.expnai.relay.domain.entity.RelayAffiliateCreator;
 import com.expnai.relay.domain.entity.RelayChannel;
 import com.expnai.relay.domain.entity.RelayOrder;
 import com.expnai.relay.domain.entity.RelayServiceConnection;
 import com.expnai.relay.domain.entity.RelayWhopProduct;
 import com.expnai.relay.domain.enums.RelayServiceStatus;
+import com.expnai.relay.domain.repository.RelayAffiliateCreatorRepository;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayOrderRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
@@ -37,6 +39,9 @@ public class WhopSaleChannelService {
 	public static final String MARKETPLACE = "seo";
 	public static final String AFFILIATES = "affiliates";
 
+	/** Whop hands this back on every payment made through a creator's link. */
+	public static final String CREATOR_KEY = "relay_creator";
+
 	private static final Logger log = LoggerFactory.getLogger(WhopSaleChannelService.class);
 	private static final int MAX_LOOKUPS = 25;
 	private static final Duration RETRY_AFTER = Duration.ofMinutes(30);
@@ -49,6 +54,7 @@ public class WhopSaleChannelService {
 	private final WhopApiClient whop;
 	private final TransactionTemplate transactions;
 	private final Executor executor;
+	private final RelayAffiliateCreatorRepository creators;
 
 	private final Map<Long, Instant> retryAt = new ConcurrentHashMap<>();
 
@@ -60,7 +66,8 @@ public class WhopSaleChannelService {
 			CredentialEncryptionService encryption,
 			WhopApiClient whop,
 			TransactionTemplate transactions,
-			@Qualifier("relayBackgroundLookupExecutor") Executor executor) {
+			@Qualifier("relayBackgroundLookupExecutor") Executor executor,
+			RelayAffiliateCreatorRepository creators) {
 		this.orders = orders;
 		this.channels = channels;
 		this.whopProducts = whopProducts;
@@ -69,6 +76,7 @@ public class WhopSaleChannelService {
 		this.whop = whop;
 		this.transactions = transactions;
 		this.executor = executor;
+		this.creators = creators;
 	}
 
 	private record Lookup(String apiKey, String accountId, Map<Long, String> paymentIds) {
@@ -80,6 +88,9 @@ public class WhopSaleChannelService {
 		if (named != null && WhopChannelCheckoutService.CHANNELS.contains(named)) {
 			return named;
 		}
+		if (linkCreator(productId, payment) != null) {
+			return AFFILIATES;
+		}
 		String checkoutId = text(payment, "checkout_configuration_id");
 		if (checkoutId == null) {
 			return null;
@@ -88,6 +99,23 @@ public class WhopSaleChannelService {
 				.filter(channel -> checkoutId.equals(channel.getWhopCheckoutId()))
 				.map(RelayChannel::getChannelType)
 				.findFirst()
+				.orElse(null);
+	}
+
+	/** The product's affiliate creator whose link the buyer paid through, or null. */
+	public Long linkCreator(Long productId, JsonNode payment) {
+		String named = text(payment.path("metadata"), CREATOR_KEY);
+		if (named != null && named.matches("\\d{1,18}")) {
+			Long id = creators.findByIdAndProductId(Long.valueOf(named), productId)
+					.map(RelayAffiliateCreator::getId)
+					.orElse(null);
+			if (id != null) {
+				return id;
+			}
+		}
+		String checkoutId = text(payment, "checkout_configuration_id");
+		return checkoutId == null ? null : creators.findFirstByProductIdAndWhopCheckoutId(productId, checkoutId)
+				.map(RelayAffiliateCreator::getId)
 				.orElse(null);
 	}
 
@@ -142,7 +170,13 @@ public class WhopSaleChannelService {
 			}
 			if (channel != null) {
 				String found = channel;
-				transactions.executeWithoutResult(status -> orders.saveSaleChannel(saleId, found));
+				Long creatorId = linkCreator(productId, payment);
+				transactions.executeWithoutResult(status -> {
+					orders.saveSaleChannel(saleId, found);
+					if (creatorId != null) {
+						orders.saveAffiliateCreator(saleId, creatorId);
+					}
+				});
 			}
 		}
 		catch (RuntimeException ex) {
