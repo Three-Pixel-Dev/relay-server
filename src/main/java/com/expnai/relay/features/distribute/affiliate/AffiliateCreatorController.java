@@ -33,6 +33,15 @@ public class AffiliateCreatorController {
 		return ApiResponse.ok("OK", service.list(user.getId(), productId, query, before, size));
 	}
 
+	@PostMapping("/api/products/{productId}/distribute/affiliates/creators/find")
+	@Operation(summary = "Look for more affiliate creators, until the list has 20")
+	public ApiResponse<AffiliateCreatorPage> findMore(
+			@AuthenticationPrincipal RelayUserPrincipal user,
+			@PathVariable Long productId) {
+		service.findMore(user.getId(), productId);
+		return ApiResponse.ok("OK", service.list(user.getId(), productId, null, null, 20));
+	}
+
 	@PostMapping("/api/products/{productId}/distribute/affiliates/creators/{creatorId}/link")
 	@Operation(summary = "Make the creator's affiliate link, when they have a Whop account")
 	public ApiResponse<AffiliateCreatorDto> createLink(

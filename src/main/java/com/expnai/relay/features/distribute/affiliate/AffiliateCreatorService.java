@@ -29,11 +29,13 @@ import com.expnai.relay.domain.entity.RelayServiceConnection;
 import com.expnai.relay.domain.entity.RelayWhopProduct;
 import com.expnai.relay.domain.enums.AffiliateLinkStatus;
 import com.expnai.relay.domain.enums.RelayServiceStatus;
+import com.expnai.relay.domain.enums.RelaySubscriptionStatus;
 import com.expnai.relay.domain.repository.RelayAffiliateCreatorRepository;
 import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayOrderRepository;
 import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
+import com.expnai.relay.domain.repository.RelaySubscriptionRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.distribute.growth.DistributeEventService;
 import com.expnai.relay.features.distribute.growth.DistributeLinks;
@@ -68,6 +70,7 @@ public class AffiliateCreatorService {
 	private final DistributeEventService events;
 	private final DistributeLinks links;
 	private final TransactionTemplate transactions;
+	private final RelaySubscriptionRepository subscriptions;
 
 	/** Creators whose checkout could not be renewed a short while ago, so clicks do not each call Whop. */
 	private final Map<Long, Instant> retryAt = new ConcurrentHashMap<>();
@@ -95,7 +98,38 @@ public class AffiliateCreatorService {
 				page.stream().map(creator -> dto(creator, sales.getOrDefault(creator.getId(), 0L))).toList(),
 				creators.countSearch(productId, like),
 				more ? page.get(page.size() - 1).getId() : null,
-				searching);
+				searching,
+				search.isFull(productId));
+	}
+
+	/** Looks for more creators until the list is full. Creators already in the list stay and are not added again. */
+	public void findMore(Long userId, Long productId) {
+		Long channelId = transactions.execute(status -> {
+			// Locked, so two quick clicks start one search.
+			if (products.findByIdAndUserIdForUpdate(productId, userId).isEmpty()) {
+				throw new ResourceNotFoundException("Product not found");
+			}
+			if (subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(userId,
+					List.of(RelaySubscriptionStatus.ACTIVE, RelaySubscriptionStatus.TRIALING)).isEmpty()) {
+				throw new BusinessRuleException("Choose a plan to run distribute channels.");
+			}
+			RelayChannel channel = channels.findByProductIdAndChannelTypeIgnoreCase(productId, CHANNEL)
+					.filter(RelayChannel::isEnabled)
+					.orElseThrow(() -> new BusinessRuleException("Turn Affiliates on first."));
+			if (search.isRunning(channel)) {
+				throw new BusinessRuleException("RelayGuy is already looking for creators.");
+			}
+			if (search.isFull(productId)) {
+				throw new BusinessRuleException("The list already has " + AffiliateCreatorSearch.CREATORS + " creators.");
+			}
+			if (!search.start(channel)) {
+				throw new BusinessRuleException(
+						"Whop did not turn affiliates on. Publish to Whop, then turn Affiliates off and on.");
+			}
+			channels.save(channel);
+			return channel.getId();
+		});
+		search.fillAsync(channelId);
 	}
 
 	/**
@@ -239,7 +273,7 @@ public class AffiliateCreatorService {
 		boolean ready = creator.getLinkStatus() == AffiliateLinkStatus.READY;
 		return new AffiliateCreatorDto(creator.getId(), creator.getName(), creator.getHandle(), creator.getUrl(),
 				creator.getEmail(), creator.getLinkStatus().name().toLowerCase(Locale.ROOT),
-				ready ? links.affiliate(creator.getLinkToken()) : null, sales);
+				ready ? links.affiliate(creator.getLinkToken()) : null, creator.getClicks(), sales);
 	}
 
 	private void requireOwned(Long userId, Long productId) {

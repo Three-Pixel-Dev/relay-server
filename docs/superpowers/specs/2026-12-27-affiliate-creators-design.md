@@ -6,7 +6,9 @@
 - **Turn on** switches the Whop programme on and, when the list is empty, looks for up to 20 creators with the
   Partners search (YouTube and Instagram, public email). Turning off and on keeps the list and does not search again.
 - **Card:** three creators, then "See more". The popup has a search box and loads more on scroll.
-  Columns: name, email, affiliate link (`***x7Kd` + copy), sales.
+  Columns: name, email, affiliate link (`***x7Kd` + copy), clicks, sales.
+- **Find more** (card and popup) searches again with other words until the list has 20. Creators already in the
+  list stay and are not added twice. The button is off while a search runs.
 - **Get link** (one creator at a time) asks Whop for the creator's account. With an account the link is made.
   Without one the row says "No Whop account" and can be checked again later.
 - **Card numbers:** Affiliates = creators whose link was opened, Clicks = all link clicks, Sales = affiliate sales.

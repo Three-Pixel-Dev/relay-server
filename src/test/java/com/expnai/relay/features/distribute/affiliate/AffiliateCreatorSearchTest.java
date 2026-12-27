@@ -79,7 +79,7 @@ class AffiliateCreatorSearchTest {
 		assertTrue(search.startFirst(channel));
 		assertTrue(search.isRunning(channel));
 
-		search.find(9L);
+		search.find(9L, false);
 
 		assertEquals(1, saved.size());
 		assertEquals("a@mail.com", saved.get(0).getEmail());
@@ -92,7 +92,7 @@ class AffiliateCreatorSearchTest {
 	void stopsAtTwenty() {
 		when(scout.scout(anyString(), anyList(), anyList())).thenReturn(
 				IntStream.range(0, 30).mapToObj(i -> found("@h" + i, "h" + i + "@mail.com")).toList());
-		search.find(9L);
+		search.find(9L, false);
 		assertEquals(20, saved.size());
 		verify(scout, times(1)).scout(anyString(), anyList(), anyList());
 	}
@@ -105,7 +105,7 @@ class AffiliateCreatorSearchTest {
 		@SuppressWarnings("unchecked")
 		ArgumentCaptor<List<String>> skip = ArgumentCaptor.forClass(List.class);
 
-		search.find(9L);
+		search.find(9L, false);
 
 		verify(scout, times(5)).scout(anyString(), org.mockito.ArgumentMatchers.eq(List.of("youtube", "instagram")),
 				skip.capture());
@@ -115,17 +115,17 @@ class AffiliateCreatorSearchTest {
 
 	@Test
 	void eachWeekSearchesOtherWords() {
-		search.find(9L);
+		search.find(9L, false);
 		verify(scout).scout(org.mockito.ArgumentMatchers.eq("budgeting"), anyList(), anyList());
 		channel.setWeekNumber(1);
-		search.find(9L);
+		search.find(9L, false);
 		verify(scout).scout(org.mockito.ArgumentMatchers.eq("budgeting ideas"), anyList(), anyList());
 	}
 
 	@Test
 	void aBrokenSearchSaysSo() {
 		when(scout.scout(anyString(), anyList(), anyList())).thenThrow(new IllegalStateException("down"));
-		search.find(9L);
+		search.find(9L, false);
 		assertTrue(channel.getSettingsJson().contains("did not work this time"));
 		assertFalse(search.isRunning(channel));
 	}
@@ -143,12 +143,39 @@ class AffiliateCreatorSearchTest {
 	}
 
 	@Test
+	void findMoreFillsTheListToTwentyAndKeepsTheOldOnes() {
+		for (int i = 0; i < 17; i++) {
+			RelayAffiliateCreator old = new RelayAffiliateCreator();
+			old.setHandle("@h" + i);
+			old.setEmail("h" + i + "@mail.com");
+			saved.add(old);
+		}
+		when(scout.scout(anyString(), anyList(), anyList())).thenReturn(
+				IntStream.range(10, 40).mapToObj(i -> found("@h" + i, "h" + i + "@mail.com")).toList());
+
+		search.find(9L, true);
+
+		assertEquals(20, saved.size());
+		assertEquals(20, saved.stream().map(RelayAffiliateCreator::getEmail).distinct().count());
+		assertTrue(search.isFull(5L));
+		assertTrue(channel.getSettingsJson().contains("Found 3 new creators."));
+	}
+
+	@Test
+	void searchingAgainInTheSameWeekUsesOtherWords() {
+		search.find(9L, true);
+		search.find(9L, true);
+		verify(scout, times(1)).scout(org.mockito.ArgumentMatchers.eq("budgeting"), anyList(), anyList());
+		verify(scout, times(1)).scout(org.mockito.ArgumentMatchers.eq("budgeting ideas"), anyList(), anyList());
+	}
+
+	@Test
 	void doesNotSearchWhileWhopRefusedOrTheChannelIsOff() {
 		channel.setSettingsJson("{\"programmeOn\":false}");
 		assertFalse(search.startFirst(channel));
 
 		channel.setEnabled(false);
-		search.find(9L);
+		search.find(9L, false);
 		verify(scout, never()).scout(any(), any(), any());
 	}
 }

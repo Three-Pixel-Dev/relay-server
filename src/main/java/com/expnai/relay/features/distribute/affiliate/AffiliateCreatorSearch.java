@@ -37,19 +37,24 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class AffiliateCreatorSearch {
 
-	/** The most one search adds. */
+	/** The most one search adds, and the list size at which "Find more" stops. */
 	public static final int CREATORS = 20;
 	/** False in the channel settings when Whop did not switch the programme on. */
 	public static final String PROGRAMME_ON = "programmeOn";
 	static final String STARTED_AT = "creatorSearchStartedAt";
+	/** How many searches ran, so the next one uses other words. */
+	private static final String SEARCHES = "creatorSearches";
 
 	private static final Logger log = LoggerFactory.getLogger(AffiliateCreatorSearch.class);
 	private static final List<String> PLATFORMS = List.of("youtube", "instagram");
 	private static final int QUERIES = 5;
-	/** Each week starts further down, because the same words return the same creators. */
+	/** Each search starts further down, because the same words return the same creators. */
 	private static final List<String> ANGLES = List.of("", " tips", " for beginners", " guide", " how to",
 			" ideas", " advice", " coach", " blog", " mistakes",
-			" routine", " community", " course", " review", " expert");
+			" routine", " community", " course", " review", " expert",
+			" inspiration", " checklist", " planner", " diy", " podcast",
+			" shop", " creator", " vlog", " influencer", " templates",
+			" workshop", " tutorial", " newsletter", " stories", " hacks");
 	/** A search this old was cut off by a restart. */
 	private static final Duration GIVE_UP = Duration.ofMinutes(30);
 
@@ -60,7 +65,7 @@ public class AffiliateCreatorSearch {
 	private final TransactionTemplate transactions;
 	private final ObjectMapper objectMapper;
 
-	private record Plan(Long productId, String niche, int week, Set<String> skip) {
+	private record Plan(Long productId, String niche, int round, int room, Set<String> skip) {
 	}
 
 	/** Marks the first search as started; false when the list already has creators or Whop said no. */
@@ -92,19 +97,31 @@ public class AffiliateCreatorSearch {
 		}
 	}
 
-	@Async("affiliateSearchExecutor")
-	public void findAsync(Long channelId) {
-		find(channelId);
+	/** True when "Find more" has nothing left to add. */
+	public boolean isFull(Long productId) {
+		return creators.countByProductId(productId) >= CREATORS;
 	}
 
-	void find(Long channelId) {
+	@Async("affiliateSearchExecutor")
+	public void findAsync(Long channelId) {
+		find(channelId, false);
+	}
+
+	/** Like {@link #findAsync}, but stops when the whole list has {@link #CREATORS}. */
+	@Async("affiliateSearchExecutor")
+	public void fillAsync(Long channelId) {
+		find(channelId, true);
+	}
+
+	void find(Long channelId, boolean fill) {
 		Plan plan = transactions.execute(status -> channels.findById(channelId)
 				.filter(RelayChannel::isEnabled)
 				.map(channel -> {
 					// Again here: an earlier search in the queue clears the mark when it ends.
 					start(channel);
+					Plan next = plan(channel, fill);
 					channels.save(channel);
-					return plan(channel);
+					return next;
 				})
 				.orElse(null));
 		if (plan == null) {
@@ -112,11 +129,11 @@ public class AffiliateCreatorSearch {
 		}
 		int added = 0;
 		int failed = 0;
-		for (int i = 0; i < QUERIES && added < CREATORS; i++) {
-			String query = plan.niche() + ANGLES.get((plan.week() * QUERIES + i) % ANGLES.size());
+		for (int i = 0; i < QUERIES && added < plan.room(); i++) {
+			String query = plan.niche() + ANGLES.get((plan.round() * QUERIES + i) % ANGLES.size());
 			try {
 				List<RelayScoutResultResponse> found = scout.scout(query, PLATFORMS, new ArrayList<>(plan.skip()));
-				int room = CREATORS - added;
+				int room = plan.room() - added;
 				Integer saved = transactions.execute(status -> save(channelId, plan, found, room));
 				if (saved == null || saved < 0) {
 					return;
@@ -145,11 +162,12 @@ public class AffiliateCreatorSearch {
 					+ " Get a link for each one and send it with your pitch.";
 		}
 		return allFailed
-				? "The creator search did not work this time. It runs again when you approve the next week."
-				: "No new creators found this time. RelayGuy looks again when you approve the next week.";
+				? "The creator search did not work this time. Press Find more to try again."
+				: "No new creators found this time. Press Find more to try other words.";
 	}
 
-	private Plan plan(RelayChannel channel) {
+	/** Also counts this search in the channel settings. */
+	private Plan plan(RelayChannel channel, boolean fill) {
 		RelayProduct product = channel.getProduct();
 		String niche = product.getChosenPocket() != null && StringUtils.hasText(product.getChosenPocket().getNiche())
 				? product.getChosenPocket().getNiche()
@@ -158,13 +176,21 @@ public class AffiliateCreatorSearch {
 			niche = "digital products";
 		}
 		Set<String> skip = new HashSet<>();
-		creators.findByProductId(product.getId()).forEach(creator -> skip.add(creator.getHandle()));
+		List<RelayAffiliateCreator> known = creators.findByProductId(product.getId());
+		known.forEach(creator -> skip.add(creator.getHandle()));
 		prospects.findByUserIdOrderByCreatedAtDesc(product.getUser().getId()).stream()
 				.map(RelayProspect::getHandle)
 				.filter(StringUtils::hasText)
 				.forEach(skip::add);
-		return new Plan(product.getId(), niche.trim(),
-				channel.getWeekNumber() != null ? channel.getWeekNumber() : 0, skip);
+		Map<String, Object> settings = read(channel);
+		int week = channel.getWeekNumber() != null ? channel.getWeekNumber() : 0;
+		// Turning on clears the count. A list that is already there used this week's words.
+		int round = settings.get(SEARCHES) instanceof Number searches ? searches.intValue()
+				: known.isEmpty() ? week : week + 1;
+		settings.put(SEARCHES, round + 1);
+		write(channel, settings);
+		int room = fill ? Math.max(0, CREATORS - known.size()) : CREATORS;
+		return new Plan(product.getId(), niche.trim(), round, room, skip);
 	}
 
 	/** How many were new; -1 when the channel was turned off meanwhile. */

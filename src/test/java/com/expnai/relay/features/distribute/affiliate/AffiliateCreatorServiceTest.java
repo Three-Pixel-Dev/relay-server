@@ -32,6 +32,7 @@ import com.expnai.relay.domain.entity.RelayAffiliateCreator;
 import com.expnai.relay.domain.entity.RelayChannel;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelayServiceConnection;
+import com.expnai.relay.domain.entity.RelaySubscription;
 import com.expnai.relay.domain.entity.RelayUser;
 import com.expnai.relay.domain.entity.RelayWhopProduct;
 import com.expnai.relay.domain.enums.AffiliateLinkStatus;
@@ -40,6 +41,7 @@ import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayOrderRepository;
 import com.expnai.relay.domain.repository.RelayProductRepository;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
+import com.expnai.relay.domain.repository.RelaySubscriptionRepository;
 import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.distribute.growth.DistributeEventService;
 import com.expnai.relay.features.distribute.growth.DistributeLinks;
@@ -59,10 +61,12 @@ class AffiliateCreatorServiceTest {
 	private final CredentialEncryptionService encryption = mock(CredentialEncryptionService.class);
 	private final WhopApiClient whop = mock(WhopApiClient.class);
 	private final DistributeEventService events = mock(DistributeEventService.class);
+	private final AffiliateCreatorSearch search = mock(AffiliateCreatorSearch.class);
+	private final RelaySubscriptionRepository subscriptions = mock(RelaySubscriptionRepository.class);
 	private final AffiliateCreatorService service = new AffiliateCreatorService(products, channels, creators, orders,
 			whopProducts, connections, encryption, whop, mock(WhopChannelCheckoutService.class),
-			mock(AffiliateCreatorSearch.class), events, new DistributeLinks("https://web.test", "https://api.test"),
-			new TransactionTemplate(mock(PlatformTransactionManager.class)));
+			search, events, new DistributeLinks("https://web.test", "https://api.test"),
+			new TransactionTemplate(mock(PlatformTransactionManager.class)), subscriptions);
 
 	private final RelayChannel channel = new RelayChannel();
 	private final RelayWhopProduct listing = new RelayWhopProduct();
@@ -99,6 +103,10 @@ class AffiliateCreatorServiceTest {
 		when(connections.findFirstByUserIdAndServiceIdIgnoreCaseAndStatusOrderByCreatedAtDesc(any(), any(), any()))
 				.thenReturn(Optional.of(connection));
 		when(products.findByIdAndUserId(5L, 3L)).thenReturn(Optional.of(product));
+		when(products.findByIdAndUserIdForUpdate(5L, 3L)).thenReturn(Optional.of(product));
+		when(subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(eq(3L), any()))
+				.thenReturn(Optional.of(new RelaySubscription()));
+		when(search.start(channel)).thenReturn(true);
 		when(channels.findByProductIdAndChannelTypeIgnoreCase(5L, "affiliates")).thenReturn(Optional.of(channel));
 		when(whopProducts.findByProductId(5L)).thenReturn(Optional.of(listing));
 		when(creators.findByIdAndProductId(8L, 5L)).thenReturn(Optional.of(anna));
@@ -163,6 +171,8 @@ class AffiliateCreatorServiceTest {
 	@Test
 	void aReadyLinkIsNotMadeTwice() {
 		ready();
+		anna.setClicks(4);
+		assertEquals(4, service.createLink(3L, 5L, 8L).clicks());
 		assertEquals("https://api.test/api/go/a/tok8", service.createLink(3L, 5L, 8L).link());
 		verify(whop, never()).createAffiliate(any(), any(), any());
 	}
@@ -214,6 +224,39 @@ class AffiliateCreatorServiceTest {
 	void anUnknownOrUnfinishedLinkIsNotFound() {
 		assertEquals(HttpStatus.NOT_FOUND, service.open("nope").getStatusCode());
 		assertEquals(HttpStatus.NOT_FOUND, service.open("tok8").getStatusCode());
+	}
+
+	@Test
+	void findMoreStartsOneSearch() {
+		service.findMore(3L, 5L);
+		verify(channels).save(channel);
+		verify(search).fillAsync(9L);
+	}
+
+	@Test
+	void findMoreIsRefusedWhileSearchingWhenFullOffWithoutAPlanOrForAnotherUser() {
+		assertThrows(ResourceNotFoundException.class, () -> service.findMore(4L, 5L));
+
+		when(search.isRunning(channel)).thenReturn(true);
+		assertThrows(BusinessRuleException.class, () -> service.findMore(3L, 5L));
+		when(search.isRunning(channel)).thenReturn(false);
+
+		when(search.isFull(5L)).thenReturn(true);
+		assertThrows(BusinessRuleException.class, () -> service.findMore(3L, 5L));
+		when(search.isFull(5L)).thenReturn(false);
+
+		when(search.start(channel)).thenReturn(false);
+		assertThrows(BusinessRuleException.class, () -> service.findMore(3L, 5L));
+		when(search.start(channel)).thenReturn(true);
+
+		channel.setEnabled(false);
+		assertThrows(BusinessRuleException.class, () -> service.findMore(3L, 5L));
+		channel.setEnabled(true);
+
+		when(subscriptions.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(any(), any())).thenReturn(Optional.empty());
+		assertThrows(BusinessRuleException.class, () -> service.findMore(3L, 5L));
+
+		verify(search, never()).fillAsync(any());
 	}
 
 	@Test
