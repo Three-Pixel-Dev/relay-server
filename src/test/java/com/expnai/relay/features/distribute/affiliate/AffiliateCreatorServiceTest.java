@@ -135,17 +135,37 @@ class AffiliateCreatorServiceTest {
 	}
 
 	@Test
-	void aCreatorWithoutAWhopAccountGetsNoLink() {
+	void aCreatorWithoutAWhopAccountStillGetsACountedLink() {
+		anna.setLinkStatus(AffiliateLinkStatus.NO_ACCOUNT);
 		when(whop.createAffiliate(any(), any(), any())).thenReturn(Optional.empty());
 
-		assertNull(service.createLink(3L, 5L, 8L).link());
+		service.createLink(3L, 5L, 8L);
 
-		verify(creators).saveLinkStatus(8L, AffiliateLinkStatus.NO_ACCOUNT);
-		verify(whop, never()).createCheckout(any(), any(), any(), any(), any(), any());
+		verify(whop).createCheckout("key", "biz_1", "plan_1", null,
+				Map.of("relay_channel", "affiliates", "relay_creator", "8"), null);
+		verify(creators).saveLink(8L, null, "https://whop.com/c/8", "ch_8", "plan_1");
 	}
 
 	@Test
-	void aRefusedKeyOrAFaultIsNotSavedAsNoAccount() {
+	void theListSaysWhoWhopPays() {
+		ready();
+		assertTrue(service.createLink(3L, 5L, 8L).whopPays());
+		anna.setWhopUsername(null);
+		assertEquals(false, service.createLink(3L, 5L, 8L).whopPays());
+	}
+
+	@Test
+	void withoutAWhopNameAFailedRenewalOpensTheOrdinaryCheckout() {
+		ready();
+		anna.setWhopUsername(null);
+		listing.setExternalPlanId("plan_2");
+		when(whop.createCheckout(any(), any(), eq("plan_2"), any(), any(), any()))
+				.thenThrow(new BadGatewayException("down"));
+		assertEquals("https://whop.com/checkout/plan_1", service.open("tok8").getHeaders().getLocation().toString());
+	}
+
+	@Test
+	void aRefusedKeyOrAFaultMakesNoLink() {
 		when(whop.createAffiliate(any(), any(), any())).thenThrow(new BusinessRuleException("rejected"));
 		assertTrue(assertThrows(BusinessRuleException.class, () -> service.createLink(3L, 5L, 8L))
 				.getMessage().contains("affiliate:create"));
@@ -154,18 +174,14 @@ class AffiliateCreatorServiceTest {
 		org.mockito.Mockito.doThrow(new BadGatewayException("down")).when(down).createAffiliate(any(), any(), any());
 		assertThrows(BadGatewayException.class, () -> service.createLink(3L, 5L, 8L));
 
-		verify(creators, never()).saveLinkStatus(anyLong(), any());
+		verify(creators, never()).saveLink(anyLong(), any(), any(), any(), any());
 	}
 
 	@Test
-	void anAccountWithoutAUsernameGetsNoLink() {
+	void anAccountWithoutAUsernameGetsALinkTheSellerPaysFor() {
 		when(whop.createAffiliate(any(), any(), any())).thenReturn(Optional.of(new WhopAffiliate("aff_1", null)));
-
-		assertThrows(BusinessRuleException.class, () -> service.createLink(3L, 5L, 8L));
-
-		verify(whop, never()).createCheckout(any(), any(), any(), any(), any(), any());
-		verify(creators, never()).saveLink(anyLong(), any(), any(), any(), any());
-		verify(creators, never()).saveLinkStatus(anyLong(), any());
+		service.createLink(3L, 5L, 8L);
+		verify(creators).saveLink(8L, null, "https://whop.com/c/8", "ch_8", "plan_1");
 	}
 
 	@Test
@@ -274,7 +290,7 @@ class AffiliateCreatorServiceTest {
 		assertEquals(2, page.items().size());
 		assertEquals(11L, page.next());
 		assertEquals(2, page.items().get(1).sales());
-		assertEquals("not_asked", page.items().get(0).linkStatus());
+		assertNull(page.items().get(0).link());
 		assertThrows(ResourceNotFoundException.class, () -> service.list(4L, 5L, null, null, 2));
 	}
 }

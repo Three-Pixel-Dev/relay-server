@@ -11,7 +11,6 @@ import org.springframework.stereotype.Repository;
 
 import com.expnai.relay.common.persistence.BaseRepository;
 import com.expnai.relay.domain.entity.RelayAffiliateCreator;
-import com.expnai.relay.domain.enums.AffiliateLinkStatus;
 
 @Repository
 public interface RelayAffiliateCreatorRepository extends BaseRepository<RelayAffiliateCreator> {
@@ -48,10 +47,6 @@ public interface RelayAffiliateCreatorRepository extends BaseRepository<RelayAff
 	@Modifying(clearAutomatically = true, flushAutomatically = true)
 	@Query("update RelayAffiliateCreator c set c.clicks = c.clicks + 1 where c.id = :id")
 	int incrementClicks(@Param("id") Long id);
-
-	@Modifying(clearAutomatically = true, flushAutomatically = true)
-	@Query("update RelayAffiliateCreator c set c.linkStatus = :status where c.id = :id")
-	int saveLinkStatus(@Param("id") Long id, @Param("status") AffiliateLinkStatus status);
 
 	/** Writes only the link, so clicks counted at the same moment are kept. */
 	@Modifying(clearAutomatically = true, flushAutomatically = true)

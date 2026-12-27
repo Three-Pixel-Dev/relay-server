@@ -9,14 +9,14 @@
   Columns: name, email, affiliate link (`***x7Kd` + copy), clicks, sales.
 - **Find more** (card and popup) searches again with other words until the list has 20. Creators already in the
   list stay and are not added twice. The button is off while a search runs.
-- **Get link** (one creator at a time) asks Whop for the creator's account. With an account the link is made.
-  Without one the row says "No Whop account" and can be checked again later.
+- **Get link** (one creator at a time) asks Whop for the creator's account. With an account Whop
+  pays the commission. Without one the link is made all the same and the seller pays the commission.
 - **Card numbers:** Affiliates = creators whose link was opened, Clicks = all link clicks, Sales = affiliate sales.
 - **Approve** looks for up to 20 new creators. **Turn off** stops the programme; old links open the ordinary checkout.
 
 ## Approaches
-1. Give every creator a link and let the seller pay those without Whop by hand.
-2. **Picked by the owner:** only creators with a Whop account get a link, so Whop can pay the commission.
+1. **Picked by the owner on 2026-12-27, after trying 2:** every creator gets a link. The seller pays those without Whop.
+2. Only creators with a Whop account get a link, so Whop can pay the commission.
 
 Whop has no read-only lookup by email. `POST /affiliates` is the only check and it enrols the person, so it runs
 when the seller presses Get link, never for the whole list.

@@ -133,8 +133,9 @@ public class AffiliateCreatorService {
 	}
 
 	/**
-	 * Asks Whop for the creator's account and makes their link. Whop has no lookup that only reads: asking
-	 * makes the person an affiliate, so this runs only when the seller wants that creator's link.
+	 * Makes the creator's link. Whop is asked for their account first, so it can pay them; without one the
+	 * link still counts clicks and sales, and the seller pays. Whop has no lookup that only reads: asking makes
+	 * the person an affiliate, so this runs only when the seller wants that creator's link.
 	 */
 	public AffiliateCreatorDto createLink(Long userId, Long productId, Long creatorId) {
 		RelayAffiliateCreator creator = transactions.execute(status -> {
@@ -157,17 +158,9 @@ public class AffiliateCreatorService {
 				&& seller.planId().equals(creator.getWhopCheckoutPlanId())) {
 			return withSales(creatorId, productId);
 		}
-		WhopAffiliate affiliate = affiliate(seller, creator.getEmail());
-		if (affiliate == null) {
-			transactions.executeWithoutResult(status ->
-					creators.saveLinkStatus(creatorId, AffiliateLinkStatus.NO_ACCOUNT));
-			return withSales(creatorId, productId);
-		}
-		if (affiliate.username() == null) {
-			throw new BusinessRuleException("This creator's Whop account has no username yet, so Whop cannot pay them.");
-		}
-		saveCheckout(seller, creatorId, affiliate.username());
-		log.info("Affiliate link made creatorId={}", creatorId);
+		String username = whopUsername(seller, creator.getEmail());
+		saveCheckout(seller, creatorId, username);
+		log.info("Affiliate link made creatorId={} whopPays={}", creatorId, username != null);
 		return withSales(creatorId, productId);
 	}
 
@@ -217,6 +210,9 @@ public class AffiliateCreatorService {
 				log.warn("Could not renew an affiliate checkout creatorId={}: {}", creator.getId(), ex.getMessage());
 			}
 		}
+		if (creator.getWhopUsername() == null) {
+			return ordinary;
+		}
 		// Whop's own link format, so the creator still earns the commission.
 		return ordinary.trim() + (ordinary.contains("?") ? "&" : "?") + "a=" + creator.getWhopUsername();
 	}
@@ -232,10 +228,10 @@ public class AffiliateCreatorService {
 		return checkout.purchaseUrl();
 	}
 
-	/** Null when Whop has no account for this email. */
-	private WhopAffiliate affiliate(Seller seller, String email) {
+	/** Who Whop pays the commission to. Null when it has no account, or no username, for this email. */
+	private String whopUsername(Seller seller, String email) {
 		try {
-			return whop.createAffiliate(seller.apiKey(), seller.accountId(), email).orElse(null);
+			return whop.createAffiliate(seller.apiKey(), seller.accountId(), email).map(WhopAffiliate::username).orElse(null);
 		}
 		catch (BusinessRuleException ex) {
 			throw new BusinessRuleException(
@@ -272,8 +268,8 @@ public class AffiliateCreatorService {
 	private AffiliateCreatorDto dto(RelayAffiliateCreator creator, long sales) {
 		boolean ready = creator.getLinkStatus() == AffiliateLinkStatus.READY;
 		return new AffiliateCreatorDto(creator.getId(), creator.getName(), creator.getHandle(), creator.getUrl(),
-				creator.getEmail(), creator.getLinkStatus().name().toLowerCase(Locale.ROOT),
-				ready ? links.affiliate(creator.getLinkToken()) : null, creator.getClicks(), sales);
+				creator.getEmail(), ready ? links.affiliate(creator.getLinkToken()) : null,
+				ready && creator.getWhopUsername() != null, creator.getClicks(), sales);
 	}
 
 	private void requireOwned(Long userId, Long productId) {

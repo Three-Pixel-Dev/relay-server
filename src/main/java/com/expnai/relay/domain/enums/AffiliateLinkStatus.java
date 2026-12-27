@@ -1,8 +1,9 @@
 package com.expnai.relay.domain.enums;
 
-/** What Whop said when the seller asked for a creator's link. */
+/** Whether the creator has a link yet. */
 public enum AffiliateLinkStatus {
 	NOT_ASKED,
 	READY,
+	/** Saved when a link needed a Whop account. Read like NOT_ASKED. */
 	NO_ACCOUNT
 }
