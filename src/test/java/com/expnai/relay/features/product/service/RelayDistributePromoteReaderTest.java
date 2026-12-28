@@ -329,6 +329,50 @@ class RelayDistributePromoteReaderTest {
 	}
 
 	@Test
+	void enrichReturnsTikTokUrlAndPrivacy() {
+		RelayPromoAsset publicTikTok = new RelayPromoAsset();
+		publicTikTok.setId(51L);
+		publicTikTok.setAssetType(RelayPromoAssetType.VIDEO);
+		publicTikTok.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		publicTikTok.setTitle("Public TikTok");
+		publicTikTok.setDuration("0:20");
+		publicTikTok.setSchedulePlatforms("tiktok");
+		publicTikTok.setPostResultsJson(
+				"{\"tiktok\":{\"status\":\"posted\",\"id\":\"pub_1\",\"privacy\":\"PUBLIC_TO_EVERYONE\",\"postId\":\"7456789012345678901\",\"username\":\"creator.one\"}}");
+
+		RelayPromoAsset privateTikTok = new RelayPromoAsset();
+		privateTikTok.setId(52L);
+		privateTikTok.setAssetType(RelayPromoAssetType.VIDEO);
+		privateTikTok.setStatus(RelayPromoAssetStatus.SCHEDULED);
+		privateTikTok.setTitle("Private TikTok");
+		privateTikTok.setDuration("0:20");
+		privateTikTok.setSchedulePlatforms("tiktok");
+		privateTikTok.setPostResultsJson(
+				"{\"tiktok\":{\"status\":\"posted\",\"id\":\"pub_2\",\"privacy\":\"SELF_ONLY\"}}");
+
+		when(channels.findByProductIdOrderByIdAsc(9L)).thenReturn(List.of());
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(9L, RelayPromoAssetType.VIDEO))
+				.thenReturn(List.of(publicTikTok, privateTikTok));
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(9L, RelayPromoAssetType.IMAGE))
+				.thenReturn(List.of());
+		when(metrics.findByProductId(9L)).thenReturn(List.of());
+
+		PromoteStateDto promote = reader.enrich(baseResponse(0, 0), 9L).promote();
+
+		var pubPost = promote.videos().get(0).posts().get(0);
+		assertEquals("tiktok", pubPost.platform());
+		assertEquals("posted", pubPost.status());
+		assertEquals("https://www.tiktok.com/@creator.one/video/7456789012345678901", pubPost.url());
+		assertEquals("PUBLIC_TO_EVERYONE", pubPost.privacy());
+
+		var privPost = promote.videos().get(1).posts().get(0);
+		assertEquals("tiktok", privPost.platform());
+		assertEquals("posted", privPost.status());
+		assertNull(privPost.url());
+		assertEquals("SELF_ONLY", privPost.privacy());
+	}
+
+	@Test
 	void enrichOmitsNextApproveAtForPaidChannel() {
 		RelayChannel paid = new RelayChannel();
 		paid.setChannelType("paid");

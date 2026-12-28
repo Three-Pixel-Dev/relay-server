@@ -21,6 +21,7 @@ import java.util.function.Consumer;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.expnai.relay.common.exception.BusinessRuleException;
@@ -33,13 +34,10 @@ import com.google.api.client.googleapis.auth.oauth2.GoogleTokenResponse;
 import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.api.client.json.gson.GsonFactory;
 
-import lombok.RequiredArgsConstructor;
-
 /**
  * Posts one Short/Reel/TikTok from a public https video URL to a connected reach account.
  */
 @Component
-@RequiredArgsConstructor
 public class ReachPublishClient {
 
 	private static final Logger log = LoggerFactory.getLogger(ReachPublishClient.class);
@@ -47,8 +45,11 @@ public class ReachPublishClient {
 	public static final long TIKTOK_SINGLE_CHUNK_MAX_BYTES = 64L * 1024 * 1024;
 	public static final long TIKTOK_MULTI_CHUNK_BYTES = 10L * 1024 * 1024;
 	public static final String DEFAULT_YOUTUBE_PRIVACY = "public";
-	public static final String DEFAULT_TIKTOK_PRIVACY = "SELF_ONLY";
+	public static final String DEFAULT_TIKTOK_PRIVACY = "PUBLIC_TO_EVERYONE";
+	public static final String TIKTOK_SELF_ONLY = "SELF_ONLY";
 
+	static final String TIKTOK_UNAUDITED_ERROR_CODE = "unaudited_client_can_only_post_to_private_accounts";
+	private static final String DEFAULT_TIKTOK_API_BASE_URL = "https://open.tiktokapis.com";
 	private static final Duration TIKTOK_STATUS_POLL_TIMEOUT = Duration.ofSeconds(30);
 	private static final long TIKTOK_STATUS_POLL_INTERVAL_MS = 3000L;
 	private static final Set<String> TIKTOK_AUTH_ERROR_CODES = Set.of(
@@ -60,14 +61,50 @@ public class ReachPublishClient {
 
 	private final ReachProperties properties;
 	private final ObjectMapper objectMapper;
+	private final String tiktokApiBaseUrl;
 
 	private final HttpClient http = HttpClient.newBuilder()
 			.connectTimeout(Duration.ofSeconds(20))
 			.followRedirects(HttpClient.Redirect.NORMAL)
 			.build();
 
+	@Autowired
+	public ReachPublishClient(ReachProperties properties, ObjectMapper objectMapper) {
+		this(properties, objectMapper, DEFAULT_TIKTOK_API_BASE_URL);
+	}
+
+	ReachPublishClient(ReachProperties properties, ObjectMapper objectMapper, String tiktokApiBaseUrl) {
+		this.properties = properties;
+		this.objectMapper = objectMapper;
+		String base = tiktokApiBaseUrl != null && !tiktokApiBaseUrl.isBlank()
+				? tiktokApiBaseUrl.trim()
+				: DEFAULT_TIKTOK_API_BASE_URL;
+		this.tiktokApiBaseUrl = base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
+	}
+
 	/** Result of publishing a promo video to a reach platform. */
-	public record ReachPublishResult(String id, String status, String privacyLevel) {
+	public record ReachPublishResult(
+			String id,
+			String status,
+			String privacyLevel,
+			String postId,
+			String username) {
+		public ReachPublishResult(String id, String status, String privacyLevel) {
+			this(id, status, privacyLevel, null, null);
+		}
+	}
+
+	/** Result of a single TikTok publish status fetch. */
+	public record TikTokPublishStatus(String status, String postId, String failReason) {
+	}
+
+	private record TikTokCreatorInfo(List<String> privacyOptions, String username) {
+	}
+
+	private record TikTokError(String code, String message) {
+	}
+
+	private record TikTokPollResult(String status, String postId) {
 	}
 
 	public String publishYouTube(Tokens tokens, String title, String description, String videoUrl) {
@@ -157,8 +194,8 @@ public class ReachPublishClient {
 			Consumer<Tokens> onTokenRefreshed) {
 		try {
 			String access = ensureTiktokAccess(tokens, onTokenRefreshed);
-			List<String> privacyOptions = queryTikTokPrivacyOptions(access);
-			String privacyLevel = selectTikTokPrivacy(privacyOptions, properties.getTiktokPrivacy());
+			TikTokCreatorInfo creatorInfo = queryTikTokCreatorInfo(access);
+			String privacyLevel = selectTikTokPrivacy(creatorInfo.privacyOptions(), properties.getTiktokPrivacy());
 
 			byte[] bytes = downloadBytes(videoUrl);
 			if (bytes.length == 0) {
@@ -166,31 +203,28 @@ public class ReachPublishClient {
 			}
 
 			Map<String, Object> body = buildTikTokFileUploadInitBody(caption, privacyLevel, bytes.length);
+			HttpResponse<String> initResp = sendTikTokInit(access, body);
+			JsonNode root = tryParseJson(initResp.body());
+			TikTokError initErr = extractTikTokError(root);
+			if (initErr != null
+					&& TIKTOK_UNAUDITED_ERROR_CODE.equalsIgnoreCase(initErr.code())
+					&& !TIKTOK_SELF_ONLY.equalsIgnoreCase(privacyLevel)) {
+				log.warn("TikTok publish init returned {}; retrying once with {}",
+						TIKTOK_UNAUDITED_ERROR_CODE, TIKTOK_SELF_ONLY);
+				privacyLevel = TIKTOK_SELF_ONLY;
+				body = buildTikTokFileUploadInitBody(caption, privacyLevel, bytes.length);
+				initResp = sendTikTokInit(access, body);
+				root = tryParseJson(initResp.body());
+			}
+			handleTikTokHttpAndError(initResp, root, "TikTok publish init failed");
+			if (root == null) {
+				throw new BusinessRuleException("TikTok publish init failed: invalid response.");
+			}
+
 			@SuppressWarnings("unchecked")
 			Map<String, Object> sourceInfo = (Map<String, Object>) body.get("source_info");
 			long chunkSize = ((Number) sourceInfo.get("chunk_size")).longValue();
 			int totalChunkCount = ((Number) sourceInfo.get("total_chunk_count")).intValue();
-
-			String json = objectMapper.writeValueAsString(body);
-			HttpRequest initReq = HttpRequest.newBuilder()
-					.uri(URI.create("https://open.tiktokapis.com/v2/post/publish/video/init/"))
-					.timeout(Duration.ofSeconds(45))
-					.header("Authorization", "Bearer " + access)
-					.header("Content-Type", "application/json; charset=UTF-8")
-					.POST(HttpRequest.BodyPublishers.ofString(json))
-					.build();
-			HttpResponse<String> initResp = http.send(initReq, HttpResponse.BodyHandlers.ofString());
-			if (initResp.statusCode() == 401 || initResp.statusCode() == 403) {
-				log.warn("TikTok init auth HTTP {}", initResp.statusCode());
-				throw new ReachAuthException("Reconnect TikTok in Connections.");
-			}
-			if (initResp.statusCode() < 200 || initResp.statusCode() >= 300) {
-				log.warn("TikTok publish init HTTP {}", initResp.statusCode());
-				throw new BusinessRuleException("TikTok publish init failed (HTTP " + initResp.statusCode() + ").");
-			}
-
-			JsonNode root = objectMapper.readTree(initResp.body());
-			checkTikTokError(root, "TikTok publish init failed");
 
 			JsonNode data = root.has("data") ? root.get("data") : root;
 			String publishId = text(data, "publish_id");
@@ -204,10 +238,15 @@ public class ReachPublishClient {
 
 			uploadTikTokChunks(uploadUrl, bytes, chunkSize, totalChunkCount);
 
-			String finalStatus = publishId != null
+			TikTokPollResult pollResult = publishId != null
 					? pollTikTokPublishStatus(access, publishId)
-					: "processing";
-			return new ReachPublishResult(publishId != null ? publishId : "ok", finalStatus, privacyLevel);
+					: new TikTokPollResult("processing", null);
+			return new ReachPublishResult(
+					publishId != null ? publishId : "ok",
+					pollResult.status(),
+					privacyLevel,
+					pollResult.postId(),
+					creatorInfo.username());
 		}
 		catch (BusinessRuleException ex) {
 			throw ex;
@@ -218,16 +257,50 @@ public class ReachPublishClient {
 		}
 	}
 
+	/** Fetches TikTok publish status once for a {@code publish_id}. */
+	public TikTokPublishStatus fetchTikTokPublishStatus(
+			Tokens tokens,
+			String publishId,
+			Consumer<Tokens> onTokenRefreshed) {
+		if (publishId == null || publishId.isBlank()) {
+			return new TikTokPublishStatus(null, null, null);
+		}
+		try {
+			String access = ensureTiktokAccess(tokens, onTokenRefreshed);
+			return fetchTikTokPublishStatusOnce(access, publishId.trim());
+		}
+		catch (BusinessRuleException ex) {
+			throw ex;
+		}
+		catch (Exception ex) {
+			log.warn("TikTok status fetch failed: {}", ex.getClass().getSimpleName());
+			throw new BusinessRuleException("TikTok status fetch failed: " + ex.getMessage());
+		}
+	}
+
+	/** Fetches the connected TikTok creator's username from {@code creator_info/query}. */
+	public String fetchTikTokCreatorUsername(Tokens tokens, Consumer<Tokens> onTokenRefreshed) {
+		try {
+			String access = ensureTiktokAccess(tokens, onTokenRefreshed);
+			return queryTikTokCreatorInfo(access).username();
+		}
+		catch (BusinessRuleException ex) {
+			throw ex;
+		}
+		catch (Exception ex) {
+			log.warn("TikTok creator info failed: {}", ex.getClass().getSimpleName());
+			throw new BusinessRuleException("TikTok creator info failed: " + ex.getMessage());
+		}
+	}
+
 	/**
 	 * Picks the TikTok privacy level from {@code creator_info/query} options:
 	 * prefers {@code configuredPrivacy} if available, else {@code SELF_ONLY} if available, else first option.
+	 * When the options list is empty, returns {@code SELF_ONLY}.
 	 */
 	public static String selectTikTokPrivacy(List<String> availableOptions, String configuredPrivacy) {
-		String preferred = configuredPrivacy != null && !configuredPrivacy.isBlank()
-				? configuredPrivacy.trim()
-				: DEFAULT_TIKTOK_PRIVACY;
 		if (availableOptions == null || availableOptions.isEmpty()) {
-			return preferred;
+			return TIKTOK_SELF_ONLY;
 		}
 		List<String> clean = new ArrayList<>();
 		for (String opt : availableOptions) {
@@ -236,15 +309,18 @@ public class ReachPublishClient {
 			}
 		}
 		if (clean.isEmpty()) {
-			return preferred;
+			return TIKTOK_SELF_ONLY;
 		}
+		String preferred = configuredPrivacy != null && !configuredPrivacy.isBlank()
+				? configuredPrivacy.trim()
+				: DEFAULT_TIKTOK_PRIVACY;
 		for (String opt : clean) {
 			if (opt.equalsIgnoreCase(preferred)) {
 				return opt;
 			}
 		}
 		for (String opt : clean) {
-			if (opt.equalsIgnoreCase(DEFAULT_TIKTOK_PRIVACY)) {
+			if (opt.equalsIgnoreCase(TIKTOK_SELF_ONLY)) {
 				return opt;
 			}
 		}
@@ -278,7 +354,7 @@ public class ReachPublishClient {
 		postInfo.put("title", truncate(caption, 300));
 		postInfo.put("privacy_level", privacyLevel != null && !privacyLevel.isBlank()
 				? privacyLevel.trim()
-				: DEFAULT_TIKTOK_PRIVACY);
+				: TIKTOK_SELF_ONLY);
 		postInfo.put("disable_duet", false);
 		postInfo.put("disable_comment", false);
 		postInfo.put("disable_stitch", false);
@@ -324,25 +400,32 @@ public class ReachPublishClient {
 		return new Tokens(access, refresh, expiresAt, openId, null, null);
 	}
 
-	private List<String> queryTikTokPrivacyOptions(String access) throws Exception {
+	private HttpResponse<String> sendTikTokInit(String access, Map<String, Object> body) throws Exception {
+		String json = objectMapper.writeValueAsString(body);
+		HttpRequest initReq = HttpRequest.newBuilder()
+				.uri(URI.create(tiktokApiBaseUrl + "/v2/post/publish/video/init/"))
+				.timeout(Duration.ofSeconds(45))
+				.header("Authorization", "Bearer " + access)
+				.header("Content-Type", "application/json; charset=UTF-8")
+				.POST(HttpRequest.BodyPublishers.ofString(json))
+				.build();
+		return http.send(initReq, HttpResponse.BodyHandlers.ofString());
+	}
+
+	private TikTokCreatorInfo queryTikTokCreatorInfo(String access) throws Exception {
 		HttpRequest req = HttpRequest.newBuilder()
-				.uri(URI.create("https://open.tiktokapis.com/v2/post/publish/creator_info/query/"))
+				.uri(URI.create(tiktokApiBaseUrl + "/v2/post/publish/creator_info/query/"))
 				.timeout(Duration.ofSeconds(30))
 				.header("Authorization", "Bearer " + access)
 				.header("Content-Type", "application/json; charset=UTF-8")
 				.POST(HttpRequest.BodyPublishers.ofString("{}"))
 				.build();
 		HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-		if (resp.statusCode() == 401 || resp.statusCode() == 403) {
-			log.warn("TikTok creator_info auth HTTP {}", resp.statusCode());
-			throw new ReachAuthException("Reconnect TikTok in Connections.");
+		JsonNode root = tryParseJson(resp.body());
+		handleTikTokHttpAndError(resp, root, "TikTok creator info query failed");
+		if (root == null) {
+			throw new BusinessRuleException("TikTok creator info query failed: invalid response.");
 		}
-		if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-			log.warn("TikTok creator_info HTTP {}", resp.statusCode());
-			throw new BusinessRuleException("TikTok creator info query failed (HTTP " + resp.statusCode() + ").");
-		}
-		JsonNode root = objectMapper.readTree(resp.body());
-		checkTikTokError(root, "TikTok creator info query failed");
 
 		JsonNode data = root.has("data") ? root.get("data") : root;
 		JsonNode optionsNode = data != null ? data.get("privacy_level_options") : null;
@@ -354,7 +437,30 @@ public class ReachPublishClient {
 				}
 			}
 		}
-		return options;
+		String username = text(data, "creator_username");
+		return new TikTokCreatorInfo(options, username);
+	}
+
+	private TikTokPublishStatus fetchTikTokPublishStatusOnce(String access, String publishId) throws Exception {
+		String body = objectMapper.writeValueAsString(Map.of("publish_id", publishId));
+		HttpRequest req = HttpRequest.newBuilder()
+				.uri(URI.create(tiktokApiBaseUrl + "/v2/post/publish/status/fetch/"))
+				.timeout(Duration.ofSeconds(15))
+				.header("Authorization", "Bearer " + access)
+				.header("Content-Type", "application/json; charset=UTF-8")
+				.POST(HttpRequest.BodyPublishers.ofString(body))
+				.build();
+		HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+		JsonNode root = tryParseJson(resp.body());
+		handleTikTokHttpAndError(resp, root, "TikTok publish status fetch failed");
+		if (root == null) {
+			throw new BusinessRuleException("TikTok publish status fetch failed: invalid response.");
+		}
+		JsonNode data = root.has("data") ? root.get("data") : root;
+		String status = text(data, "status");
+		String postId = extractTikTokPostId(data);
+		String failReason = text(data, "fail_reason");
+		return new TikTokPublishStatus(status, postId, failReason);
 	}
 
 	private void uploadTikTokChunks(String uploadUrl, byte[] bytes, long chunkSize, int totalChunkCount)
@@ -383,13 +489,13 @@ public class ReachPublishClient {
 		}
 	}
 
-	private String pollTikTokPublishStatus(String access, String publishId) {
+	private TikTokPollResult pollTikTokPublishStatus(String access, String publishId) {
 		long deadline = System.nanoTime() + TIKTOK_STATUS_POLL_TIMEOUT.toNanos();
 		while (System.nanoTime() < deadline) {
 			try {
 				String body = objectMapper.writeValueAsString(Map.of("publish_id", publishId));
 				HttpRequest req = HttpRequest.newBuilder()
-						.uri(URI.create("https://open.tiktokapis.com/v2/post/publish/status/fetch/"))
+						.uri(URI.create(tiktokApiBaseUrl + "/v2/post/publish/status/fetch/"))
 						.timeout(Duration.ofSeconds(15))
 						.header("Authorization", "Bearer " + access)
 						.header("Content-Type", "application/json; charset=UTF-8")
@@ -398,13 +504,13 @@ public class ReachPublishClient {
 				HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
 				if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
 					log.warn("TikTok publish status fetch HTTP {}", resp.statusCode());
-					return "processing";
+					return new TikTokPollResult("processing", null);
 				}
 				JsonNode root = objectMapper.readTree(resp.body());
 				JsonNode data = root.has("data") ? root.get("data") : root;
 				String status = text(data, "status");
 				if ("PUBLISH_COMPLETE".equalsIgnoreCase(status)) {
-					return "posted";
+					return new TikTokPollResult("posted", extractTikTokPostId(data));
 				}
 				if ("FAILED".equalsIgnoreCase(status)) {
 					String failReason = text(data, "fail_reason");
@@ -421,34 +527,103 @@ public class ReachPublishClient {
 			}
 			catch (InterruptedException ex) {
 				Thread.currentThread().interrupt();
-				return "processing";
+				return new TikTokPollResult("processing", null);
 			}
 			catch (Exception ex) {
 				log.warn("TikTok publish status fetch error: {}", ex.getClass().getSimpleName());
-				return "processing";
+				return new TikTokPollResult("processing", null);
 			}
 		}
-		return "processing";
+		return new TikTokPollResult("processing", null);
 	}
 
-	private void checkTikTokError(JsonNode root, String prefix) {
-		if (root == null) {
-			return;
+	private JsonNode tryParseJson(String body) {
+		if (body == null || body.isBlank()) {
+			return null;
+		}
+		try {
+			return objectMapper.readTree(body);
+		}
+		catch (Exception ignored) {
+			return null;
+		}
+	}
+
+	private static TikTokError extractTikTokError(JsonNode root) {
+		if (root == null || !root.isObject()) {
+			return null;
 		}
 		JsonNode errorNode = root.get("error");
 		if (errorNode == null || errorNode.isNull()) {
-			return;
+			return null;
 		}
 		String code = errorNode.isObject() ? text(errorNode, "code") : text(root, "error");
 		if (code == null || "ok".equalsIgnoreCase(code)) {
-			return;
-		}
-		if (TIKTOK_AUTH_ERROR_CODES.contains(code.toLowerCase(Locale.ROOT))) {
-			throw new ReachAuthException("Reconnect TikTok in Connections.");
+			return null;
 		}
 		String message = errorNode.isObject() ? text(errorNode, "message") : null;
-		String detail = message != null ? message : code;
-		throw new BusinessRuleException(prefix + ": " + detail);
+		return new TikTokError(code, message);
+	}
+
+	private void handleTikTokHttpAndError(HttpResponse<String> resp, JsonNode root, String prefix) {
+		TikTokError err = extractTikTokError(root);
+		if (err != null) {
+			if (TIKTOK_AUTH_ERROR_CODES.contains(err.code().toLowerCase(Locale.ROOT))) {
+				log.warn("{} auth error code={} HTTP {}", prefix, err.code(), resp.statusCode());
+				throw new ReachAuthException("Reconnect TikTok in Connections.");
+			}
+			log.warn("{} error code={} HTTP {}", prefix, err.code(), resp.statusCode());
+			if (err.message() != null && !err.message().equalsIgnoreCase(err.code())) {
+				throw new BusinessRuleException(prefix + " (" + err.code() + "): " + err.message());
+			}
+			throw new BusinessRuleException(prefix + " (" + err.code() + ").");
+		}
+		if (resp.statusCode() == 401 || resp.statusCode() == 403) {
+			log.warn("{} auth HTTP {}", prefix, resp.statusCode());
+			throw new ReachAuthException("Reconnect TikTok in Connections.");
+		}
+		if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+			log.warn("{} HTTP {}", prefix, resp.statusCode());
+			throw new BusinessRuleException(prefix + " (HTTP " + resp.statusCode() + ").");
+		}
+	}
+
+	static String extractTikTokPostId(JsonNode data) {
+		if (data == null || data.isNull()) {
+			return null;
+		}
+		String id = extractIdNode(data.get("publicaly_available_post_id"));
+		if (id != null) {
+			return id;
+		}
+		return extractIdNode(data.get("publicly_available_post_id"));
+	}
+
+	private static String extractIdNode(JsonNode node) {
+		if (node == null || node.isNull()) {
+			return null;
+		}
+		if (node.isArray()) {
+			for (JsonNode item : node) {
+				String value = scalarIdText(item);
+				if (value != null) {
+					return value;
+				}
+			}
+			return null;
+		}
+		return scalarIdText(node);
+	}
+
+	private static String scalarIdText(JsonNode node) {
+		if (node == null || node.isNull() || node.isContainerNode()) {
+			return null;
+		}
+		if (node.isIntegralNumber() || node.isTextual()) {
+			String value = node.asText("").trim();
+			return value.isEmpty() ? null : value;
+		}
+		return null;
 	}
 
 	public String publishInstagram(Tokens tokens, String caption, String videoUrl) {
@@ -596,7 +771,7 @@ public class ReachPublishClient {
 					properties.getTiktokClientSecret(),
 					tokens.refreshToken());
 			HttpRequest req = HttpRequest.newBuilder()
-					.uri(URI.create("https://open.tiktokapis.com/v2/oauth/token/"))
+					.uri(URI.create(tiktokApiBaseUrl + "/v2/oauth/token/"))
 					.timeout(Duration.ofSeconds(30))
 					.header("Content-Type", "application/x-www-form-urlencoded")
 					.header("Accept", "application/json")

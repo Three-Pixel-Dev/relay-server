@@ -34,8 +34,8 @@ public class ReachProperties {
 	/** Default YouTube Shorts privacy status (public | unlisted | private). */
 	private String youtubePrivacy = "public";
 
-	/** Preferred TikTok privacy level (e.g. SELF_ONLY | PUBLIC_TO_EVERYONE | MUTUAL_FOLLOW_FRIENDS). */
-	private String tiktokPrivacy = "SELF_ONLY";
+	/** Preferred TikTok privacy level (e.g. PUBLIC_TO_EVERYONE | SELF_ONLY | MUTUAL_FOLLOW_FRIENDS). */
+	private String tiktokPrivacy = "PUBLIC_TO_EVERYONE";
 
 	public boolean youtubeConfigured() {
 		return StringUtils.hasText(youtubeClientId) && StringUtils.hasText(youtubeClientSecret)

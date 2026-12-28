@@ -360,8 +360,12 @@ public record RelayProductResponse(
 			String platform,
 			String status,
 			String url,
-			String error
+			String error,
+			String privacy
 	) {
+		public PromoPostDto(String platform, String status, String url, String error) {
+			this(platform, status, url, error, null);
+		}
 	}
 
 	public record PromoReachDto(

@@ -564,7 +564,7 @@ class PromoteMediaAndWorkersTest {
 				7L, "tiktok", RelayServiceStatus.CONNECTED)).thenReturn(Optional.of(ttConn));
 		when(tokenStore.require(ttConn)).thenReturn(mock(Tokens.class));
 		when(publishClient.publishTikTokWithStatus(any(), anyString(), anyString(), any()))
-				.thenReturn(new ReachPublishResult("tt_ok", "posted", "PUBLIC_TO_EVERYONE"));
+				.thenReturn(new ReachPublishResult("tt_ok", "posted", "PUBLIC_TO_EVERYONE", "7456789012345678901", "creator.one"));
 
 		worker.postAsset(120L);
 
@@ -577,6 +577,11 @@ class PromoteMediaAndWorkersTest {
 		assertEquals("posted", parsed.get("youtube").status());
 		assertEquals("yt_legacy_id", parsed.get("youtube").id());
 		assertEquals("posted", parsed.get("tiktok").status());
+		assertEquals("7456789012345678901", parsed.get("tiktok").postId());
+		assertEquals("creator.one", parsed.get("tiktok").username());
+		assertFalse(PromoteScheduleWorker.isAuthError(
+				new com.expnai.relay.common.exception.BusinessRuleException(
+						"TikTok publish init failed (spam_risk_too_many_posts): Daily limit reached")));
 	}
 
 	@Test

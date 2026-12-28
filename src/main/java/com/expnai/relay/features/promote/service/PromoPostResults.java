@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,6 +30,9 @@ public final class PromoPostResults {
 	public static final String STATUS_RECONNECT = "reconnect";
 	public static final String STATUS_CANCELLED = "cancelled";
 
+	private static final Pattern TIKTOK_USERNAME_PATTERN = Pattern.compile("^[A-Za-z0-9._]+$");
+	private static final Pattern TIKTOK_POST_ID_PATTERN = Pattern.compile("^\\d+$");
+
 	private PromoPostResults() {
 	}
 
@@ -37,34 +41,48 @@ public final class PromoPostResults {
 			String id,
 			String error,
 			int attempts,
-			String privacy
+			String privacy,
+			String postId,
+			String username
 	) {
+		public PlatformPostResult(String status, String id, String error, int attempts, String privacy) {
+			this(status, id, error, attempts, privacy, null, null);
+		}
+
 		public static PlatformPostResult scheduled() {
-			return new PlatformPostResult(STATUS_SCHEDULED, null, null, 0, null);
+			return new PlatformPostResult(STATUS_SCHEDULED, null, null, 0, null, null, null);
 		}
 
 		public static PlatformPostResult posted(String id) {
-			return new PlatformPostResult(STATUS_POSTED, id, null, 0, null);
+			return new PlatformPostResult(STATUS_POSTED, id, null, 0, null, null, null);
 		}
 
 		public static PlatformPostResult posted(String id, String privacy) {
-			return new PlatformPostResult(STATUS_POSTED, id, null, 0, privacy);
+			return new PlatformPostResult(STATUS_POSTED, id, null, 0, privacy, null, null);
+		}
+
+		public static PlatformPostResult posted(String id, String privacy, String postId, String username) {
+			return new PlatformPostResult(STATUS_POSTED, id, null, 0, privacy, postId, username);
 		}
 
 		public static PlatformPostResult processing(String id, String privacy) {
-			return new PlatformPostResult(STATUS_PROCESSING, id, null, 0, privacy);
+			return new PlatformPostResult(STATUS_PROCESSING, id, null, 0, privacy, null, null);
+		}
+
+		public static PlatformPostResult processing(String id, String privacy, String username) {
+			return new PlatformPostResult(STATUS_PROCESSING, id, null, 0, privacy, null, username);
 		}
 
 		public static PlatformPostResult failed(String error, int attempts) {
-			return new PlatformPostResult(STATUS_FAILED, null, error, attempts, null);
+			return new PlatformPostResult(STATUS_FAILED, null, error, attempts, null, null, null);
 		}
 
 		public static PlatformPostResult reconnect(String error, int attempts) {
-			return new PlatformPostResult(STATUS_RECONNECT, null, error, attempts, null);
+			return new PlatformPostResult(STATUS_RECONNECT, null, error, attempts, null, null, null);
 		}
 
 		public static PlatformPostResult cancelled() {
-			return new PlatformPostResult(STATUS_CANCELLED, null, null, 0, null);
+			return new PlatformPostResult(STATUS_CANCELLED, null, null, 0, null, null, null);
 		}
 
 		public boolean isSuccess() {
@@ -176,7 +194,9 @@ public final class PromoPostResults {
 			String error = text(value, "error");
 			int attempts = value.path("attempts").asInt(0);
 			String privacy = text(value, "privacy");
-			return new PlatformPostResult(normalizedStatus, id, error, attempts, privacy);
+			String postId = text(value, "postId");
+			String username = text(value, "username");
+			return new PlatformPostResult(normalizedStatus, id, error, attempts, privacy, postId, username);
 		}
 		return null;
 	}
@@ -206,6 +226,12 @@ public final class PromoPostResults {
 			if (r.privacy() != null && !r.privacy().isBlank()) {
 				obj.put("privacy", r.privacy());
 			}
+			if (r.postId() != null && !r.postId().isBlank()) {
+				obj.put("postId", r.postId());
+			}
+			if (r.username() != null && !r.username().isBlank()) {
+				obj.put("username", r.username());
+			}
 			serialized.put(entry.getKey(), obj);
 		}
 		try {
@@ -221,6 +247,21 @@ public final class PromoPostResults {
 			return null;
 		}
 		return "https://youtube.com/shorts/" + id.trim();
+	}
+
+	public static String tiktokVideoUrl(String username, String postId) {
+		if (username == null || postId == null) {
+			return null;
+		}
+		String u = username.trim();
+		String p = postId.trim();
+		if (u.isEmpty() || p.isEmpty()) {
+			return null;
+		}
+		if (!TIKTOK_USERNAME_PATTERN.matcher(u).matches() || !TIKTOK_POST_ID_PATTERN.matcher(p).matches()) {
+			return null;
+		}
+		return "https://www.tiktok.com/@" + u + "/video/" + p;
 	}
 
 	public static String platformDisplayName(String platform) {

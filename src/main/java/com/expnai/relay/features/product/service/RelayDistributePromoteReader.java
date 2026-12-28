@@ -370,19 +370,23 @@ public class RelayDistributePromoteReader {
 			PlatformPostResult r = results.get(p);
 			if (r == null) {
 				if (asset.getStatus() == RelayPromoAssetStatus.SCHEDULED) {
-					posts.add(new PromoPostDto(p, PromoPostResults.STATUS_SCHEDULED, null, null));
+					posts.add(new PromoPostDto(p, PromoPostResults.STATUS_SCHEDULED, null, null, null));
 				}
 			}
 			else {
 				String postStatus = r.status();
-				String postUrl = ("youtube".equals(p) && PromoPostResults.STATUS_POSTED.equals(postStatus))
-						? PromoPostResults.youtubeShortsUrl(r.id())
-						: null;
+				String postUrl = null;
+				if ("youtube".equals(p) && PromoPostResults.STATUS_POSTED.equals(postStatus)) {
+					postUrl = PromoPostResults.youtubeShortsUrl(r.id());
+				}
+				else if ("tiktok".equals(p) && PromoPostResults.STATUS_POSTED.equals(postStatus)) {
+					postUrl = PromoPostResults.tiktokVideoUrl(r.username(), r.postId());
+				}
 				String postError = (PromoPostResults.STATUS_FAILED.equals(postStatus)
 						|| PromoPostResults.STATUS_RECONNECT.equals(postStatus))
 								? r.error()
 								: null;
-				posts.add(new PromoPostDto(p, postStatus, postUrl, postError));
+				posts.add(new PromoPostDto(p, postStatus, postUrl, postError, r.privacy()));
 			}
 		}
 

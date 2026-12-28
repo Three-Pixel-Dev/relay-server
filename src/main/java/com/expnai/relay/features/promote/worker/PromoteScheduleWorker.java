@@ -276,9 +276,11 @@ public class PromoteScheduleWorker {
 								? PromoPostResults.STATUS_PROCESSING
 								: PromoPostResults.STATUS_POSTED;
 						String privacy = res != null ? res.privacyLevel() : null;
+						String postId = res != null ? res.postId() : null;
+						String username = res != null ? res.username() : null;
 						PlatformPostResult entry = PromoPostResults.STATUS_PROCESSING.equals(status)
-								? PlatformPostResult.processing(finalId, privacy)
-								: PlatformPostResult.posted(finalId, privacy);
+								? PlatformPostResult.processing(finalId, privacy, username)
+								: PlatformPostResult.posted(finalId, privacy, postId, username);
 						results.put("tiktok", entry);
 						saveThread(product, tiktokSuccessThreadMessage(shortNumber, status, privacy));
 						log.info("Posted promo asset {} to tiktok as {} (status={})", assetId, finalId, status);

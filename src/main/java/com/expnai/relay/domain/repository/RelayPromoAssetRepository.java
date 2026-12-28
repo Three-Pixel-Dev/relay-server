@@ -52,4 +52,16 @@ public interface RelayPromoAssetRepository extends BaseRepository<RelayPromoAsse
 	List<RelayPromoAsset> findDueScheduledPosts(
 			@Param("status") RelayPromoAssetStatus status,
 			@Param("now") Instant now);
+
+	@Query("""
+			select a from RelayPromoAsset a
+			where a.assetType = :type
+			  and a.postedAt is not null
+			  and a.postedAt >= :since
+			  and a.postResultsJson is not null
+			order by a.postedAt desc, a.id desc
+			""")
+	List<RelayPromoAsset> findRecentlyPostedVideos(
+			@Param("type") RelayPromoAssetType type,
+			@Param("since") Instant since);
 }

@@ -22,6 +22,7 @@ import com.expnai.relay.features.promote.music.MusicFetchJob;
 import com.expnai.relay.features.promote.render.runtime.LocalCinematicRenderer;
 import com.expnai.relay.features.promote.worker.PromoteRecoveryService;
 import com.expnai.relay.features.promote.worker.PromoteScheduleWorker;
+import com.expnai.relay.features.promote.worker.TikTokPostLinkService;
 
 /** Every background job and its default time. */
 @Configuration
@@ -102,6 +103,12 @@ public class ScheduledJobsConfig {
 	ScheduledJob scheduledShortsJob(PromoteScheduleWorker shorts) {
 		return new ScheduledJob("scheduled-shorts", "Post due promo Shorts", MEDIA,
 				"0 * * * * ?", shorts::tick);
+	}
+
+	@Bean
+	ScheduledJob tiktokPostLinkJob(TikTokPostLinkService tiktokLinks) {
+		return new ScheduledJob("tiktok-post-links", "Check TikTok post status and public links", MEDIA,
+				"0 0/5 * * * ?", tiktokLinks::checkPending);
 	}
 
 	@Bean
