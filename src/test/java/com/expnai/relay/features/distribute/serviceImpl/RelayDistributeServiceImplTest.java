@@ -335,5 +335,68 @@ class RelayDistributeServiceImplTest {
 		assertEquals("Product not found", ex.getMessage());
 	}
 
+	@Test
+	void paidCanBeReapprovedAfterFailureOrPausePendingButNotWhileActiveOrStarting() {
+		RelayChannel paid = on(12L, "paid");
+		paid.setWeekNumber(1);
+		paid.setSettingsJson("{\"campaignId\":\"c-1\",\"campaignStatus\":\"FAILED\"}");
+		when(channels.findByProductIdAndEnabledTrueOrderByIdAsc(5L)).thenReturn(List.of(paid));
+		RelayBatch recent = new RelayBatch();
+		recent.setApprovedAt(java.time.Instant.now().minus(java.time.Duration.ofMinutes(5)));
+		when(batches.findFirstByChannelIdOrderByApprovedAtDesc(12L)).thenReturn(Optional.of(recent));
+
+		// FAILED is approvable immediately (ignores 7-day window) and sets startingAt
+		service.approveWeek(5L, List.of("paid"));
+		assertTrue(paid.getSettingsJson().contains("\"startingAt\""));
+		assertFalse(paid.getSettingsJson().contains("\"nextApproveAt\""));
+
+		// Recent startingAt blocks a second quick approval
+		assertThrows(BusinessRuleException.class, () -> service.approveWeek(5L, List.of("paid")));
+
+		// ACTIVE without pausePending blocks approval
+		paid.setSettingsJson("{\"campaignId\":\"c-1\",\"campaignStatus\":\"ACTIVE\"}");
+		assertThrows(BusinessRuleException.class, () -> service.approveWeek(5L, List.of("paid")));
+
+		// ACTIVE WITH pausePending IS approvable (A6)
+		paid.setSettingsJson("{\"campaignId\":\"c-1\",\"campaignStatus\":\"ACTIVE\",\"pausePending\":true}");
+		service.approveWeek(5L, List.of("paid"));
+
+		// hardStopped blocks approval
+		paid.setSettingsJson("{\"campaignId\":\"c-1\",\"hardStopped\":true}");
+		assertThrows(BusinessRuleException.class, () -> service.approveWeek(5L, List.of("paid")));
+	}
+
+	@Test
+	void weekPlanReturnsNullNextApproveAtForPaidEvenAfterRecentApproval() {
+		RelayChannel paid = on(12L, "paid");
+		when(products.findByIdAndUserId(5L, 7L)).thenReturn(Optional.of(product));
+		when(channels.findByProductIdAndEnabledTrueOrderByIdAsc(5L)).thenReturn(List.of(paid));
+		RelayBatch recent = new RelayBatch();
+		recent.setApprovedAt(java.time.Instant.now().minus(java.time.Duration.ofHours(1)));
+		when(batches.findFirstByChannelIdOrderByApprovedAtDesc(12L)).thenReturn(Optional.of(recent));
+		var weekPlanService = (com.expnai.relay.features.distribute.growth.WeekPlanService)
+				org.springframework.test.util.ReflectionTestUtils.getField(service, "weekPlanService");
+
+		service.weekPlan(5L);
+
+		verify(weekPlanService).plan(eq(paid), eq(null));
+	}
+
+	@Test
+	void turnOffSetsPausePendingOnlyWhenCampaignMayBeRunning() {
+		RelayChannel failed = on(12L, "paid");
+		failed.setSettingsJson("{\"campaignId\":\"c-1\",\"campaignStatus\":\"FAILED\"}");
+		when(channels.findByProductIdAndChannelTypeIgnoreCase(5L, "paid")).thenReturn(Optional.of(failed));
+
+		service.turnOff(5L, "paid");
+		assertFalse(failed.getSettingsJson().contains("\"pausePending\":true"));
+
+		RelayChannel active = on(13L, "paid");
+		active.setSettingsJson("{\"campaignId\":\"c-1\",\"campaignStatus\":\"ACTIVE\"}");
+		when(channels.findByProductIdAndChannelTypeIgnoreCase(5L, "paid")).thenReturn(Optional.of(active));
+
+		service.turnOff(5L, "paid");
+		assertTrue(active.getSettingsJson().contains("\"pausePending\":true"));
+	}
 
 }

@@ -59,6 +59,7 @@ import com.expnai.relay.domain.enums.RelayThreadWho;
 import com.expnai.relay.domain.repository.RelayAiUsageEventRepository;
 import com.expnai.relay.domain.repository.RelayAuditEventRepository;
 import com.expnai.relay.domain.repository.RelayBrandRepository;
+import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayCitationRepository;
 import com.expnai.relay.domain.repository.RelayPassageRepository;
 import com.expnai.relay.domain.repository.RelayPocketRepository;
@@ -74,6 +75,8 @@ import com.expnai.relay.features.ai.BrandingLlmService;
 import com.expnai.relay.features.ai.ListingLlmService;
 import com.expnai.relay.features.ai.RelayAiCredentialService;
 import com.expnai.relay.features.auth.security.RelayUserPrincipal;
+import com.expnai.relay.features.distribute.remote.DistributeRemoteStopService;
+import com.expnai.relay.features.distribute.remote.DistributeRemoteStopService.PauseOutcome;
 import com.expnai.relay.features.product.dto.request.RelayAddSectionRequest;
 import com.expnai.relay.features.product.dto.request.RelayAddSourcesRequest;
 import com.expnai.relay.features.product.dto.request.RelayCreateProductRequest;
@@ -150,6 +153,8 @@ public class RelayProductServiceImpl implements RelayProductService {
 	private final ReadyExportWorker readyExportWorker;
 	private final ProductSseHub productSseHub;
 	private final ObjectMapper objectMapper;
+	private final RelayChannelRepository channelRepository;
+	private final DistributeRemoteStopService remoteStopService;
 
 	@Override
 	@Transactional(readOnly = true)
@@ -311,7 +316,24 @@ public class RelayProductServiceImpl implements RelayProductService {
 	@Override
 	@Transactional
 	public ApiResponse<Void> deleteProduct(Long productId) {
-		RelayProduct product = requireOwnedProduct(productId);
+		RelayProduct product = requireOwnedProductForUpdate(productId);
+		channelRepository.findByProductIdAndChannelTypeIgnoreCase(productId, "paid")
+				.ifPresent(channel -> {
+					channel.setEnabled(false);
+					PauseOutcome outcome = remoteStopService.pausePaidCampaign(channel);
+					channelRepository.save(channel);
+					if (outcome == PauseOutcome.NOT_RUNNING) {
+						return;
+					}
+					if (outcome == PauseOutcome.NO_CONNECTION || outcome == PauseOutcome.TOKEN_INVALID) {
+						throw new BusinessRuleException(
+								"Reconnect Pinterest, then delete again, so we can stop the ad.");
+					}
+					if (outcome == PauseOutcome.FAILED) {
+						throw new BusinessRuleException(
+								"Could not pause the paid ad. Pause it in Pinterest Ads, then delete again.");
+					}
+				});
 		product.setChosenPocket(null);
 		productRepository.saveAndFlush(product);
 		aiUsageEventRepository.deleteHardByProductId(productId);

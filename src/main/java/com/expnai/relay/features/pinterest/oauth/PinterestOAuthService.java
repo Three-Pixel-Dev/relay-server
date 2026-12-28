@@ -69,7 +69,7 @@ public class PinterestOAuthService {
 			String body = "grant_type=authorization_code"
 					+ "&code=" + enc(code)
 					+ "&redirect_uri=" + enc(properties.getOauthRedirectUri());
-			return postToken(body);
+			return postToken(body, false);
 		}
 		catch (BusinessRuleException ex) {
 			throw ex;
@@ -85,18 +85,18 @@ public class PinterestOAuthService {
 		try {
 			String body = "grant_type=refresh_token"
 					+ "&refresh_token=" + enc(refreshToken);
-			return postToken(body);
+			return postToken(body, true);
 		}
 		catch (BusinessRuleException ex) {
 			throw ex;
 		}
 		catch (Exception ex) {
 			log.warn("Pinterest OAuth refresh failed: {}", ex.getMessage());
-			throw new BusinessRuleException("Pinterest authorization expired. Reconnect in Connections.");
+			throw new BusinessRuleException("Could not reach Pinterest right now. Try again in a moment.");
 		}
 	}
 
-	private TokenBundle postToken(String formBody) throws Exception {
+	private TokenBundle postToken(String formBody, boolean isRefresh) throws Exception {
 		String basic = Base64.getEncoder().encodeToString(
 				(properties.getOauthClientId() + ":" + properties.getOauthClientSecret())
 						.getBytes(StandardCharsets.UTF_8));
@@ -110,8 +110,16 @@ public class PinterestOAuthService {
 				.build();
 		HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
 		if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-			log.warn("Pinterest token HTTP {}: {}", resp.statusCode(), truncate(resp.body()));
-			throw new BusinessRuleException("Pinterest authorization failed. Please try connecting again.");
+			if (!isRefresh) {
+				log.warn("Pinterest token HTTP {}: {}", resp.statusCode(), truncate(resp.body()));
+				throw new BusinessRuleException("Pinterest authorization failed. Please try connecting again.");
+			}
+			if (resp.statusCode() == 400 || resp.statusCode() == 401 || resp.statusCode() == 403) {
+				log.warn("Pinterest token refresh rejected HTTP {}: {}", resp.statusCode(), truncate(resp.body()));
+				throw new BusinessRuleException("Pinterest authorization expired. Reconnect in Connections.");
+			}
+			log.warn("Pinterest token refresh HTTP {}: {}", resp.statusCode(), truncate(resp.body()));
+			throw new BusinessRuleException("Could not reach Pinterest right now. Try again in a moment.");
 		}
 		JsonNode root = objectMapper.readTree(resp.body());
 		String access = text(root, "access_token");

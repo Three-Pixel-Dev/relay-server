@@ -200,7 +200,7 @@ public class RelayDistributePromoteReader {
 					titleWinner,
 					titleANums,
 					titleBNums,
-					upcoming(settings.get("nextApproveAt")),
+					"paid".equals(key) ? null : upcoming(settings.get("nextApproveAt")),
 					numbers != null && channel.isEnabled() ? numbers.numbers(channel, settings) : null,
 					channel.isEnabled() ? ChannelNumbersService.extras(settings) : null));
 		}

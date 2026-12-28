@@ -5,9 +5,11 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -54,6 +56,7 @@ import com.expnai.relay.features.distribute.service.RelayDistributeService;
 import com.expnai.relay.features.distribute.remote.DistributeRemoteStopService;
 import com.expnai.relay.features.distribute.growth.DistributeJobService;
 import com.expnai.relay.features.distribute.growth.LeadSequenceService;
+import com.expnai.relay.features.distribute.growth.PaidAdsService;
 import com.expnai.relay.features.distribute.growth.WeekPlanService;
 import com.expnai.relay.features.distribute.setup.DistributeChannelSetupStub;
 import com.expnai.relay.features.distribute.seo.SeoTitleAbTestService;
@@ -62,6 +65,7 @@ import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.service.RelayProductService;
 import com.expnai.relay.features.promote.worker.PromotePinWorker;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
@@ -191,6 +195,9 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		if (settings != null && settings.contains("\"setting\"")) {
 			channel.setSettingsJson(settings.replace("\"setting\":true", "\"setting\":false"));
 		}
+		if ("paid".equalsIgnoreCase(def.id())) {
+			channel.setSettingsJson(markPaused(channel.getSettingsJson()));
+		}
 		channelRepository.save(channel);
 		if ("seo".equalsIgnoreCase(def.id())) {
 			seoTitleAbTestService.restoreIfRunning(channel);
@@ -226,6 +233,9 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 
 	/** When the channel can be approved again; null when it can be approved now. */
 	private Instant nextApproval(RelayChannel channel, Instant now) {
+		if ("paid".equalsIgnoreCase(channel.getChannelType())) {
+			return null;
+		}
 		return batchRepository.findFirstByChannelIdOrderByApprovedAtDesc(channel.getId())
 				.map(RelayBatch::getApprovedAt)
 				.map(last -> last.plus(approvalPeriod))
@@ -266,6 +276,12 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		List<RelayChannel> due = new ArrayList<>();
 		Instant nextAt = null;
 		for (RelayChannel channel : chosen(enabled, channelIds)) {
+			if ("paid".equalsIgnoreCase(channel.getChannelType())) {
+				if (paidCanApprove(channel, now)) {
+					due.add(channel);
+				}
+				continue;
+			}
 			Instant free = nextApproval(channel, now);
 			if (free == null) {
 				due.add(channel);
@@ -275,8 +291,11 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 			}
 		}
 		if (due.isEmpty()) {
-			throw new BusinessRuleException("This week is already approved. You can approve again on "
-					+ APPROVAL_DATE.format(nextAt) + " (UTC).");
+			if (nextAt != null) {
+				throw new BusinessRuleException("This week is already approved. You can approve again on "
+						+ APPROVAL_DATE.format(nextAt) + " (UTC).");
+			}
+			throw new BusinessRuleException("The paid ad is already running or starting. Approve again once it stops.");
 		}
 
 		RelayUser user = requireCurrentUser();
@@ -287,8 +306,14 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		List<Long> batchIds = new ArrayList<>();
 		for (RelayChannel channel : due) {
 			int nextWeek = (channel.getWeekNumber() != null ? channel.getWeekNumber() : 0) + 1;
+			boolean paid = "paid".equalsIgnoreCase(channel.getChannelType());
+			if (paid) {
+				channel.setSettingsJson(markStarting(channel.getSettingsJson(), now));
+			}
+			else {
+				channel.setSettingsJson(withNextApproval(channel.getSettingsJson(), now.plus(approvalPeriod)));
+			}
 			channel.setWeekNumber(nextWeek);
-			channel.setSettingsJson(withNextApproval(channel.getSettingsJson(), now.plus(approvalPeriod)));
 			if ("affiliates".equalsIgnoreCase(channel.getChannelType()) && creatorSearch != null) {
 				// The worker starts the search; marking it here lets the card say so at once.
 				creatorSearch.start(channel);
@@ -328,8 +353,8 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 			ObjectNode settings = next == null || next.isBlank()
 					? objectMapper.createObjectNode()
 					: (ObjectNode) objectMapper.readTree(next);
-			for (String key : List.of("adAccountId", "campaignId", "adGroupId", "adId", "adPinId",
-					"activatedAt", "spentMicros", "hardStopped")) {
+			for (String key : List.of("adAccountId", "adAccountName", "campaignId", "adGroupId", "adId", "adPinId",
+					"activatedAt", "pausedAt", "spentMicros", "hardStopped", "campaignStatus", "pausePending", "adReview")) {
 				if (old.hasNonNull(key)) {
 					settings.set(key, old.get(key));
 				}
@@ -342,6 +367,60 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 		catch (Exception ex) {
 			// Losing the history could start a second $50 test.
 			throw new BusinessRuleException("Could not read the earlier paid test. Contact support.");
+		}
+	}
+
+	/** Paid can be approved again at once when not running, not finished and not starting. */
+	private boolean paidCanApprove(RelayChannel channel, Instant now) {
+		try {
+			Map<String, Object> settings = channel.getSettingsJson() == null || channel.getSettingsJson().isBlank()
+					? Map.of()
+					: objectMapper.readValue(channel.getSettingsJson(), new TypeReference<>() {
+					});
+			if (Boolean.TRUE.equals(settings.get("hardStopped"))) {
+				return false;
+			}
+			if (PaidAdsService.isStartingRecently(settings.get("startingAt"), now)) {
+				return false;
+			}
+			if (PaidAdsService.mayBeRunning(settings) && !Boolean.TRUE.equals(settings.get("pausePending"))) {
+				return false;
+			}
+			return true;
+		}
+		catch (Exception ex) {
+			return false;
+		}
+	}
+
+	private String markPaused(String settingsJson) {
+		try {
+			Map<String, Object> settings = settingsJson == null || settingsJson.isBlank()
+					? new LinkedHashMap<>()
+					: objectMapper.readValue(settingsJson, new TypeReference<>() {
+					});
+			if (PaidAdsService.mayBeRunning(settings)) {
+				settings.put("pausePending", true);
+				return objectMapper.writeValueAsString(settings);
+			}
+			return settingsJson;
+		}
+		catch (Exception ex) {
+			return settingsJson;
+		}
+	}
+
+	private String markStarting(String settingsJson, Instant now) {
+		try {
+			ObjectNode settings = settingsJson == null || settingsJson.isBlank()
+					? objectMapper.createObjectNode()
+					: (ObjectNode) objectMapper.readTree(settingsJson);
+			settings.put("startingAt", now.toString());
+			settings.remove("nextApproveAt");
+			return objectMapper.writeValueAsString(settings);
+		}
+		catch (Exception ex) {
+			return settingsJson;
 		}
 	}
 

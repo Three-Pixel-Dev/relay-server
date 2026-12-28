@@ -126,14 +126,30 @@ public class WeekPlanService {
 		if (Boolean.TRUE.equals(settings.get("hardStopped"))) {
 			return Work.none("The $" + dollars(capMicros) + " test is finished. It will not spend again.");
 		}
-		if ("ACTIVE".equals(settings.get("campaignStatus"))) {
+		String status = String.valueOf(settings.getOrDefault("campaignStatus", ""));
+		boolean pausePending = Boolean.TRUE.equals(settings.get("pausePending"));
+		if ("ACTIVE".equals(status) && !pausePending) {
 			return Work.none("The ad is already running and stops at $" + dollars(capMicros) + ".");
+		}
+		if ("STARTING".equals(status) && !pausePending) {
+			return Work.none("The ad is starting and stops at $" + dollars(capMicros) + ".");
 		}
 		long spent = settings.get("spentMicros") instanceof Number n ? n.longValue() : 0;
 		int left = dollars(Math.max(0, capMicros - spent));
-		return new Work(true, "Up to $" + left, "Runs a Pinterest ad at $"
-				+ dollars(pinterestProperties.getPaidDailyBudgetMicros())
-				+ " a day until the limit. Pinterest bills your ad account.", 0, 0, left);
+		String detail = "$" + dollars(pinterestProperties.getPaidDailyBudgetMicros())
+				+ " a day to adults 18+ in the United States until the limit. Pinterest bills your ad account.";
+		if ("FAILED".equals(status)) {
+			return new Work(true, "Up to $" + left,
+					"The last start did not finish. Approve again to try once more. " + detail, 0, 0, left);
+		}
+		if ("REJECTED".equals(status)) {
+			return new Work(true, "Up to $" + left,
+					"Pinterest rejected the ad. Approve again to make a new ad. " + detail, 0, 0, left);
+		}
+		if ("PAUSED".equals(status)) {
+			return new Work(true, "Up to $" + left, "The ad is paused. Approve again to run it. " + detail, 0, 0, left);
+		}
+		return new Work(true, "Up to $" + left, detail, 0, 0, left);
 	}
 
 	record Work(boolean isNew, String amount, String detail, int pins, long emails, int spendUsd) {

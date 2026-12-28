@@ -18,6 +18,7 @@ import com.expnai.relay.domain.enums.RelayServiceStatus;
 import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.features.beehiiv.BeehiivClient;
 import com.expnai.relay.features.distribute.growth.AffiliateService;
+import com.expnai.relay.features.distribute.growth.PaidAdsService;
 import com.expnai.relay.features.pinterest.PinterestApiClient;
 import com.expnai.relay.features.pinterest.PinterestTokenService;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -103,29 +104,91 @@ public class DistributeRemoteStopService {
 		channel.setSettingsJson(writeJson(settings));
 	}
 
-	private void pauseCampaign(RelayChannel channel) {
+	public enum PauseOutcome {
+		NOT_RUNNING,
+		PAUSED,
+		NO_CONNECTION,
+		TOKEN_INVALID,
+		FAILED
+	}
+
+	/** Pauses a paid campaign if it may be running, reporting why a pause could not be confirmed. */
+	public PauseOutcome pausePaidCampaign(RelayChannel channel) {
 		Map<String, Object> settings = readMap(channel.getSettingsJson());
+		if (!PaidAdsService.mayBeRunning(settings)) {
+			return PauseOutcome.NOT_RUNNING;
+		}
 		Object campaignId = settings.get("campaignId");
 		Object adAccountId = settings.get("adAccountId");
 		if (campaignId == null || adAccountId == null) {
-			return;
+			return PauseOutcome.NOT_RUNNING;
+		}
+		RelayServiceConnection conn = connection(channel, "pinterest");
+		if (conn == null) {
+			settings.put("pausePending", true);
+			settings.put("note", "Could not pause the ad. Pause it in Pinterest Ads now.");
+			channel.setSettingsJson(writeJson(settings));
+			return PauseOutcome.NO_CONNECTION;
+		}
+		String access;
+		try {
+			access = pinterestTokenService.requireAccessToken(conn);
+		}
+		catch (Exception ex) {
+			log.warn("Could not get Pinterest token to pause channelId={}: {}", channel.getId(), ex.getMessage());
+			settings.put("pausePending", true);
+			settings.put("note", "Could not pause the ad. Pause it in Pinterest Ads now.");
+			channel.setSettingsJson(writeJson(settings));
+			return isTokenRejected(ex) ? PauseOutcome.TOKEN_INVALID : PauseOutcome.FAILED;
 		}
 		try {
-			RelayServiceConnection conn = connection(channel, "pinterest");
-			if (conn == null) {
-				throw new IllegalStateException("Pinterest is not connected");
-			}
 			pinterestApiClient.pauseCampaign(
-					pinterestTokenService.requireAccessToken(conn),
+					access,
 					String.valueOf(adAccountId),
 					String.valueOf(campaignId));
 			settings.put("campaignStatus", "PAUSED");
+			settings.put("pausePending", false);
+			settings.put("pausedAt", Instant.now().toString());
+			channel.setSettingsJson(writeJson(settings));
+			return PauseOutcome.PAUSED;
 		}
 		catch (Exception ex) {
 			log.warn("Could not pause campaign channelId={}: {}", channel.getId(), ex.getMessage());
-			settings.put("note", "Could not pause the ad campaign. Pause it in Pinterest Ads now.");
+			settings.put("pausePending", true);
+			settings.put("note", "Could not pause the ad. Pause it in Pinterest Ads now.");
+			channel.setSettingsJson(writeJson(settings));
+			return isTokenRejected(ex) ? PauseOutcome.TOKEN_INVALID : PauseOutcome.FAILED;
 		}
+	}
+
+	/** Marks a paid channel whose campaign could not be paused before Pinterest was disconnected. */
+	public void markDisconnectedWithoutPause(RelayChannel channel) {
+		Map<String, Object> settings = readMap(channel.getSettingsJson());
+		settings.put("pausePending", true);
+		settings.put("note", "Pinterest was disconnected before the ad could be paused. Pause it in Pinterest Ads.");
 		channel.setSettingsJson(writeJson(settings));
+	}
+
+	/** Pauses a paid campaign; returns false when Pinterest did not confirm the pause. */
+	public boolean pausePaid(RelayChannel channel) {
+		PauseOutcome outcome = pausePaidCampaign(channel);
+		return outcome == PauseOutcome.NOT_RUNNING || outcome == PauseOutcome.PAUSED;
+	}
+
+	private static boolean isTokenRejected(Exception ex) {
+		String msg = ex.getMessage();
+		if (msg == null) {
+			return false;
+		}
+		String lower = msg.toLowerCase(Locale.ROOT);
+		return lower.contains("rejected the token")
+				|| lower.contains("authorization expired")
+				|| lower.contains("authorization failed")
+				|| lower.contains("not connected");
+	}
+
+	private void pauseCampaign(RelayChannel channel) {
+		pausePaid(channel);
 	}
 
 	private RelayServiceConnection connection(RelayChannel channel, String service) {

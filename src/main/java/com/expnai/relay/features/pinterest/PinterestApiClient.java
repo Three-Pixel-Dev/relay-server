@@ -1,16 +1,20 @@
 package com.expnai.relay.features.pinterest;
 
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,7 +49,13 @@ public class PinterestApiClient {
 	public record PinResult(String id) {
 	}
 
-	public record AdAccount(String id, String name) {
+	public record AdAccount(String id, String name, String currency, List<String> permissions) {
+	}
+
+	public record AdReview(String reviewStatus, List<String> rejectedReasons, List<String> rejectionLabels) {
+	}
+
+	public record CampaignInfo(String id, String name, String status) {
 	}
 
 	public UserAccount getUserAccount(String accessToken) {
@@ -110,50 +120,71 @@ public class PinterestApiClient {
 		JsonNode items = root.get("items");
 		if (items != null && items.isArray()) {
 			for (JsonNode item : items) {
-				out.add(new AdAccount(text(item, "id"), text(item, "name")));
+				out.add(new AdAccount(text(item, "id"), text(item, "name"), text(item, "currency"),
+						stringList(item.get("permissions"))));
 			}
 		}
 		return out;
 	}
 
-	/**
-	 * Creates a CONSIDERATION campaign with fixed daily + lifetime spend caps (microcurrency).
-	 * Returns campaign id, or null if ads API rejects (trial apps / missing billing).
-	 */
-	public String createCappedCampaign(
-			String accessToken,
-			String adAccountId,
-			String name,
-			long dailyBudgetMicros,
-			long lifetimeBudgetMicros) {
+	public List<CampaignInfo> listCampaigns(String accessToken, String adAccountId) {
+		List<CampaignInfo> out = new ArrayList<>();
+		Set<String> seenBookmarks = new HashSet<>();
+		String bookmark = null;
+		do {
+			String path = "/ad_accounts/" + adAccountId + "/campaigns?page_size=100"
+					+ (bookmark != null ? "&bookmark=" + URLEncoder.encode(bookmark, StandardCharsets.UTF_8) : "");
+			JsonNode root = get(accessToken, path);
+			JsonNode items = root.get("items");
+			if (items != null && items.isArray()) {
+				for (JsonNode item : items) {
+					out.add(new CampaignInfo(text(item, "id"), text(item, "name"), text(item, "status")));
+				}
+			}
+			String next = text(root, "bookmark");
+			bookmark = next != null && seenBookmarks.add(next) ? next : null;
+		}
+		while (bookmark != null);
+		return out;
+	}
+
+	public List<Map<String, Object>> billingProfiles(String accessToken, String adAccountId) {
+		JsonNode root = get(accessToken, "/ad_accounts/" + adAccountId + "/billing_profiles?is_active=true");
+		List<Map<String, Object>> out = new ArrayList<>();
+		JsonNode items = root.get("items");
+		if (items != null && items.isArray()) {
+			for (JsonNode item : items) {
+				Map<String, Object> row = new LinkedHashMap<>();
+				row.put("id", text(item, "id"));
+				row.put("status", text(item, "status"));
+				out.add(row);
+			}
+		}
+		return out;
+	}
+
+	public AdReview getAdReview(String accessToken, String adAccountId, String adId) {
+		JsonNode root = get(accessToken, "/ad_accounts/" + adAccountId + "/ads?ad_ids=" + adId);
+		JsonNode item = root.path("items").path(0);
+		if (item.isMissingNode() || item.isNull()) {
+			throw new BusinessRuleException("Pinterest did not return the ad.");
+		}
+		return new AdReview(text(item, "review_status"), stringList(item.get("rejected_reasons")),
+				stringList(item.get("rejection_labels")));
+	}
+
+	/** Creates a non-CBO campaign: only the lifetime cap, so the ad group keeps its own daily budget. */
+	public String createCappedCampaign(String accessToken, String adAccountId, String name, long lifetimeBudgetMicros) {
 		Map<String, Object> campaign = new LinkedHashMap<>();
 		campaign.put("ad_account_id", adAccountId);
 		campaign.put("name", truncate(name, 120));
 		campaign.put("objective_type", "CONSIDERATION");
-		// Created PAUSED; first weekly approve activates via enableCampaign (hard-stop still enforced).
 		campaign.put("status", "PAUSED");
-		campaign.put("daily_spend_cap", dailyBudgetMicros);
-		campaign.put("lifetime_spend_cap", lifetimeBudgetMicros);
+		campaign.put("is_campaign_budget_optimization", false);
 		campaign.put("is_flexible_daily_budgets", false);
-
-		List<Map<String, Object>> body = List.of(campaign);
-		try {
-			JsonNode root = post(accessToken, "/ad_accounts/" + adAccountId + "/campaigns", body);
-			JsonNode items = root.get("items");
-			if (items != null && items.isArray() && !items.isEmpty()) {
-				JsonNode first = items.get(0);
-				JsonNode data = first.get("data");
-				if (data != null) {
-					return text(data, "id");
-				}
-				return text(first, "id");
-			}
-			return text(root, "id");
-		}
-		catch (BusinessRuleException ex) {
-			log.warn("Pinterest ads campaign create failed (caps still recorded locally): {}", ex.getMessage());
-			return null;
-		}
+		campaign.put("lifetime_spend_cap", lifetimeBudgetMicros);
+		return createdId(post(accessToken, "/ad_accounts/" + adAccountId + "/campaigns", List.of(campaign)),
+				"campaign");
 	}
 
 	public void pauseCampaign(String accessToken, String adAccountId, String campaignId) {
@@ -170,14 +201,11 @@ public class PinterestApiClient {
 			String adAccountId,
 			String campaignId,
 			String status) {
-		try {
-			send(accessToken, "PATCH", "/ad_accounts/" + adAccountId + "/campaigns",
-					List.of(Map.of("id", campaignId, "status", status)));
-		}
-		catch (BusinessRuleException ex) {
-			log.warn("Could not set Pinterest campaign {} to {}: {}", campaignId, status, ex.getMessage());
-			throw ex;
-		}
+		JsonNode root = send(accessToken, "PATCH", "/ad_accounts/" + adAccountId + "/campaigns",
+				List.of(Map.of("id", campaignId, "status", status)));
+		String action = "PAUSED".equalsIgnoreCase(status) ? "pause the campaign"
+				: "ACTIVE".equalsIgnoreCase(status) ? "enable the campaign" : "update the campaign";
+		checkExceptions(root, action);
 	}
 
 	/** A pin uploaded as image bytes, so no public image address is needed. */
@@ -231,8 +259,13 @@ public class PinterestApiClient {
 		group.put("bid_strategy_type", "AUTOMATIC_BID");
 		group.put("budget_type", "DAILY");
 		group.put("budget_in_micro_currency", dailyBudgetMicros);
-		group.put("start_time", java.time.Instant.now().getEpochSecond());
-		group.put("targeting_spec", Map.of("LOCATION", List.of("US")));
+		group.put("pacing_delivery_type", "STANDARD");
+		group.put("auto_targeting_enabled", true);
+		Map<String, Object> targeting = new LinkedHashMap<>();
+		targeting.put("LOCATION", List.of("US"));
+		targeting.put("MINIMUM_AGE", "18");
+		targeting.put("MAXIMUM_AGE", "65+");
+		group.put("targeting_spec", targeting);
 		return createdId(post(accessToken, "/ad_accounts/" + adAccountId + "/ad_groups", List.of(group)),
 				"ad group");
 	}
@@ -250,13 +283,64 @@ public class PinterestApiClient {
 	}
 
 	private String createdId(JsonNode root, String what) {
+		checkExceptions(root, "create the " + what);
 		JsonNode first = root.path("items").path(0);
 		String id = text(first.path("data"), "id");
 		if (id == null) {
-			log.warn("Pinterest did not create the {}: {}", what, truncate(first.toString()));
 			throw new BusinessRuleException("Pinterest did not create the " + what + ".");
 		}
 		return id;
+	}
+
+	/** A 200 batch response can still carry per-item exceptions; the first one is the reason. */
+	static void checkExceptions(JsonNode root, String action) {
+		JsonNode items = root.path("items");
+		if (!items.isArray()) {
+			return;
+		}
+		for (JsonNode item : items) {
+			JsonNode exceptions = item.get("exceptions");
+			if (exceptions == null || exceptions.isNull()) {
+				continue;
+			}
+			JsonNode data = item.get("data");
+			boolean hasData = data != null && !data.isNull() && !data.isMissingNode()
+					&& (!data.isObject() || !data.isEmpty());
+			if (exceptions.isArray()) {
+				if (exceptions.isEmpty()) {
+					if (!hasData) {
+						throw new BusinessRuleException("Pinterest could not " + action + ".");
+					}
+					continue;
+				}
+				JsonNode first = exceptions.get(0);
+				String message = text(first, "message");
+				if (message != null && !message.isBlank()) {
+					throw new BusinessRuleException("Pinterest could not " + action + ": "
+							+ truncate(message.trim(), 200));
+				}
+				throw new BusinessRuleException("Pinterest could not " + action + ".");
+			}
+			String message = text(exceptions, "message");
+			if (message != null && !message.isBlank()) {
+				throw new BusinessRuleException("Pinterest could not " + action + ": "
+						+ truncate(message.trim(), 200));
+			}
+			throw new BusinessRuleException("Pinterest could not " + action + ".");
+		}
+	}
+
+	static List<String> stringList(JsonNode node) {
+		List<String> out = new ArrayList<>();
+		if (node != null && node.isArray()) {
+			for (JsonNode item : node) {
+				String value = item.asText(null);
+				if (value != null && !value.isBlank()) {
+					out.add(value);
+				}
+			}
+		}
+		return out;
 	}
 
 	/** Spend in micros since {@code from}. Throws when Pinterest cannot say. */
@@ -323,7 +407,7 @@ public class PinterestApiClient {
 	private JsonNode parse(HttpResponse<String> resp, String path) throws Exception {
 		if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
 			log.warn("Pinterest {} HTTP {}: {}", path, resp.statusCode(), truncate(resp.body()));
-			throw new BusinessRuleException(mapError(resp.statusCode(), resp.body()));
+			throw new BusinessRuleException(mapError(resp.statusCode(), resp.body(), path));
 		}
 		if (resp.body() == null || resp.body().isBlank()) {
 			return objectMapper.createObjectNode();
@@ -331,7 +415,8 @@ public class PinterestApiClient {
 		return objectMapper.readTree(resp.body());
 	}
 
-	private static String mapError(int status, String body) {
+	private static String mapError(int status, String body, String path) {
+		String message = errorMessage(body);
 		String lower = body == null ? "" : body.toLowerCase();
 		// App-level restriction (HTTP 403 code 6410) — reconnect alone will not fix this.
 		if (status == 403 && (lower.contains("6410")
@@ -345,13 +430,44 @@ public class PinterestApiClient {
 			return "Pinterest rejected the token. Reconnect in Connections.";
 		}
 		if (status == 403) {
+			if (path != null && path.startsWith("/ad_accounts")) {
+				return "Pinterest denied this action. The Pinterest app or the ad account lacks permission for ads. "
+						+ (message != null ? message : "Check the app scopes, then reconnect in Connections.");
+			}
 			return "Pinterest denied this action (missing scope or app access). "
 					+ "Check boards:write / pins:write in the developer console, then reconnect in Connections.";
 		}
 		if (status == 429) {
 			return "Pinterest rate limit hit. Try again shortly.";
 		}
+		if (message != null) {
+			return "Pinterest: " + message;
+		}
 		return "Pinterest API error (HTTP " + status + ").";
+	}
+
+	private static String errorMessage(String body) {
+		if (body == null || body.isBlank()) {
+			return null;
+		}
+		try {
+			JsonNode root = new ObjectMapper().readTree(body);
+			String message = text(root, "message");
+			if (message != null) {
+				return truncate(message.trim(), 200);
+			}
+			JsonNode error = root.get("error");
+			if (error != null && error.isObject()) {
+				String nested = text(error, "message");
+				if (nested != null) {
+					return truncate(nested.trim(), 200);
+				}
+			}
+		}
+		catch (Exception ignored) {
+			// Not JSON: keep the generic message.
+		}
+		return null;
 	}
 
 	private static String text(JsonNode node, String field) {

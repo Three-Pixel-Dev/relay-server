@@ -328,6 +328,22 @@ class RelayDistributePromoteReaderTest {
 		assertTrue(onlyRunning.samples().isEmpty());
 	}
 
+	@Test
+	void enrichOmitsNextApproveAtForPaidChannel() {
+		RelayChannel paid = new RelayChannel();
+		paid.setChannelType("paid");
+		paid.setEnabled(true);
+		paid.setSettingsJson("{\"nextApproveAt\":\"" + Instant.now().plusSeconds(3600) + "\"}");
+		when(channels.findByProductIdOrderByIdAsc(9L)).thenReturn(List.of(paid));
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(9L, RelayPromoAssetType.VIDEO)).thenReturn(List.of());
+		when(promoAssets.findByProductIdAndAssetTypeOrderByIdAsc(9L, RelayPromoAssetType.IMAGE)).thenReturn(List.of());
+		when(metrics.findByProductId(9L)).thenReturn(List.of());
+
+		RelayProductResponse out = reader.enrich(baseResponse(0, 0), 9L);
+
+		assertNull(out.distribute().get("paid").nextApproveAt());
+	}
+
 	private static RelayProductResponse baseResponse(int sales, double revenue) {
 		return new RelayProductResponse(
 				"9", "n", "", "guided", false, "", "", null, List.of(), null, null, List.of(), List.of(), null, null, null, Map.of(),

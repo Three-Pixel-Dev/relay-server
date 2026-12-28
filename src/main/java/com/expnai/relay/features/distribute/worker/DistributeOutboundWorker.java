@@ -59,10 +59,37 @@ public class DistributeOutboundWorker {
 	private final AffiliateCreatorSearch creatorSearch;
 	private final DistributeLinks links;
 
+	private record BatchChannel(Long batchId, Long channelId, String type, boolean enabled) {
+	}
+
 	@Async("relayIngestionTaskExecutor")
 	public void processBatchAsync(Long batchId, Long userId) {
 		AuditUserContext.setCurrentUserId(userId);
 		try {
+			BatchChannel target = transactionTemplate.execute(status -> {
+				RelayBatch batch = batchRepository.findById(batchId).orElse(null);
+				if (batch == null || batch.getChannel() == null) {
+					return null;
+				}
+				RelayChannel channel = channelRepository.findById(batch.getChannel().getId()).orElse(null);
+				if (channel == null) {
+					return null;
+				}
+				String type = channel.getChannelType() != null
+						? channel.getChannelType().toLowerCase(Locale.ROOT)
+						: "";
+				return new BatchChannel(batch.getId(), channel.getId(), type, channel.isEnabled());
+			});
+			if (target == null) {
+				return;
+			}
+			if ("paid".equals(target.type())) {
+				runPaidWeek(target.batchId(), target.channelId());
+				return;
+			}
+			if (!target.enabled()) {
+				return;
+			}
 			transactionTemplate.executeWithoutResult(status -> processBatch(batchId));
 		}
 		catch (Exception ex) {
@@ -93,7 +120,6 @@ public class DistributeOutboundWorker {
 			case "affiliates" -> runAffiliatesWeek(channel, batch, payload);
 			case "leads" -> runLeadsWeek(channel, batch, payload);
 			case "pinterest" -> runPinterestPins(channel, batch, payload);
-			case "paid" -> runPaidWeek(channel, batch, payload);
 			default -> log.warn("No outbound work for distribute channel type {}", type);
 		}
 	}
@@ -218,11 +244,22 @@ public class DistributeOutboundWorker {
 				: "All 120 scheduled posts of the 60-day plan are done.");
 	}
 
-	private void runPaidWeek(RelayChannel channel, RelayBatch batch, Map<String, Object> payload) {
-		Map<String, Object> settings = readMap(channel.getSettingsJson());
-		paidAds.activate(channel, settings);
-		channel.setSettingsJson(writeJson(settings));
-		finishWeek(channel, batch, payload, String.valueOf(settings.get("note")));
+	private void runPaidWeek(Long batchId, Long channelId) {
+		String note = paidAds.activate(channelId);
+		transactionTemplate.executeWithoutResult(status -> {
+			RelayBatch batch = batchRepository.findById(batchId).orElse(null);
+			if (batch == null) {
+				return;
+			}
+			Map<String, Object> payload = readMap(batch.getItemsJson());
+			payload.put("posted", true);
+			if (note != null) {
+				payload.put("note", note);
+			}
+			batch.setPostedAt(Instant.now());
+			batch.setItemsJson(writeJson(payload));
+			batchRepository.save(batch);
+		});
 	}
 
 	private void finishWeek(RelayChannel channel, RelayBatch batch, Map<String, Object> payload, String note) {

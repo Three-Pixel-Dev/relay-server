@@ -29,6 +29,12 @@ public class DistributeLinks {
 		return web + "/p/" + productId + (channel != null ? "?src=" + channel : "");
 	}
 
+	/** Paid ad link: keeps src=paid for lead attribution and adds Pinterest paid UTM tags. */
+	public String paidProductPage(Long productId) {
+		return productPage(productId, "paid")
+				+ "&utm_source=pinterest&utm_medium=paid&utm_campaign=paid-test";
+	}
+
 	public String storefront() {
 		return web + "/discover";
 	}

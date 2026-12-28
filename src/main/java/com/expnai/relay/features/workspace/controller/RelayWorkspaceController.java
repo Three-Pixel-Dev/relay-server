@@ -20,9 +20,11 @@ import com.expnai.relay.common.exception.InvalidSessionException;
 import com.expnai.relay.common.exception.ResourceNotFoundException;
 import com.expnai.relay.common.security.CredentialEncryptionService;
 import com.expnai.relay.common.web.ApiResponse;
+import com.expnai.relay.domain.entity.RelayChannel;
 import com.expnai.relay.domain.entity.RelayGmailMailbox;
 import com.expnai.relay.domain.entity.RelayServiceConnection;
 import com.expnai.relay.domain.enums.RelayGmailMailboxStatus;
+import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayGmailMailboxRepository;
 import com.expnai.relay.domain.entity.RelayUser;
 import com.expnai.relay.domain.enums.RelayServiceStatus;
@@ -32,6 +34,8 @@ import com.expnai.relay.domain.repository.RelayServiceConnectionRepository;
 import com.expnai.relay.domain.repository.RelayUserRepository;
 import com.expnai.relay.features.ai.AiKeyValidationService;
 import com.expnai.relay.features.auth.security.RelayUserPrincipal;
+import com.expnai.relay.features.distribute.remote.DistributeRemoteStopService;
+import com.expnai.relay.features.distribute.remote.DistributeRemoteStopService.PauseOutcome;
 import com.expnai.relay.features.subscription.service.SubscriptionAccessService;
 import com.expnai.relay.features.whop.service.RelayWhopService;
 
@@ -51,6 +55,8 @@ public class RelayWorkspaceController {
 	private final RelayWhopService whopService;
 	private final AiKeyValidationService aiKeyValidationService;
 	private final RelayGmailMailboxRepository gmailMailboxRepository;
+	private final DistributeRemoteStopService remoteStopService;
+	private final RelayChannelRepository channelRepository;
 
 	@GetMapping
 	@Transactional(readOnly = true)
@@ -114,6 +120,9 @@ public class RelayWorkspaceController {
 			disconnectGmailMailboxes(user);
 			return ApiResponse.ok("Service disconnected", buildWorkspaceMap(user));
 		}
+		if ("pinterest".equalsIgnoreCase(serviceId)) {
+			pausePaidCampaigns(user);
+		}
 		serviceConnectionRepository
 				.findFirstByUserIdAndServiceIdIgnoreCaseOrderByCreatedAtDesc(user.getId(), serviceId)
 				.ifPresent(conn -> {
@@ -126,6 +135,28 @@ public class RelayWorkspaceController {
 				});
 
 		return ApiResponse.ok("Service disconnected", buildWorkspaceMap(user));
+	}
+
+	/** Pauses every paid campaign of this user before the token is cleared. */
+	private void pausePaidCampaigns(RelayUser user) {
+		for (RelayChannel channel : channelRepository
+				.findByProductUserIdAndChannelTypeIgnoreCase(user.getId(), "paid")) {
+			PauseOutcome outcome = remoteStopService.pausePaidCampaign(channel);
+			if (outcome == PauseOutcome.NOT_RUNNING) {
+				continue;
+			}
+			if (outcome == PauseOutcome.TOKEN_INVALID || outcome == PauseOutcome.NO_CONNECTION) {
+				remoteStopService.markDisconnectedWithoutPause(channel);
+				channelRepository.save(channel);
+				continue;
+			}
+			if (outcome == PauseOutcome.FAILED) {
+				channelRepository.save(channel);
+				throw new BusinessRuleException(
+						"Could not pause the paid ad. Pause it in Pinterest Ads, then disconnect again.");
+			}
+			channelRepository.save(channel);
+		}
 	}
 
 	private boolean isAiKeyService(String serviceId) {

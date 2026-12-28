@@ -102,7 +102,7 @@ class ExportFileNamesTest {
 				productRepository, null, null, null, null, null, null, null,
 				productFileRepository, null, null, null, null, null,
 				fileStorageService, null, null, null, null, null, null,
-				null, null, null, null, null, null, null, null, null);
+				null, null, null, null, null, null, null, null, null, null, null);
 
 		RelayUser user = mock(RelayUser.class);
 		when(user.getId()).thenReturn(42L);

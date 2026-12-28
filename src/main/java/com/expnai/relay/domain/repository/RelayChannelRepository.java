@@ -18,6 +18,9 @@ public interface RelayChannelRepository extends BaseRepository<RelayChannel> {
 
 	Optional<RelayChannel> findByProductIdAndChannelTypeIgnoreCase(Long productId, String channelType);
 
+	@Query("select c.product.id from RelayChannel c where c.id = :id")
+	Optional<Long> findProductIdById(@Param("id") Long id);
+
 	List<RelayChannel> findByProductIdAndEnabledTrueOrderByIdAsc(Long productId);
 
 	List<RelayChannel> findByChannelTypeIgnoreCaseAndEnabledTrue(String channelType);
@@ -29,6 +32,10 @@ public interface RelayChannelRepository extends BaseRepository<RelayChannel> {
 			ORDER BY c.id DESC
 			""")
 	List<RelayChannel> findOnWithProduct(@Param("type") String type);
+
+	List<RelayChannel> findByChannelTypeIgnoreCase(String channelType);
+
+	List<RelayChannel> findByProductUserIdAndChannelTypeIgnoreCase(Long userId, String channelType);
 
 	/** Atomically bump SEO/marketplace click counter; returns rows updated (0 if missing/disabled). */
 	@Modifying(clearAutomatically = true, flushAutomatically = true)

@@ -69,6 +69,20 @@ class WeekPlanServiceTest {
 		assertEquals(38, plan("paid", 1, "{\"campaignStatus\":\"PAUSED\",\"spentMicros\":12500000}").spendUsd());
 		assertEquals(0, plan("paid", 1, "{\"campaignStatus\":\"ACTIVE\"}").spendUsd());
 		assertFalse(plan("paid", 1, "{\"hardStopped\":true}").newWork());
+
+		WeekPlanResponse failed = plan("paid", 1, "{\"campaignStatus\":\"FAILED\"}");
+		assertTrue(failed.newWork());
+		assertTrue(failed.detail().contains("adults 18+ in the United States"));
+		assertTrue(failed.detail().contains("Pinterest bills your ad account"));
+
+		WeekPlanResponse rejected = plan("paid", 1, "{\"campaignStatus\":\"REJECTED\"}");
+		assertTrue(rejected.newWork());
+		assertTrue(rejected.detail().contains("rejected"));
+
+		WeekPlanResponse pausePendingOnActive = plan("paid", 1,
+				"{\"campaignStatus\":\"ACTIVE\",\"pausePending\":true}");
+		assertTrue(pausePendingOnActive.newWork());
+		assertFalse(plan("paid", 1, "{\"campaignStatus\":\"STARTING\"}").newWork());
 	}
 
 	@Test

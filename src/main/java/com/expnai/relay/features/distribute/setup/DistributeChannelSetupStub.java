@@ -39,6 +39,7 @@ import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectServic
 import com.expnai.relay.features.distribute.discovery.RelayDiscoveryService;
 import com.expnai.relay.features.distribute.dto.DistributeChannelOnRequest;
 import com.expnai.relay.features.distribute.config.DistributeSeoProperties;
+import com.expnai.relay.features.distribute.growth.PaidAdsService;
 import com.expnai.relay.features.pinterest.PinterestApiClient;
 import com.expnai.relay.features.pinterest.PinterestApiClient.AdAccount;
 import com.expnai.relay.features.pinterest.PinterestApiClient.Board;
@@ -437,20 +438,23 @@ public class DistributeChannelSetupStub {
 		String access = pinterestTokenService.requireAccessToken(conn);
 		long daily = pinterestProperties.getPaidDailyBudgetMicros();
 		long lifetime = pinterestProperties.getPaidLifetimeBudgetMicros();
-		List<AdAccount> accounts = pinterestApiClient.listAdAccounts(access);
-		String adAccountId = accounts.isEmpty() ? null : accounts.get(0).id();
 		settings.put("status", "ready");
 		settings.put("dailyUsd", 5);
 		settings.put("hardStopUsd", 50);
 		settings.put("dailyBudgetMicros", daily);
 		settings.put("lifetimeBudgetMicros", lifetime);
-		settings.put("adAccountId", adAccountId);
 		settings.put("campaignStatus", "NOT_STARTED");
 		settings.put("spentMicros", 0);
 		settings.put("hardStopped", false);
-		settings.put("note", adAccountId != null
-				? "Ready. Approve a week to start the ad: $5 a day, stops at $50."
-				: "Add billing to your Pinterest ad account, then approve a week to start the ad.");
+		try {
+			AdAccount chosen = PaidAdsService.chooseAccount(pinterestApiClient, access);
+			settings.put("adAccountId", chosen.id());
+			settings.put("adAccountName", chosen.name());
+			settings.put("note", "Ready. Approve a week to start the ad: $5 a day, stops at $50.");
+		}
+		catch (BusinessRuleException ex) {
+			settings.put("note", ex.getMessage());
+		}
 	}
 
 	private RelayServiceConnection requireConnection(Long userId, String serviceId) {
