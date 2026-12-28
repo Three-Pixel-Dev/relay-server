@@ -7,6 +7,8 @@ import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -63,6 +65,13 @@ public class BrandingGenerationWorker {
 	private final ProductSseHub productSseHub;
 	private final TransactionTemplate transactionTemplate;
 	private final ObjectMapper objectMapper;
+
+	private volatile boolean shuttingDown;
+
+	@EventListener(ContextClosedEvent.class)
+	public void onContextClosed(ContextClosedEvent event) {
+		shuttingDown = true;
+	}
 
 	@Async("relayIngestionTaskExecutor")
 	public void generateBrandingAsync(Long productId, Long userId, String chatApiKey, String imageApiKey) {
@@ -360,6 +369,9 @@ public class BrandingGenerationWorker {
 	}
 
 	private void failStepGracefully(Long productId, String errorCode, String message) {
+		if (shuttingDown) {
+			return;
+		}
 		String code = (errorCode != null && !errorCode.isBlank()) ? errorCode : "STEP_ERROR";
 		transactionTemplate.executeWithoutResult(status -> {
 			productRepository.findById(productId).ifPresent(product -> {

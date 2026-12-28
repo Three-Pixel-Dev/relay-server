@@ -7,6 +7,8 @@ import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
@@ -64,6 +66,13 @@ public class PocketGenerationWorker {
 	private final TransactionTemplate transactionTemplate;
 	private final ObjectMapper objectMapper;
 	private final ApplicationEventPublisher eventPublisher;
+
+	private volatile boolean shuttingDown;
+
+	@EventListener(ContextClosedEvent.class)
+	public void onContextClosed(ContextClosedEvent event) {
+		shuttingDown = true;
+	}
 
 	@Async("relayIngestionTaskExecutor")
 	public void generatePocketsAsync(Long productId, Long userId, String chatApiKey) {
@@ -256,6 +265,9 @@ public class PocketGenerationWorker {
 	}
 
 	private void failStepGracefully(Long productId, String errorCode, String message) {
+		if (shuttingDown) {
+			return;
+		}
 		String code = (errorCode != null && !errorCode.isBlank()) ? errorCode : "STEP_ERROR";
 		transactionTemplate.executeWithoutResult(status -> {
 			productRepository.findById(productId).ifPresent(product -> {

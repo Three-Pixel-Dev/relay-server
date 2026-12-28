@@ -19,6 +19,17 @@ public interface RelayPromoAssetRepository extends BaseRepository<RelayPromoAsse
 
 	@Query("""
 			select a from RelayPromoAsset a
+			join fetch a.product p
+			where a.assetType = :type
+			  and a.status = :status
+			  and p.isEnable = true
+			order by a.id asc
+			""")
+	List<RelayPromoAsset> findRunningByTypeOrderByIdAsc(
+			@Param("type") RelayPromoAssetType type, @Param("status") RelayPromoAssetStatus status);
+
+	@Query("""
+			select a from RelayPromoAsset a
 			where a.product.id = :productId
 			  and a.status = :status
 			  and a.postedAt is null

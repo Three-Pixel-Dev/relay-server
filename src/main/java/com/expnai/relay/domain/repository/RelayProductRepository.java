@@ -20,6 +20,9 @@ import jakarta.persistence.LockModeType;
 @Repository
 public interface RelayProductRepository extends BaseRepository<RelayProduct> {
 
+	@Query("select p from RelayProduct p where p.stepStatus = :status and p.updatedAt < :before order by p.id asc")
+	List<RelayProduct> findRunningBefore(@Param("status") String status, @Param("before") Instant before);
+
 	List<RelayProduct> findByUserIdOrderByCreatedAtDesc(Long userId);
 
 	Optional<RelayProduct> findByIdAndUserId(Long id, Long userId);

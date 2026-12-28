@@ -4,10 +4,14 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -67,6 +71,32 @@ public class PromoteVideoWorker {
 	private final RelayProductFileRepository productFileRepository;
 	private final RelayListingRepository listingRepository;
 	private final PromoPromiseResolver promiseResolver;
+	private final Set<Long> inFlightAssetIds = ConcurrentHashMap.newKeySet();
+	private volatile boolean shuttingDown;
+
+	@EventListener(ContextClosedEvent.class)
+	public void onContextClosed(ContextClosedEvent event) {
+		shuttingDown = true;
+	}
+
+	public boolean isShuttingDown() {
+		return shuttingDown;
+	}
+
+	public boolean isInFlight(Long assetId) {
+		return assetId != null && inFlightAssetIds.contains(assetId);
+	}
+
+	/** Adds before handing to the executor; returns false when already queued or rendering. */
+	public boolean tryMarkInFlight(Long assetId) {
+		return assetId != null && inFlightAssetIds.add(assetId);
+	}
+
+	public void unmarkInFlight(Long assetId) {
+		if (assetId != null) {
+			inFlightAssetIds.remove(assetId);
+		}
+	}
 
 	@Autowired
 	public PromoteVideoWorker(
@@ -125,6 +155,18 @@ public class PromoteVideoWorker {
 		generateSync(productId, userId, assetId, firstVideoGate);
 	}
 
+	/** True only when this asset is the product's single live VIDEO asset. */
+	public boolean isFirstVideoGate(Long productId, Long assetId) {
+		List<RelayPromoAsset> videos = promoAssetRepository
+				.findByProductIdAndAssetTypeOrderByIdAsc(productId, RelayPromoAssetType.VIDEO);
+		return videos != null && videos.size() == 1 && assetId != null && assetId.equals(videos.get(0).getId());
+	}
+
+	public static boolean isLocalEngine(String engineId) {
+		return FlipThroughRenderEngine.ENGINE_ID.equals(engineId)
+				|| "cinematic".equals(engineId);
+	}
+
 	/** Synchronous execution path (also used by unit/service tests). */
 	public void generateSync(Long productId, Long userId, Long assetId, boolean firstVideoGate) {
 		AuditUserContext.setCurrentUserId(userId);
@@ -132,6 +174,26 @@ public class PromoteVideoWorker {
 		try {
 			RenderContext ctx = loadRenderContext(productId, assetId, firstVideoGate);
 			if (ctx == null) {
+				return;
+			}
+			if (shuttingDown) {
+				return;
+			}
+			// Count the attempt in a committed transaction before rendering, so a crash still counts.
+			// Only count when still RUNNING; the fourth start (attempts already 3) fails.
+			Integer attempts = transactionTemplate.execute(status -> promoAssetRepository.findById(assetId)
+					.filter(a -> a.getStatus() == RelayPromoAssetStatus.RUNNING)
+					.map(a -> {
+						int next = (a.getRenderAttempts() == null ? 0 : a.getRenderAttempts()) + 1;
+						a.setRenderAttempts(next);
+						promoAssetRepository.save(a);
+						return next;
+					}).orElse(null));
+			if (attempts == null) {
+				return;
+			}
+			if (attempts > 3) {
+				failAsset(productId, assetId, "failed", "This video could not be finished. Try again.");
 				return;
 			}
 
@@ -154,6 +216,10 @@ public class PromoteVideoWorker {
 			RelayTrace.step("promote-video done product={} asset={} engine={}", productId, assetId, result.engineId());
 		}
 		catch (Exception ex) {
+			if (shuttingDown) {
+				log.info("Promote video interrupted by shutdown product={} asset={}", productId, assetId);
+				return;
+			}
 			log.error("Promote video failed product={} asset={}: {}", productId, assetId, ex.getMessage(), ex);
 			String msg = ex.getMessage() != null && !ex.getMessage().isBlank()
 					? ex.getMessage()
@@ -161,6 +227,7 @@ public class PromoteVideoWorker {
 			failAsset(productId, assetId, inferFailureStatus(msg), msg);
 		}
 		finally {
+			unmarkInFlight(assetId);
 			AuditUserContext.clear();
 		}
 	}
@@ -311,6 +378,10 @@ public class PromoteVideoWorker {
 				"status", firstVideoGate ? "gate" : "done"), false);
 	}
 
+	public void failAsset(Long productId, Long assetId, String message) {
+		failAsset(productId, assetId, "failed", message);
+	}
+
 	private void failAsset(Long productId, Long assetId, String providerStatus, String message) {
 		transactionTemplate.executeWithoutResult(status -> {
 			promoAssetRepository.findById(assetId).ifPresent(asset -> {
@@ -402,7 +473,13 @@ public class PromoteVideoWorker {
 			return;
 		}
 		for (Long assetId : assetIds) {
-			generateSync(productId, userId, assetId, false);
+			tryMarkInFlight(assetId);
+			try {
+				generateSync(productId, userId, assetId, false);
+			}
+			finally {
+				unmarkInFlight(assetId);
+			}
 		}
 	}
 }

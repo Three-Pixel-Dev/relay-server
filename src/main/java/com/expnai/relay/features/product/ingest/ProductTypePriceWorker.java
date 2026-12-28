@@ -1,3 +1,4 @@
+
 package com.expnai.relay.features.product.ingest;
 
 import java.util.ArrayList;
@@ -6,6 +7,8 @@ import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
@@ -67,6 +70,13 @@ public class ProductTypePriceWorker {
 	private final ObjectMapper objectMapper;
 	private final ApplicationEventPublisher eventPublisher;
 
+	private volatile boolean shuttingDown;
+
+	@EventListener(ContextClosedEvent.class)
+	public void onContextClosed(ContextClosedEvent event) {
+		shuttingDown = true;
+	}
+
 	@Async("relayIngestionTaskExecutor")
 	public void suggestPricesAsync(Long productId, Long userId, String chatApiKey) {
 		AuditUserContext.setCurrentUserId(userId);
@@ -76,6 +86,9 @@ public class ProductTypePriceWorker {
 			RelayTrace.step("done product={} step=2(ProductTypePrices)", productId);
 		}
 		catch (Exception ex) {
+			if (shuttingDown) {
+				return;
+			}
 			log.warn("Product type price suggestion failed for product {} (falling back to catalog prices): {}",
 					productId, ex.getMessage());
 			finishReview(productId, Map.of());
@@ -115,6 +128,9 @@ public class ProductTypePriceWorker {
 	}
 
 	private void finishReview(Long productId, Map<String, TypePriceSuggestion> suggestions) {
+		if (shuttingDown) {
+			return;
+		}
 		transactionTemplate.executeWithoutResult(status -> {
 			RelayProduct product = productRepository.findById(productId).orElse(null);
 			if (product == null) {

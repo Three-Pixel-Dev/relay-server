@@ -75,4 +75,8 @@ public class RelayPromoAsset extends MasterEntity {
 	/** Comma-separated reach platforms selected when scheduling (e.g. "youtube,tiktok"). */
 	@Column(name = "schedule_platforms", length = 100)
 	private String schedulePlatforms;
+
+	/** Started render attempts; null means 0. Incremented in a committed transaction before rendering. */
+	@Column(name = "render_attempts")
+	private Integer renderAttempts;
 }

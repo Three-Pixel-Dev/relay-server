@@ -64,6 +64,7 @@ import com.expnai.relay.features.distribute.worker.DistributeOutboundWorker;
 import com.expnai.relay.features.product.dto.response.RelayProductResponse;
 import com.expnai.relay.features.product.service.RelayProductService;
 import com.expnai.relay.features.promote.worker.PromotePinWorker;
+import com.expnai.relay.features.promote.worker.PromoteQueue;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -102,6 +103,9 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 
 	@Autowired(required = false)
 	private PromotePinWorker promotePinWorker;
+
+	@Autowired(required = false)
+	private PromoteQueue promoteQueue;
 
 	@Autowired(required = false)
 	private DistributeJobService jobService;
@@ -162,11 +166,11 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 			seoTitleAbTestService.startIfNeeded(channel);
 			seoTitleAbTestService.syncStorefrontPixel(product, true);
 		}
-		if ("pinterest".equalsIgnoreCase(def.id()) && promotePinWorker != null
+		if ("pinterest".equalsIgnoreCase(def.id()) && promotePinWorker != null && promoteQueue != null
 				&& promotePinWorker.reserveGenerationSlot(product)) {
 			Long pid = product.getId();
 			Long uid = user.getId();
-			runAfterCommit(() -> promotePinWorker.generatePinsAsync(pid, uid));
+			runAfterCommit(() -> promoteQueue.queuePins(pid, uid, false));
 		}
 
 		return productService.getProduct(productId);

@@ -10,8 +10,11 @@ import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.expnai.relay.common.logging.RelayTrace;
@@ -67,6 +70,13 @@ public class ManuscriptGenerationWorker {
 	private final TransactionTemplate transactionTemplate;
 	private final ObjectMapper objectMapper;
 
+	private volatile boolean shuttingDown;
+
+	@EventListener(ContextClosedEvent.class)
+	public void onContextClosed(ContextClosedEvent event) {
+		shuttingDown = true;
+	}
+
 	@Async("relayIngestionTaskExecutor")
 	public void generateManuscriptAsync(Long productId, Long userId, String embedApiKey, String chatApiKey) {
 		AuditUserContext.setCurrentUserId(userId);
@@ -102,12 +112,45 @@ public class ManuscriptGenerationWorker {
 		catch (Exception ex) {
 			log.error("Section {} regeneration failed for product {}: {}", sectionId, productId, ex.getMessage(), ex);
 			String code = ex instanceof AiProviderException aiEx ? aiEx.getErrorCode() : "STEP_ERROR";
-			failStepGracefully(productId, returnStatus, code, ex.getMessage() != null
-					? ex.getMessage()
-					: "Could not regenerate section. Please try again.");
+			restoreRegenerateState(productId, sectionId, returnStatus, code,
+					ex.getMessage() != null ? ex.getMessage() : "Could not regenerate section. Please try again.");
 		}
 		finally {
 			AuditUserContext.clear();
+		}
+	}
+
+	/** Restores the previous status and the section's DONE state when it has text. */
+	private void restoreRegenerateState(Long productId, Long sectionId, String returnStatus, String errorCode,
+			String message) {
+		if (shuttingDown) {
+			return;
+		}
+		TransactionTemplate requiresNew = new TransactionTemplate(transactionTemplate.getTransactionManager());
+		requiresNew.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+		requiresNew.executeWithoutResult(status -> {
+			productRepository.findById(productId).ifPresent(product -> {
+				product.setStepProgress(null);
+				product.setStepStatus(returnStatus != null && !returnStatus.isBlank() ? returnStatus : "todo");
+				product.setLastErrorCode(errorCode != null && !errorCode.isBlank() ? errorCode : "STEP_ERROR");
+				product.setLastErrorMessage(message);
+				productRepository.save(product);
+				saveThreadMessage(product, RelayThreadWho.RELAY, message);
+			});
+			sectionRepository.findById(sectionId).ifPresent(section -> {
+				if (section.getText() != null && !section.getText().isBlank()
+						&& section.getStatus() != RelaySectionStatus.DONE) {
+					section.setStatus(RelaySectionStatus.DONE);
+					sectionRepository.save(section);
+				}
+			});
+		});
+		RelayProductResponse dto = buildProductResponse(productId);
+		if (dto != null) {
+			productSseHub.publish(productId, "product", dto, true);
+		}
+		else {
+			productSseHub.publish(productId, "error", Map.of("message", message), true);
 		}
 	}
 
@@ -576,6 +619,9 @@ public class ManuscriptGenerationWorker {
 	}
 
 	private void failStepGracefully(Long productId, String fallbackStatus, String errorCode, String message) {
+		if (shuttingDown) {
+			return;
+		}
 		String targetStatus = (fallbackStatus != null && !fallbackStatus.isBlank()) ? fallbackStatus : "todo";
 		String code = (errorCode != null && !errorCode.isBlank()) ? errorCode : "STEP_ERROR";
 		transactionTemplate.executeWithoutResult(status -> {

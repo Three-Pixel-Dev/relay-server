@@ -74,6 +74,7 @@ import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.service.RelayPromoteService;
 import com.expnai.relay.features.promote.worker.PromotePinWorker;
+import com.expnai.relay.features.promote.worker.PromoteQueue;
 import com.expnai.relay.features.promote.worker.PromoteVideoWorker;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -110,6 +111,7 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 	private final PromoteMediaSelector mediaSelector;
 	private final PromoteVideoWorker promoteVideoWorker;
 	private final PromotePinWorker promotePinWorker;
+	private final PromoteQueue promoteQueue;
 	private final FileStorageService fileStorageService;
 	private final ObjectMapper objectMapper;
 
@@ -155,7 +157,7 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		Long uid = user.getId();
 		Long pid = product.getId();
 		Long assetId = first.getId();
-		runAfterCommit(() -> promoteVideoWorker.generateAsync(pid, uid, assetId, true));
+		runAfterCommit(() -> promoteQueue.queueVideo(pid, uid, assetId, true));
 
 		return productService.getProduct(productId);
 	}
@@ -199,7 +201,7 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		Long pid = product.getId();
 		runAfterCommit(() -> {
 			for (Long assetId : restIds) {
-				promoteVideoWorker.generateAsync(pid, uid, assetId, false);
+				promoteQueue.queueVideo(pid, uid, assetId, false);
 			}
 		});
 
@@ -234,7 +236,7 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		Long uid = user.getId();
 		Long pid = product.getId();
 		Long assetId = first.getId();
-		runAfterCommit(() -> promoteVideoWorker.generateAsync(pid, uid, assetId, true));
+		runAfterCommit(() -> promoteQueue.queueVideo(pid, uid, assetId, true));
 
 		return productService.getProduct(productId);
 	}
@@ -297,7 +299,7 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		Long pid = product.getId();
 		runAfterCommit(() -> {
 			for (Long assetId : retryIds) {
-				promoteVideoWorker.generateAsync(pid, uid, assetId, false);
+				promoteQueue.queueVideo(pid, uid, assetId, false);
 			}
 		});
 
@@ -529,7 +531,7 @@ public class RelayPromoteServiceImpl implements RelayPromoteService {
 		recordAudit(user, product, "PROMOTE_PINS_GENERATE", "Generate Pinterest pin graphics from product pages");
 		Long uid = user.getId();
 		Long pid = product.getId();
-		runAfterCommit(() -> promotePinWorker.generatePinsAsync(pid, uid, regenerate));
+		runAfterCommit(() -> promoteQueue.queuePins(pid, uid, regenerate));
 		return productService.getProduct(productId);
 	}
 

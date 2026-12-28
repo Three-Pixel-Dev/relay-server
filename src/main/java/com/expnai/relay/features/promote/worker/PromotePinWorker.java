@@ -15,6 +15,8 @@ import javax.imageio.ImageIO;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -69,6 +71,32 @@ public class PromotePinWorker {
 	private final RelayProductFileRepository productFileRepository;
 	private final ObjectMapper objectMapper;
 	private final Set<Long> inFlightProducts = ConcurrentHashMap.newKeySet();
+	private final Set<Long> runningProducts = ConcurrentHashMap.newKeySet();
+	private volatile boolean shuttingDown;
+
+	@EventListener(ContextClosedEvent.class)
+	public void onContextClosed(ContextClosedEvent event) {
+		shuttingDown = true;
+	}
+
+	public boolean isShuttingDown() {
+		return shuttingDown;
+	}
+
+	public boolean isInFlight(Long productId) {
+		return productId != null && (inFlightProducts.contains(productId) || runningProducts.contains(productId));
+	}
+
+	/** Queue-side mark only; the worker adds its own running mark. */
+	public boolean tryMarkInFlight(Long productId) {
+		return productId != null && !runningProducts.contains(productId) && inFlightProducts.add(productId);
+	}
+
+	public void unmarkInFlight(Long productId) {
+		if (productId != null) {
+			inFlightProducts.remove(productId);
+		}
+	}
 
 	public boolean reserveGenerationSlot(RelayProduct product) {
 		return reserveGenerationSlot(product, false);
@@ -119,17 +147,42 @@ public class PromotePinWorker {
 		return generatePinsSync(productId, userId, false);
 	}
 	public int generatePinsSync(Long productId, Long userId, boolean regenerate) {
-		if (productId == null || !inFlightProducts.add(productId)) {
+		if (productId == null || !runningProducts.add(productId)) {
 			return 0;
 		}
 		AuditUserContext.setCurrentUserId(userId);
 		RelayTrace.step("promote-pins start product={} regenerate={}", productId, regenerate);
 		try {
+			if (shuttingDown) {
+				return 0;
+			}
 			PinContext ctx = loadContext(productId);
 			if (ctx == null) {
 				return 0;
 			}
 			if (!regenerate && ctx.hasDone()) {
+				return 0;
+			}
+			if (shuttingDown) {
+				return 0;
+			}
+			// Count the attempt on the RUNNING marker in its own committed transaction when generation really starts.
+			// Three starts allowed; the next start (attempts > 3) fails.
+			Integer attempts = transactionTemplate.execute(status -> {
+				List<RelayPromoAsset> existing = promoAssetRepository
+						.findByProductIdAndAssetTypeOrderByIdAsc(productId, RelayPromoAssetType.IMAGE);
+				for (RelayPromoAsset a : existing) {
+					if (a.getStatus() == RelayPromoAssetStatus.RUNNING) {
+						int next = (a.getRenderAttempts() == null ? 0 : a.getRenderAttempts()) + 1;
+						a.setRenderAttempts(next);
+						promoAssetRepository.save(a);
+						return next;
+					}
+				}
+				return null;
+			});
+			if (attempts != null && attempts > 3) {
+				failPins(productId);
 				return 0;
 			}
 			int coverCount = ctx.covers() != null ? ctx.covers().size() : 0;
@@ -148,7 +201,9 @@ public class PromotePinWorker {
 				rendered.add(new RenderedPin(i + 1, draft, key));
 			}
 			if (rendered.size() < TARGET_PIN_COUNT) {
-				removeMarkers(productId);
+				if (!shuttingDown) {
+					removeMarkers(productId);
+				}
 				log.warn("Pin generation short product={} rendered={} (need {})", productId, rendered.size(), TARGET_PIN_COUNT);
 				return 0;
 			}
@@ -202,6 +257,10 @@ public class PromotePinWorker {
 			RelayTrace.step("promote-pins done product={} count={}", productId, created);
 			return created;
 		} catch (Exception ex) {
+			if (shuttingDown) {
+				log.info("Pin graphics interrupted by shutdown product={}", productId);
+				return 0;
+			}
 			log.error("Pin graphics generation failed product={}: {}", productId, ex.getMessage(), ex);
 			removeMarkers(productId);
 			transactionTemplate.executeWithoutResult(status -> productRepository.findById(productId).ifPresent(p -> {
@@ -213,9 +272,31 @@ public class PromotePinWorker {
 			}));
 			return 0;
 		} finally {
+			runningProducts.remove(productId);
 			inFlightProducts.remove(productId);
 			AuditUserContext.clear();
 		}
+	}
+
+	public void failPins(Long productId) {
+		transactionTemplate.executeWithoutResult(status -> {
+			for (RelayPromoAsset a : promoAssetRepository
+					.findByProductIdAndAssetTypeOrderByIdAsc(productId, RelayPromoAssetType.IMAGE)) {
+				if (a.getStatus() == RelayPromoAssetStatus.RUNNING) {
+					a.delete();
+					promoAssetRepository.save(a);
+				}
+			}
+		});
+		transactionTemplate.executeWithoutResult(status -> productRepository.findById(productId).ifPresent(p -> {
+			RelayThreadMessage msg = new RelayThreadMessage();
+			msg.setProduct(p);
+			msg.setWho(RelayThreadWho.RELAY);
+			msg.setText("Pin graphics generation failed: The server restarted while pin graphics were being made. Try again.");
+			threadMessageRepository.save(msg);
+		}));
+		productSseHub.publish(productId, "promote", java.util.Map.of(
+				"pinsReady", "0", "status", "pins_failed"), false);
 	}
 
 	private void removeMarkers(Long productId) {

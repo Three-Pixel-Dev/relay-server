@@ -70,6 +70,7 @@ import com.expnai.relay.features.promote.service.PromoteMediaSelector;
 import com.expnai.relay.features.promote.service.PromoteMediaSelector.GroundedMedia;
 import com.expnai.relay.features.promote.render.PromoteRenderEngineSelector;
 import com.expnai.relay.features.promote.worker.PromotePinWorker;
+import com.expnai.relay.features.promote.worker.PromoteQueue;
 import com.expnai.relay.features.promote.worker.PromoteVideoWorker;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -87,6 +88,7 @@ class RelayPromoteServiceImplTest {
 	private PromoteMediaSelector mediaSelector;
 	private PromoteVideoWorker worker;
 	private PromotePinWorker pinWorker;
+	private PromoteQueue promoteQueue;
 	private FileStorageService fileStorage;
 	private ObjectMapper objectMapper;
 	private RelayPromoteServiceImpl service;
@@ -111,12 +113,13 @@ class RelayPromoteServiceImplTest {
 		mediaSelector = mock(PromoteMediaSelector.class);
 		worker = mock(PromoteVideoWorker.class);
 		pinWorker = mock(PromotePinWorker.class);
+		promoteQueue = mock(PromoteQueue.class);
 		fileStorage = mock(FileStorageService.class);
 		objectMapper = new ObjectMapper();
 
 		service = new RelayPromoteServiceImpl(
 				products, users, promoAssets, connections, whopProducts, brands, audits, productService,
-				higgsfieldCredentials, mediaSelector, worker, pinWorker, fileStorage, objectMapper);
+				higgsfieldCredentials, mediaSelector, worker, pinWorker, promoteQueue, fileStorage, objectMapper);
 
 		user = mock(RelayUser.class);
 		when(user.getId()).thenReturn(7L);
@@ -136,8 +139,8 @@ class RelayPromoteServiceImplTest {
 		when(brands.findByProductId(5L)).thenReturn(Optional.empty());
 		when(productService.getProduct(5L)).thenReturn(ApiResponse.ok("OK", null));
 		when(audits.save(any())).thenAnswer(inv -> inv.getArgument(0));
-		doNothing().when(worker).generateAsync(anyLong(), anyLong(), anyLong(), anyBoolean());
-		doNothing().when(pinWorker).generatePinsAsync(anyLong(), anyLong(), anyBoolean());
+		doNothing().when(promoteQueue).queueVideo(anyLong(), anyLong(), anyLong(), anyBoolean());
+		doNothing().when(promoteQueue).queuePins(anyLong(), anyLong(), anyBoolean());
 
 		when(mediaSelector.selectForProduct(5L)).thenReturn(new GroundedMedia(
 				"Calm Walk Guide",
@@ -192,7 +195,7 @@ class RelayPromoteServiceImplTest {
 		assertEquals(1, storedVideos.size());
 		assertEquals(RelayPromoAssetStatus.RUNNING, storedVideos.get(0).getStatus());
 		assertEquals("{\"summary\":\"cover + 3 pages\"}", storedVideos.get(0).getSourceMediaJson());
-		verify(worker).generateAsync(5L, 7L, storedVideos.get(0).getId(), true);
+		verify(promoteQueue).queueVideo(5L, 7L, storedVideos.get(0).getId(), true);
 		verify(product, never()).setSpend(any());
 	}
 
@@ -201,7 +204,7 @@ class RelayPromoteServiceImplTest {
 		storedVideos.add(gateVideo());
 
 		assertThrows(BusinessRuleException.class, () -> service.start(5L));
-		verify(worker, never()).generateAsync(anyLong(), anyLong(), anyLong(), anyBoolean());
+		verify(promoteQueue, never()).queueVideo(anyLong(), anyLong(), anyLong(), anyBoolean());
 	}
 
 	@Test
@@ -246,7 +249,7 @@ class RelayPromoteServiceImplTest {
 
 		assertEquals(1, storedVideos.size());
 		assertEquals(RelayPromoAssetStatus.RUNNING, storedVideos.get(0).getStatus());
-		verify(worker).generateAsync(5L, 7L, storedVideos.get(0).getId(), true);
+		verify(promoteQueue).queueVideo(5L, 7L, storedVideos.get(0).getId(), true);
 		verify(higgsfieldCredentials, never()).requireCredentials(anyLong());
 	}
 
@@ -260,7 +263,7 @@ class RelayPromoteServiceImplTest {
 		assertEquals(RelayPromoAssetStatus.DONE, storedVideos.get(0).getStatus());
 		assertTrue(storedVideos.stream().skip(1).allMatch(a -> a.getStatus() == RelayPromoAssetStatus.RUNNING));
 		assertTrue(storedVideos.stream().skip(1).allMatch(a -> a.getSourceMediaJson() != null));
-		verify(worker, org.mockito.Mockito.times(9)).generateAsync(eq(5L), eq(7L), anyLong(), eq(false));
+		verify(promoteQueue, org.mockito.Mockito.times(9)).queueVideo(eq(5L), eq(7L), anyLong(), eq(false));
 	}
 
 	@Test
@@ -344,7 +347,7 @@ class RelayPromoteServiceImplTest {
 		assertEquals(
 				List.of("Recover the walk", "14-day plan", "Decision sheet", "Worksheet tour"),
 				created.stream().map(RelayPromoAsset::getTitle).toList());
-		verify(worker, org.mockito.Mockito.times(4)).generateAsync(eq(5L), eq(7L), anyLong(), eq(false));
+		verify(promoteQueue, org.mockito.Mockito.times(4)).queueVideo(eq(5L), eq(7L), anyLong(), eq(false));
 		verify(audits, org.mockito.Mockito.times(1)).save(any());
 	}
 
@@ -371,7 +374,7 @@ class RelayPromoteServiceImplTest {
 		}
 		BusinessRuleException fullEx = assertThrows(BusinessRuleException.class, () -> service.retryFailed(5L));
 		assertEquals("Nothing to retry — all 10 Shorts are there.", fullEx.getMessage());
-		verify(worker, never()).generateAsync(anyLong(), anyLong(), anyLong(), anyBoolean());
+		verify(promoteQueue, never()).queueVideo(anyLong(), anyLong(), anyLong(), anyBoolean());
 	}
 
 	@Test
@@ -381,7 +384,7 @@ class RelayPromoteServiceImplTest {
 		service.generatePins(5L);
 		service.generatePins(5L);
 
-		verify(pinWorker, org.mockito.Mockito.times(1)).generatePinsAsync(5L, 7L, false);
+		verify(promoteQueue, org.mockito.Mockito.times(1)).queuePins(5L, 7L, false);
 	}
 
 	@Test

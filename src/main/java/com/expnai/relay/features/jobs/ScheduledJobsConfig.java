@@ -20,6 +20,7 @@ import com.expnai.relay.features.product.sse.ProductSseHub;
 import com.expnai.relay.features.subscription.service.SubscriptionExpiryService;
 import com.expnai.relay.features.promote.music.MusicFetchJob;
 import com.expnai.relay.features.promote.render.runtime.LocalCinematicRenderer;
+import com.expnai.relay.features.promote.worker.PromoteRecoveryService;
 import com.expnai.relay.features.promote.worker.PromoteScheduleWorker;
 
 /** Every background job and its default time. */
@@ -88,6 +89,13 @@ public class ScheduledJobsConfig {
 	ScheduledJob smtpReplySyncJob(SmtpReplySyncService smtp) {
 		return new ScheduledJob("smtp-reply-sync", "Read creator replies from the mailbox", MAIL,
 				"40 * * * * ?", smtp::sync);
+	}
+
+	@Bean
+	ScheduledJob promoRecoveryJob(PromoteRecoveryService recovery) {
+		// Own group: MEDIA jobs (scheduled-shorts, music) can run long and would delay recovery.
+		return new ScheduledJob("promo-recovery", "Resume interrupted promo Shorts and pins", "recovery",
+				"0 0/2 * * * ?", recovery::recover);
 	}
 
 	@Bean

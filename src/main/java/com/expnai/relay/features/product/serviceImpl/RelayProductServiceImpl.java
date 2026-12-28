@@ -29,6 +29,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.core.task.TaskRejectedException;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import java.util.concurrent.RejectedExecutionException;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -155,6 +159,7 @@ public class RelayProductServiceImpl implements RelayProductService {
 	private final ObjectMapper objectMapper;
 	private final RelayChannelRepository channelRepository;
 	private final DistributeRemoteStopService remoteStopService;
+	private final TransactionTemplate transactionTemplate;
 
 	@Override
 	@Transactional(readOnly = true)
@@ -544,12 +549,12 @@ public class RelayProductServiceImpl implements RelayProductService {
 					TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 						@Override
 						public void afterCommit() {
-							sourceIngestionWorker.ingestAndSummarizeAsync(pid, uid, embedKey, chatKey);
+							queueOrFail(pid, () -> sourceIngestionWorker.ingestAndSummarizeAsync(pid, uid, embedKey, chatKey));
 						}
 					});
 				}
 				else {
-					sourceIngestionWorker.ingestAndSummarizeAsync(pid, uid, embedKey, chatKey);
+					queueOrFail(pid, () -> sourceIngestionWorker.ingestAndSummarizeAsync(pid, uid, embedKey, chatKey));
 				}
 
 				return ApiResponse.ok("Reading sources", toResponse(product));
@@ -597,12 +602,12 @@ public class RelayProductServiceImpl implements RelayProductService {
 				TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 					@Override
 					public void afterCommit() {
-						pocketGenerationWorker.generatePocketsAsync(pid, uid, chatKey);
+						queueOrFail(pid, () -> pocketGenerationWorker.generatePocketsAsync(pid, uid, chatKey));
 					}
 				});
 			}
 			else {
-				pocketGenerationWorker.generatePocketsAsync(pid, uid, chatKey);
+				queueOrFail(pid, () -> pocketGenerationWorker.generatePocketsAsync(pid, uid, chatKey));
 			}
 
 			return ApiResponse.ok("Finding profitable pockets", toResponse(product));
@@ -641,12 +646,12 @@ public class RelayProductServiceImpl implements RelayProductService {
 				TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 					@Override
 					public void afterCommit() {
-						productTypePriceWorker.suggestPricesAsync(pid, uid, chatKey);
+						queueOrFail(pid, () -> productTypePriceWorker.suggestPricesAsync(pid, uid, chatKey));
 					}
 				});
 			}
 			else {
-				productTypePriceWorker.suggestPricesAsync(pid, uid, chatKey);
+				queueOrFail(pid, () -> productTypePriceWorker.suggestPricesAsync(pid, uid, chatKey));
 			}
 
 			return ApiResponse.ok("Checking live marketplace prices", toResponse(product));
@@ -685,12 +690,12 @@ public class RelayProductServiceImpl implements RelayProductService {
 				TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 					@Override
 					public void afterCommit() {
-						structureGenerationWorker.generateStructureAsync(pid, uid, embedKey, chatKey);
+						queueOrFail(pid, () -> structureGenerationWorker.generateStructureAsync(pid, uid, embedKey, chatKey));
 					}
 				});
 			}
 			else {
-				structureGenerationWorker.generateStructureAsync(pid, uid, embedKey, chatKey);
+				queueOrFail(pid, () -> structureGenerationWorker.generateStructureAsync(pid, uid, embedKey, chatKey));
 			}
 
 			return ApiResponse.ok("Generating structure", toResponse(product));
@@ -716,12 +721,12 @@ public class RelayProductServiceImpl implements RelayProductService {
 				TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 					@Override
 					public void afterCommit() {
-						manuscriptGenerationWorker.generateManuscriptAsync(pid, uid, embedKey, chatKey);
+						queueOrFail(pid, () -> manuscriptGenerationWorker.generateManuscriptAsync(pid, uid, embedKey, chatKey));
 					}
 				});
 			}
 			else {
-				manuscriptGenerationWorker.generateManuscriptAsync(pid, uid, embedKey, chatKey);
+				queueOrFail(pid, () -> manuscriptGenerationWorker.generateManuscriptAsync(pid, uid, embedKey, chatKey));
 			}
 
 			return ApiResponse.ok("Writing manuscript", toResponse(product));
@@ -753,12 +758,12 @@ public class RelayProductServiceImpl implements RelayProductService {
 				TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 					@Override
 					public void afterCommit() {
-						brandingGenerationWorker.generateBrandingAsync(pid, uid, chatKey, imageKey);
+						queueOrFail(pid, () -> brandingGenerationWorker.generateBrandingAsync(pid, uid, chatKey, imageKey));
 					}
 				});
 			}
 			else {
-				brandingGenerationWorker.generateBrandingAsync(pid, uid, chatKey, imageKey);
+				queueOrFail(pid, () -> brandingGenerationWorker.generateBrandingAsync(pid, uid, chatKey, imageKey));
 			}
 
 			return ApiResponse.ok("Generating branding", toResponse(product));
@@ -790,12 +795,12 @@ public class RelayProductServiceImpl implements RelayProductService {
 				TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 					@Override
 					public void afterCommit() {
-						readyExportWorker.exportAsync(pid, uid, imageKey);
+						queueOrFail(pid, () -> readyExportWorker.exportAsync(pid, uid, imageKey));
 					}
 				});
 			}
 			else {
-				readyExportWorker.exportAsync(pid, uid, imageKey);
+				queueOrFail(pid, () -> readyExportWorker.exportAsync(pid, uid, imageKey));
 			}
 
 			return ApiResponse.ok("Packaging export files", toResponse(product));
@@ -846,12 +851,12 @@ public class RelayProductServiceImpl implements RelayProductService {
 			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 				@Override
 				public void afterCommit() {
-					sourceIngestionWorker.summarizeExistingPassagesAsync(pid, uid, embedKey, chatKey);
+					queueOrFail(pid, () -> sourceIngestionWorker.summarizeExistingPassagesAsync(pid, uid, embedKey, chatKey));
 				}
 			});
 		}
 		else {
-			sourceIngestionWorker.summarizeExistingPassagesAsync(pid, uid, embedKey, chatKey);
+			queueOrFail(pid, () -> sourceIngestionWorker.summarizeExistingPassagesAsync(pid, uid, embedKey, chatKey));
 		}
 
 		return ApiResponse.ok("Continuing with existing sources", toResponse(product));
@@ -893,12 +898,12 @@ public class RelayProductServiceImpl implements RelayProductService {
 				TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 					@Override
 					public void afterCommit() {
-						manuscriptGenerationWorker.generateManuscriptAsync(pid, uid, embedKey, chatKey);
+						queueOrFail(pid, () -> manuscriptGenerationWorker.generateManuscriptAsync(pid, uid, embedKey, chatKey));
 					}
 				});
 			}
 			else {
-				manuscriptGenerationWorker.generateManuscriptAsync(pid, uid, embedKey, chatKey);
+				queueOrFail(pid, () -> manuscriptGenerationWorker.generateManuscriptAsync(pid, uid, embedKey, chatKey));
 			}
 			return ApiResponse.ok("Voice approved — writing remaining sections", toResponse(product));
 		}
@@ -1452,14 +1457,14 @@ public class RelayProductServiceImpl implements RelayProductService {
 			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 				@Override
 				public void afterCommit() {
-					manuscriptGenerationWorker.regenerateSingleSectionAsync(
-							pid, sid, returnStatus, uid, embedKey, chatKey);
+					queueRegenerateOrRestore(pid, sid, returnStatus, () -> manuscriptGenerationWorker
+							.regenerateSingleSectionAsync(pid, sid, returnStatus, uid, embedKey, chatKey));
 				}
 			});
 		}
 		else {
-			manuscriptGenerationWorker.regenerateSingleSectionAsync(
-					pid, sid, returnStatus, uid, embedKey, chatKey);
+			queueRegenerateOrRestore(pid, sid, returnStatus, () -> manuscriptGenerationWorker
+					.regenerateSingleSectionAsync(pid, sid, returnStatus, uid, embedKey, chatKey));
 		}
 
 		return ApiResponse.ok("Regenerating section", toResponse(product));
@@ -2054,5 +2059,56 @@ public class RelayProductServiceImpl implements RelayProductService {
 		}
 		return principal.getId();
 	}
-}
 
+	private void queueOrFail(Long productId, Runnable queue) {
+		try {
+			queue.run();
+		}
+		catch (TaskRejectedException ex) {
+			log.warn("Executor rejected step for product {}: {}", productId, ex.getMessage());
+			// afterCommit: the old transaction is completed but still bound, so
+			// PROPAGATION_REQUIRED would not commit. Use a fresh transaction.
+			TransactionTemplate requiresNew = new TransactionTemplate(transactionTemplate.getTransactionManager());
+			requiresNew.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+			requiresNew.executeWithoutResult(status -> productRepository.findById(productId).ifPresent(product -> {
+				product.setStepProgress(null);
+				product.setStepStatus("todo");
+				product.setLastErrorCode("STEP_ERROR");
+				product.setLastErrorMessage("Could not start this step. Press Try again.");
+				productRepository.save(product);
+				saveThreadMessage(product, RelayThreadWho.RELAY, "Could not start this step. Press Try again.");
+			}));
+		}
+	}
+
+	private void queueRegenerateOrRestore(Long productId, Long sectionId, String returnStatus, Runnable queue) {
+		try {
+			queue.run();
+		}
+		catch (TaskRejectedException ex) {
+			log.warn("Executor rejected section {} regeneration for product {}: {}", sectionId, productId, ex.getMessage());
+			String message = "Could not start section regeneration. Try again.";
+			// afterCommit: the old transaction is completed but still bound, so
+			// PROPAGATION_REQUIRED would not commit. Use a fresh transaction.
+			TransactionTemplate requiresNew = new TransactionTemplate(transactionTemplate.getTransactionManager());
+			requiresNew.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+			requiresNew.executeWithoutResult(status -> {
+				productRepository.findById(productId).ifPresent(product -> {
+					product.setStepProgress(null);
+					product.setStepStatus(returnStatus != null && !returnStatus.isBlank() ? returnStatus : "todo");
+					product.setLastErrorCode("STEP_ERROR");
+					product.setLastErrorMessage(message);
+					productRepository.save(product);
+					saveThreadMessage(product, RelayThreadWho.RELAY, message);
+				});
+				sectionRepository.findById(sectionId).ifPresent(section -> {
+					if (section.getText() != null && !section.getText().isBlank()
+							&& section.getStatus() != RelaySectionStatus.DONE) {
+						section.setStatus(RelaySectionStatus.DONE);
+						sectionRepository.save(section);
+					}
+				});
+			});
+		}
+	}
+}
