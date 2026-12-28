@@ -143,12 +143,12 @@ public class DistributeOutboundWorker {
 	private void runRelayDiscoveryWeek(RelayChannel channel, RelayBatch batch, Map<String, Object> payload) {
 		RelayProduct product = channel.getProduct();
 		Map<String, Object> featured = product != null
-				? discoveryService.featureForWeek(product)
+				? discoveryService.featureInNextIssue(product, batch.getApprovedAt())
 				: Map.of();
 		Map<String, Object> settings = readMap(channel.getSettingsJson());
 		settings.putAll(featured);
 		settings.put("discovery", true);
-		settings.put("note", "Listed on the RelayGuy storefront this week and in Thursday's email.");
+		settings.put("note", RelayDiscoveryService.ON_STOREFRONT);
 		channel.setSettingsJson(writeJson(settings));
 		channelRepository.save(channel);
 
@@ -161,7 +161,7 @@ public class DistributeOutboundWorker {
 				next.put("postedAt", Instant.now().toString());
 				next.put("position", featured.get("position"));
 				next.put("weekKey", featured.get("weekKey"));
-				next.put("note", "Listed in the discovery digest at position "
+				next.put("note", "In the next Thursday email at position "
 						+ featured.getOrDefault("position", "?"));
 			}
 			updated.add(next);
@@ -169,7 +169,7 @@ public class DistributeOutboundWorker {
 		payload.put("actions", updated);
 		payload.put("posted", true);
 		payload.put("discovery", featured);
-		payload.put("note", "Listed in this week's discovery digest.");
+		payload.put("note", "In the next Thursday email.");
 		batch.setPostedAt(Instant.now());
 		batch.setItemsJson(writeJson(payload));
 		batchRepository.save(batch);

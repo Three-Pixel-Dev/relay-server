@@ -36,6 +36,7 @@ import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.ai.ListingLlmService;
 import com.expnai.relay.features.beehiiv.BeehiivClient;
 import com.expnai.relay.features.distribute.click.MarketplaceClickRedirectService;
+import com.expnai.relay.features.distribute.discovery.RelayDiscoveryService;
 import com.expnai.relay.features.distribute.dto.DistributeChannelOnRequest;
 import com.expnai.relay.features.distribute.config.DistributeSeoProperties;
 import com.expnai.relay.features.pinterest.PinterestApiClient;
@@ -135,7 +136,7 @@ public class DistributeChannelSetupStub {
 			case "relay" -> List.of(Map.of(
 					"type", "discovery_feature",
 					"status", "queued",
-					"note", "Assign storefront feature position and compose weekly discovery blast"));
+					"note", "Add the product to the next Thursday email"));
 			case "affiliates" -> List.of(Map.of(
 					"type", "affiliate_pitch",
 					"status", "queued",
@@ -341,7 +342,7 @@ public class DistributeChannelSetupStub {
 		settings.put("discovery", true);
 		settings.put("discoveryQueuedAt", Instant.now().toString());
 		settings.put("productId", product.getId());
-		settings.put("note", "Ready for RelayGuy weekly discovery. Approve a week to feature + blast.");
+		settings.put("note", RelayDiscoveryService.ON_STOREFRONT);
 	}
 
 	private void setupAffiliates(RelayProduct product, Map<String, Object> settings) {

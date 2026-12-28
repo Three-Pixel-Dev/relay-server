@@ -3,6 +3,8 @@ package com.expnai.relay.features.product.service;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -15,6 +17,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.expnai.relay.features.distribute.discovery.RelayDiscoveryService;
 import com.expnai.relay.features.distribute.growth.ChannelNumbersService;
 import com.expnai.relay.domain.repository.RelayDistributeEventRepository;
 import com.expnai.relay.domain.repository.RelaySubscriberRepository;
@@ -116,6 +119,9 @@ public class RelayDistributePromoteReader {
 	@Autowired(required = false)
 	private ChannelNumbersService numbers;
 
+	@Autowired(required = false)
+	private RelayDiscoveryService discovery;
+
 	@Transactional(readOnly = true)
 	public RelayProductResponse enrich(RelayProductResponse response, Long productId) {
 		Map<String, ChannelStateDto> distribute = toDistribute(
@@ -147,6 +153,9 @@ public class RelayDistributePromoteReader {
 			Map<String, Object> settings = parseSettings(channel.getSettingsJson());
 			boolean setting = isSettingUp(settings);
 			String note = settings.get("note") != null ? String.valueOf(settings.get("note")) : null;
+			if ("relay".equals(key) && channel.isEnabled() && discovery != null) {
+				note = discovery.cardNote(channel, ZonedDateTime.now(ZoneOffset.UTC));
+			}
 			String clickUrl = null;
 			if ("seo".equals(key) && channel.isEnabled() && channel.getId() != null) {
 				clickUrl = marketplaceClickRedirectService.publicTrackUrl(channel.getId());

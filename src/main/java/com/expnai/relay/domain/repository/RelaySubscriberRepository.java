@@ -38,13 +38,5 @@ public interface RelaySubscriberRepository extends BaseRepository<RelaySubscribe
 			+ "AND j.productId = :productId AND j.jobType = :jobType)")
 	long countActiveWithoutJob(@Param("productId") Long productId, @Param("jobType") String jobType);
 
-	/** The same, for jobs that carry the given data (the week of a discovery email). */
-	@Query("SELECT COUNT(s) FROM RelaySubscriber s WHERE s.productId = :productId "
-			+ "AND s.confirmedAt IS NOT NULL AND s.unsubscribedAt IS NULL AND NOT EXISTS ("
-			+ "SELECT 1 FROM RelayDistributeJob j WHERE j.subscriberId = s.id "
-			+ "AND j.productId = :productId AND j.jobType = :jobType AND j.data = :data)")
-	long countActiveWithoutJobData(@Param("productId") Long productId, @Param("jobType") String jobType,
-			@Param("data") String data);
-
 	long countByProductIdAndCreatedAtAfter(Long productId, Instant after);
 }

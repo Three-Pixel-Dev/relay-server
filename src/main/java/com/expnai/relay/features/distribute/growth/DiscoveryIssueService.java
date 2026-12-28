@@ -1,9 +1,13 @@
 package com.expnai.relay.features.distribute.growth;
 
-import java.time.DayOfWeek;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -13,62 +17,79 @@ import com.expnai.relay.domain.entity.RelayDiscoveryFeature;
 import com.expnai.relay.domain.entity.RelayDistributeJob;
 import com.expnai.relay.domain.entity.RelayProduct;
 import com.expnai.relay.domain.entity.RelaySubscriber;
+import com.expnai.relay.domain.repository.RelayChannelRepository;
 import com.expnai.relay.domain.repository.RelayDiscoveryFeatureRepository;
 import com.expnai.relay.domain.repository.RelaySubscriberRepository;
 import com.expnai.relay.features.distribute.discovery.RelayDiscoveryService;
+import com.expnai.relay.features.subscription.service.SubscriptionAccessService;
 
 import lombok.RequiredArgsConstructor;
 
-/** The weekly "new products" email (Thursdays, 14:00 UTC) and the storefront list behind it. */
+/** The storefront list, and the weekly "new products" email (Thursdays, 14:00 UTC) of approved products. */
 @Service
 @RequiredArgsConstructor
 public class DiscoveryIssueService implements DistributeJobHandler {
 
 	public static final String JOB = "discovery_email";
 
+	private final RelayChannelRepository channels;
 	private final RelayDiscoveryFeatureRepository features;
 	private final RelaySubscriberRepository subscribers;
 	private final DistributeJobService jobs;
 	private final DistributeMailService mail;
 	private final DistributeProductReader reader;
 	private final DistributeLinks links;
+	private final SubscriptionAccessService subscriptionAccess;
 
 	public record Item(Long productId, String title, String author, String link) {
 	}
 
-	/** This week's featured products whose sellers still have the channel on. */
+	/** Every product whose seller has the channel on, newest first. It stays until the seller turns it off. */
+	@Transactional(readOnly = true)
+	public List<Item> shelf() {
+		return onShelf().stream().map(this::item).toList();
+	}
+
+	/** The products approved for that week's email, as long as they are still on the storefront. */
 	@Transactional(readOnly = true)
 	public List<Item> items(String weekKey) {
-		return features.findByWeekKeyOrderByPositionAscIdAsc(weekKey).stream()
+		List<RelayDiscoveryFeature> approved = features.findByWeekKeyOrderByPositionAscIdAsc(weekKey);
+		if (approved.isEmpty()) {
+			return List.of();
+		}
+		Map<Long, RelayChannel> onShelf = onShelf().stream()
+				.collect(Collectors.toMap(c -> c.getProduct().getId(), Function.identity(), (a, b) -> a));
+		return approved.stream()
+				.map(feature -> onShelf.get(feature.getProduct().getId()))
+				.filter(Objects::nonNull)
 				.map(this::item)
-				.filter(java.util.Objects::nonNull)
 				.toList();
 	}
 
-	private Item item(RelayDiscoveryFeature feature) {
-		RelayProduct product = feature.getProduct();
-		if (product == null) {
-			return null;
-		}
-		RelayChannel channel = reader.channel(product.getId(), "relay");
-		return channel == null
-				? null
-				: new Item(product.getId(), reader.title(product), reader.author(product),
-						links.tracked(channel.getId(), product.getId(), "relay"));
+	/** Like the other channels, it pauses while the seller has no plan. */
+	private List<RelayChannel> onShelf() {
+		Map<Long, Boolean> plans = new HashMap<>();
+		return channels.findOnWithProduct("relay").stream()
+				.filter(c -> c.getProduct().getUser() != null
+						&& plans.computeIfAbsent(c.getProduct().getUser().getId(), subscriptionAccess::hasActivePlan))
+				.toList();
 	}
 
-	/** The week's email goes out from Thursday 14:00 UTC. */
-	static boolean isDue(ZonedDateTime now) {
-		int day = now.getDayOfWeek().getValue();
-		return day > DayOfWeek.THURSDAY.getValue()
-				|| (day == DayOfWeek.THURSDAY.getValue() && now.getHour() >= 14);
+	private Item item(RelayChannel channel) {
+		RelayProduct product = channel.getProduct();
+		return new Item(product.getId(), reader.title(product), reader.author(product),
+				links.tracked(channel.getId(), product.getId(), "relay"));
 	}
 
 	@Transactional
 	public void queueIssue() {
-		ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-		String week = RelayDiscoveryService.currentWeekKey();
-		if (!isDue(now) || !mail.isConfigured() || items(week).isEmpty()) {
+		queueIssue(ZonedDateTime.now(ZoneOffset.UTC));
+	}
+
+	void queueIssue(ZonedDateTime now) {
+		String week = RelayDiscoveryService.weekKey(now.toLocalDate());
+		boolean stillOpen = week.equals(RelayDiscoveryService.nextIssueWeek(now));
+		if (stillOpen || !mail.isConfigured() || items(week).isEmpty()) {
 			return;
 		}
 		for (RelaySubscriber subscriber : subscribers

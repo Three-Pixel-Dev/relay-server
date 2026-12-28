@@ -100,22 +100,17 @@ public class WeekPlanService {
 	}
 
 	Work discovery(RelayChannel channel, ZonedDateTime now) {
-		String week = RelayDiscoveryService.currentWeekKey();
-		long waiting = subscribers.countActiveWithoutJobData(
-				SubscriberService.DISCOVERY, DiscoveryIssueService.JOB, week);
-		if (waiting > 0) {
-			return new Work(true, count(waiting, "email"), "Puts your product on the storefront and in the weekly email "
-					+ (DiscoveryIssueService.isDue(now) ? "that goes out today." : "that goes out on Thursday."),
-					0, waiting, 0);
+		String day = RelayDiscoveryService.nextIssueDay(now);
+		if (features.findByProductIdAndWeekKey(channel.getProduct().getId(), RelayDiscoveryService.nextIssueWeek(now))
+				.isPresent()) {
+			return Work.none("Your product is already in the email on " + day + ".");
 		}
-		if (features.findByProductIdAndWeekKey(channel.getProduct().getId(), week).isPresent()) {
-			return Work.none("Your product is already on the storefront this week.");
-		}
-		boolean anyReaders = subscribers.countByProductIdAndConfirmedAtIsNotNullAndUnsubscribedAtIsNull(
-				SubscriberService.DISCOVERY) > 0;
-		return Work.of("Storefront", "Puts your product on the storefront. " + (anyReaders
-				? "This week's email has already gone out."
-				: "The weekly email has no readers yet."));
+		long readers = subscribers.countByProductIdAndConfirmedAtIsNotNullAndUnsubscribedAtIsNull(
+				SubscriberService.DISCOVERY);
+		String detail = "Adds your product to the RelayGuy email on " + day + ".";
+		return readers > 0
+				? new Work(true, count(readers, "email"), detail, 0, readers, 0)
+				: Work.of("Weekly email", detail + " It has no readers yet.");
 	}
 
 	private static Work affiliates(Map<String, Object> settings) {

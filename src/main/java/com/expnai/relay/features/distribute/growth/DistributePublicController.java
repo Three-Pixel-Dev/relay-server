@@ -51,7 +51,7 @@ public class DistributePublicController {
 			String checkoutUrl, boolean sample, String sampleUrl, String coverUrl) {
 	}
 
-	/** A featured product as the storefront shows it; coverUrl is null when there is no cover image. */
+	/** A product as the storefront shows it; coverUrl is null when there is no cover image. */
 	public record StorefrontItem(Long productId, String title, String author, String link, String coverUrl,
 			String preview) {
 	}
@@ -119,7 +119,7 @@ public class DistributePublicController {
 	public ApiResponse<Map<String, Object>> storefront() {
 		String week = RelayDiscoveryService.currentWeekKey();
 		return ApiResponse.ok("OK", Map.of("week", week,
-				"items", discovery.items(week).stream().map(this::storefrontItem).toList()));
+				"items", discovery.shelf().stream().map(this::storefrontItem).toList()));
 	}
 
 	private StorefrontItem storefrontItem(DiscoveryIssueService.Item item) {

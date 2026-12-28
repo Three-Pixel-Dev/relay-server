@@ -22,6 +22,14 @@ public interface RelayChannelRepository extends BaseRepository<RelayChannel> {
 
 	List<RelayChannel> findByChannelTypeIgnoreCaseAndEnabledTrue(String channelType);
 
+	/** Channels of one type that are on, newest first, with their products; deleted products are left out. */
+	@Query("""
+			SELECT c FROM RelayChannel c JOIN FETCH c.product p LEFT JOIN FETCH p.user
+			WHERE c.channelType = :type AND c.enabled = true AND p.isEnable = true
+			ORDER BY c.id DESC
+			""")
+	List<RelayChannel> findOnWithProduct(@Param("type") String type);
+
 	/** Atomically bump SEO/marketplace click counter; returns rows updated (0 if missing/disabled). */
 	@Modifying(clearAutomatically = true, flushAutomatically = true)
 	@Query("""

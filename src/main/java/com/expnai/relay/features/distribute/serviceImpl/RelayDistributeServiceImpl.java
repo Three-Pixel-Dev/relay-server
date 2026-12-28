@@ -45,6 +45,7 @@ import com.expnai.relay.domain.repository.RelayWhopProductRepository;
 import com.expnai.relay.features.auth.security.RelayUserPrincipal;
 import com.expnai.relay.features.distribute.affiliate.AffiliateCreatorSearch;
 import com.expnai.relay.features.distribute.catalog.DistributeChannelDef;
+import com.expnai.relay.features.distribute.discovery.RelayDiscoveryService;
 import com.expnai.relay.features.distribute.dto.DistributeChannelOnRequest;
 import com.expnai.relay.features.distribute.dto.PostedPinResponse;
 import com.expnai.relay.features.distribute.dto.WeekPlanResponse;
@@ -103,6 +104,9 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 
 	@Autowired(required = false)
 	private AffiliateCreatorSearch creatorSearch;
+
+	@Autowired(required = false)
+	private RelayDiscoveryService discoveryService;
 
 	@Override
 	@Transactional
@@ -288,6 +292,10 @@ public class RelayDistributeServiceImpl implements RelayDistributeService {
 			if ("affiliates".equalsIgnoreCase(channel.getChannelType()) && creatorSearch != null) {
 				// The worker starts the search; marking it here lets the card say so at once.
 				creatorSearch.start(channel);
+			}
+			if ("relay".equalsIgnoreCase(channel.getChannelType()) && discoveryService != null) {
+				// The same here: the card can name the email at once.
+				discoveryService.featureInNextIssue(product, now);
 			}
 			channelRepository.save(channel);
 

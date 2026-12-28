@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -55,7 +54,7 @@ class StorefrontCoverTest {
 		controller = new DistributePublicController(products, reader, events, mock(SubscriberService.class),
 				discovery, new DistributeLinks("https://web.test", "https://api.test"));
 		when(brands.findByProductId(1L)).thenReturn(Optional.of(brand));
-		when(discovery.items(anyString()))
+		when(discovery.shelf())
 				.thenReturn(List.of(new DiscoveryIssueService.Item(1L, "Guide", "Ann", "https://api.test/api/go/3")));
 		brand.setCoverImageKeysJson("[\"a.png\",\"b.png\",null]");
 	}
