@@ -23,6 +23,7 @@ import com.expnai.relay.features.promote.render.runtime.LocalCinematicRenderer;
 import com.expnai.relay.features.promote.worker.PromoteRecoveryService;
 import com.expnai.relay.features.promote.worker.PromoteScheduleWorker;
 import com.expnai.relay.features.promote.worker.TikTokPostLinkService;
+import com.expnai.relay.features.trending.TrendingIdeaService;
 
 /** Every background job and its default time. */
 @Configuration
@@ -140,5 +141,11 @@ public class ScheduledJobsConfig {
 	ScheduledJob jobRunCleanupJob(RelayScheduledJobRunRepository runs) {
 		return new ScheduledJob("job-run-cleanup", "Delete job history older than 7 days", SYSTEM,
 				"0 40 3 * * ?", () -> runs.deleteStartedBefore(Instant.now().minus(KEEP_RUNS)));
+	}
+
+	@Bean
+	ScheduledJob trendingIdeasJob(TrendingIdeaService trending) {
+		return new ScheduledJob("trending-ideas", "Refresh Trending ideas once a week", "trending",
+				"0 20 3 * * ?", trending::refreshIfDue);
 	}
 }

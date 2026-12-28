@@ -235,7 +235,7 @@ class JobSchedulerServiceTest {
 			names.add(job.name());
 		}
 
-		assertThat(names).hasSize(16).doesNotHaveDuplicates();
+		assertThat(names).hasSize(17).doesNotHaveDuplicates();
 	}
 
 	private static void sleep(long millis) {

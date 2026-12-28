@@ -39,6 +39,14 @@ public class RelayAiCredentialService {
 		return resolveGeminiKey(userId);
 	}
 
+	public Optional<String> resolveServerGeminiKey() {
+		String envKey = trimToNull(fallbackGeminiKey);
+		if (envKey != null && !envKey.startsWith("sk-")) {
+			return Optional.of(envKey);
+		}
+		return Optional.empty();
+	}
+
 	public String requireImageModelKey(Long userId) {
 		boolean sawOpenAiKey = false;
 		for (String serviceId : IMAGE_SERVICE_IDS) {
