@@ -38,7 +38,6 @@ public class ReachOAuthService {
 
 	public static final List<String> YOUTUBE_SCOPES = List.of(
 			"https://www.googleapis.com/auth/youtube.upload",
-			"https://www.googleapis.com/auth/youtube.readonly",
 			"https://www.googleapis.com/auth/userinfo.email",
 			"openid");
 
